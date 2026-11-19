@@ -521,10 +521,12 @@ version = "0.1.0"
 dependencies = [
  "axum 0.8.7",
  "futures",
+ "hex",
  "http-body-util",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "tempfile",
  "tokio",

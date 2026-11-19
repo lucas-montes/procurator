@@ -2,9 +2,15 @@
 with lib; let
   cfg = config.services.procurator.gitServer;
   # TO make it executable
+  # Why: the token is read from its file at each push, so rotating it needs
+  # no rebuild. The git user must be able to read that file.
+  ciAuthHeader =
+    if cfg.ciTokenFile == null
+    then ""
+    else ''-H "Authorization: Bearer $(cat ${cfg.ciTokenFile})"'';
   postReceiveHook = pkgs.writeScript "post-receive" (builtins.replaceStrings
-    ["http://localhost:3000/api/runs"]
-    [cfg.ciWebhookUrl]
+    ["@CI_URL@" "@CI_AUTH_HEADER@"]
+    [cfg.ciWebhookUrl ciAuthHeader]
     (builtins.readFile ./post-receive));
   # Create git config file the same way as the hook
   gitConfig = pkgs.writeText "gitconfig" ''
@@ -41,6 +47,17 @@ in {
       type = types.str;
       default = "http://localhost:8082/api/runs";
       description = "URL the post-receive hook notifies when pushes land (Procurator CI API).";
+    };
+
+    ciTokenFile = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "/run/secrets/ci-hook-token";
+      description = ''
+        File holding the hook token, sent as a bearer token to the CI API.
+        Required when services.procurator.ci.hookTokenSha256 is set; readable
+        by the git user only.
+      '';
     };
   };
 

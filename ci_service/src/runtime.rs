@@ -22,6 +22,7 @@ use crate::adapters::webhook::WebhookNotifier;
 use crate::application::ports::{Access, DeliveryError, Notifier, StoreError};
 use crate::application::{Service, ServiceError};
 use crate::config::Config;
+use crate::domain::access::HookToken;
 use crate::domain::repo_config::{CachePolicy, Limits, Retention};
 
 /// How often expired logs are deleted.
@@ -36,6 +37,8 @@ pub enum StartError {
     Recover(ServiceError),
     /// The webhook client could not be built.
     Notifier(DeliveryError),
+    /// `hook_token_sha256` is not a SHA-256 hex digest.
+    HookToken,
 }
 
 impl fmt::Display for StartError {
@@ -44,6 +47,7 @@ impl fmt::Display for StartError {
             Self::Store(e) => e.fmt(f),
             Self::Recover(e) => write!(f, "recover interrupted runs: {e}"),
             Self::Notifier(e) => write!(f, "webhook client: {e}"),
+            Self::HookToken => f.write_str("hook_token_sha256 is not a SHA-256 hex digest"),
         }
     }
 }
@@ -83,6 +87,12 @@ impl Runtime {
         deploys: D,
     ) -> impl Future<Output = Result<Self, StartError>> + Send {
         async move {
+            let hook_token = if let Some(hex) = config.hook_token_sha256() {
+                Some(HookToken::from_sha256_hex(hex).ok_or(StartError::HookToken)?)
+            } else {
+                tracing::warn!("no hook_token_sha256: anyone can queue runs");
+                None
+            };
             let store = SqliteRunStore::open(&config.database_url)
                 .await
                 .map_err(StartError::Store)?;
@@ -121,6 +131,9 @@ impl Runtime {
             .with_retention(retention);
             if let Some(policy) = cache {
                 service = service.with_cache(policy);
+            }
+            if let Some(token) = hook_token {
+                service = service.with_hook_token(token);
             }
             let service = Arc::new(service);
 

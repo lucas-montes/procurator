@@ -20,7 +20,7 @@ use super::ServiceError;
 use super::ports::{
     Access, Builder, Clock, ConfigSource, Notifier, RunQuery, RunStore, StoreError,
 };
-use crate::domain::access::{Credential, Principal};
+use crate::domain::access::{Credential, HookToken, Principal};
 use crate::domain::check::Check;
 use crate::domain::event::{EventKind, EventPayload, deliveries};
 use crate::domain::log::NewLogLine;
@@ -42,6 +42,7 @@ pub struct Service<S, C, B, R, N, A> {
     retention: Retention,
     cache: Option<CachePolicy>,
     live: LiveLogs,
+    hook_token: Option<HookToken>,
 }
 
 impl<S, C, B, R, N, A> Service<S, C, B, R, N, A>
@@ -69,6 +70,31 @@ where
             retention: Retention::default(),
             cache: None,
             live: LiveLogs::default(),
+            hook_token: None,
+        }
+    }
+
+    /// Only callers presenting the token `token` digests may queue runs.
+    #[must_use]
+    pub fn with_hook_token(mut self, token: HookToken) -> Self {
+        self.hook_token = Some(token);
+        self
+    }
+
+    /// Check a credential against the hook token before a run is queued.
+    /// With no token configured, anyone may queue runs.
+    ///
+    /// # Errors
+    ///
+    /// [`ServiceError::Unauthenticated`] when a token is configured and the
+    /// credential is missing or wrong.
+    pub fn authorize_hook(&self, credential: Credential<'_>) -> Result<(), ServiceError> {
+        let Some(token) = &self.hook_token else {
+            return Ok(());
+        };
+        match credential {
+            Credential::Bearer(presented) if token.matches(presented) => Ok(()),
+            _ => Err(ServiceError::Unauthenticated),
         }
     }
 

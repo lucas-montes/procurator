@@ -3,6 +3,8 @@
 
 use std::path::Path;
 
+use crate::domain::access::HookToken;
+
 /// All knobs for the CI service. See `nix/modules/ci-service.nix` for NixOS wiring.
 /// Built from [`FileConfig`] so IO and validation stay out of deserialization.
 #[derive(Debug, Clone)]
@@ -44,6 +46,9 @@ pub struct Config {
     pub default_log_retention_days: u32,
     /// Most days a repo may keep run logs (`ci.logRetentionDays`).
     pub max_log_retention_days: u32,
+    /// Hex SHA-256 of the token the post-receive hook sends; `None` = anyone
+    /// may queue runs.
+    hook_token_sha256: Option<String>,
 }
 
 /// Concrete config errors. Why: no `anyhow`, callers match on variants.
@@ -109,6 +114,8 @@ struct FileConfig {
     default_log_retention_days: u32,
     #[serde(default = "default_max_log_retention_days")]
     max_log_retention_days: u32,
+    #[serde(default)]
+    hook_token_sha256: Option<String>,
 }
 
 impl Default for FileConfig {
@@ -132,6 +139,7 @@ impl Default for FileConfig {
             secrets_file: None,
             default_log_retention_days: default_log_retention_days(),
             max_log_retention_days: default_max_log_retention_days(),
+            hook_token_sha256: None,
         }
     }
 }
@@ -157,6 +165,7 @@ impl From<FileConfig> for Config {
             secrets_file: fc.secrets_file,
             default_log_retention_days: fc.default_log_retention_days,
             max_log_retention_days: fc.max_log_retention_days,
+            hook_token_sha256: fc.hook_token_sha256,
         }
     }
 }
@@ -170,6 +179,12 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The hex SHA-256 the hook's token must hash to, if one is set.
+    #[must_use]
+    pub fn hook_token_sha256(&self) -> Option<&str> {
+        self.hook_token_sha256.as_deref()
+    }
+
     /// Load `--config <path>`. Why: file-only, no env fallback.
     ///
     /// # Errors
@@ -192,6 +207,13 @@ impl Config {
         self.bind_address
             .parse::<std::net::SocketAddr>()
             .map_err(|e| ConfigError::Invalid(format!("bind_address: {e}")))?;
+        if let Some(hex) = &self.hook_token_sha256
+            && HookToken::from_sha256_hex(hex).is_none()
+        {
+            return Err(ConfigError::Invalid(String::from(
+                "hook_token_sha256 must be 64 hex chars",
+            )));
+        }
         if self.database_url.trim().is_empty() {
             return Err(ConfigError::Invalid(String::from("database_url is empty")));
         }

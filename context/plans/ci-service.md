@@ -191,11 +191,12 @@ Numbering follows the spec. Status as of 2026-11-17.
     with `sandbox = false` / IFD proving AC8.
   - Context synchronization: pending
 
-- [ ] T12: `Hook fixes: port and token` (status:pending)
-  - Scope: `nix/modules/repohub/post-receive` posts to
-    `localhost:3000/api/runs` but CI listens on `8082`; enqueueing is not
-    authenticated (`hook_token_hash` still to do).
-  - Context synchronization: pending
+- [x] T12: `Hook fixes: port and token` (status:done)
+  - Done: the hook posts to `ci.webhookUrl` (no hard-coded port) with a bearer
+    token read from `gitServer.ciTokenFile`; `POST /api/runs` checks the token
+    against `hook_token_sha256` (only the SHA-256 is stored); the NixOS module
+    requires `hookTokenSha256`.
+  - Context synchronization: synced
 
 - [ ] T13: `Monolith packaging` (status:pending)
   - Scope: a flake package and a NixOS module for the root `procurator`

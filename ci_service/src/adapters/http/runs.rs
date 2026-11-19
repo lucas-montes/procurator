@@ -97,6 +97,7 @@ pub struct ListParams {
 /// `POST /api/runs`: queue a run. Answers 202 with the run id.
 pub async fn create<S, C, B, R, N, A>(
     State(shared): State<Shared<S, C, B, R, N, A>>,
+    headers: HeaderMap,
     Json(body): Json<CreateBody>,
 ) -> Result<Response, HttpError>
 where
@@ -107,6 +108,7 @@ where
     N: Notifier,
     A: Access,
 {
+    shared.service().authorize_hook(credential(&headers)?)?;
     let request = body.into_request()?;
     let id = shared.service().enqueue(request).await?;
     tracing::info!(run = %id, "run queued");
@@ -184,6 +186,7 @@ mod tests {
     use crate::adapters::system::SystemClock;
     use crate::application::Service;
     use crate::application::ports::{Access, BuildEvent};
+    use crate::domain::access::HookToken;
     use crate::domain::repo_config::Limits;
 
     const DRV: &str = "/nix/store/u-unit.drv";
@@ -191,6 +194,15 @@ mod tests {
     /// A service whose one check passes, with `access`.
     fn guarded<A: Access>(
         access: A,
+    ) -> Arc<Service<MemoryRunStore, SystemClock, ScriptedBuilder, FixedConfig, RecordingNotifier, A>>
+    {
+        guarded_with(access, None)
+    }
+
+    /// Like [`guarded`], queueing runs only with `hook` when it is set.
+    fn guarded_with<A: Access>(
+        access: A,
+        hook: Option<HookToken>,
     ) -> Arc<Service<MemoryRunStore, SystemClock, ScriptedBuilder, FixedConfig, RecordingNotifier, A>>
     {
         let evaluation = vec![derivation(
@@ -221,7 +233,39 @@ mod tests {
             RecordingNotifier::default(),
             access,
         );
-        Arc::new(service.with_limits(Limits::new(1, 60, 60)))
+        let service = service.with_limits(Limits::new(1, 60, 60));
+        Arc::new(match hook {
+            Some(token) => service.with_hook_token(token),
+            None => service,
+        })
+    }
+
+    /// The hook's token is `hook-test-token`; this is its SHA-256.
+    const HOOK_SHA256: &str = "b7ff8f415fc04e0c9781a901017fec23e51ae03c5a041b9d69c0447b4cefa22d";
+
+    #[tokio::test]
+    async fn a_run_is_queued_only_with_the_hook_token() {
+        let token = HookToken::from_sha256_hex(HOOK_SHA256).unwrap();
+        let service = guarded_with(OpenAccess, Some(token));
+        let app = router(Arc::clone(&service));
+        let body =
+            format!(r#"{{"repo":"lucas/dummy","commit":"{COMMIT}","ref":"refs/heads/main"}}"#);
+        let with = |auth: Option<&str>| {
+            let mut request = Request::post("/api/runs").header("content-type", "application/json");
+            if let Some(value) = auth {
+                request = request.header("authorization", value);
+            }
+            request.body(Body::from(body.clone())).unwrap()
+        };
+
+        let (status, _) = send(&app, with(None)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = send(&app, with(Some("Bearer nope"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = send(&app, with(Some("Basic aG9vazp4"))).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        let (status, _) = send(&app, with(Some("Bearer hook-test-token"))).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
     }
 
     fn app() -> axum::Router {

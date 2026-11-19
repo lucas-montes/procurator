@@ -49,6 +49,7 @@ let
         };
         services.procurator.ci = {
           enable = true;
+          hookTokenSha256 = "b7ff8f415fc04e0c9781a901017fec23e51ae03c5a041b9d69c0447b4cefa22d";
           remoteBuilders = [{
             hostName = "mac.lab";
             systems = [ "aarch64-darwin" ];

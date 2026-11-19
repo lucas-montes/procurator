@@ -18,6 +18,9 @@ let
 
   pkgsStub = mkPkgsStub { packages = ["ci_service" "nix" "nix-eval-jobs"]; inherit system; };
 
+  # sha256 of the test token "hook-test-token" (see ci_service's runs.rs tests).
+  hookSha = "b7ff8f415fc04e0c9781a901017fec23e51ae03c5a041b9d69c0447b4cefa22d";
+
   evalCi = ciCfg:
     lib.evalModules {
       modules = [
@@ -35,7 +38,7 @@ let
 
 in
 let  # ── 1. Defaults ────────────────────────────────────────────────────
-  defaults = evalCi { enable = true; };
+  defaults = evalCi { enable = true; hookTokenSha256 = hookSha; };
   defaultsJson = ciJson defaults;
 
   defaultsCheck =
@@ -67,6 +70,7 @@ let  # ── 1. Defaults ──────────────────
   # ── 2. Explicit overrides ──────────────────────────────────────────
   explicit = evalCi {
     enable = true;
+    hookTokenSha256 = hookSha;
     addr = "127.0.0.1:9002";
     databaseUrl = "sqlite:///tmp/ci.db";
     domain = "lab";
@@ -114,6 +118,7 @@ let  # ── 1. Defaults ──────────────────
     && assertEq "cache_base_url" explicitJson.cache_base_url "http://cache.lab:8081"
     && assertEq "netrc_file" explicitJson.netrc_file "/run/secrets/ci-netrc"
     && assertEq "secrets_file" explicitJson.secrets_file "/run/secrets/ci-secrets.toml"
+    && assertEq "hook_token_sha256" explicitJson.hook_token_sha256 hookSha
     && assertEq "default_log_retention_days" explicitJson.default_log_retention_days 14
     && assertEq "max_log_retention_days" explicitJson.max_log_retention_days 60
     && assertEq "public_cache" explicitJson.public_cache "public"
@@ -152,5 +157,8 @@ let  # ── 1. Defaults ──────────────────
         (builtins.unsafeDiscardStringContext wiring.config.systemd.services."procurator-ci".serviceConfig.ExecStart))
       == "${toString pkgsStub.ci_service}/bin/ci_service --config ");
 
+  # ── 4. The hook token is required ──────────────────────────────────
+  refusal = assertThrows "no hook token fails"
+    (checkAssertions (evalCi { enable = true; }));
 in
-defaultsCheck && explicitCheck && usersCheck
+defaultsCheck && explicitCheck && usersCheck && refusal

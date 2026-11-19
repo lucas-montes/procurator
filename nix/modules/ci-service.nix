@@ -29,6 +29,8 @@ let
     netrc_file = cfg.cache.netrcFile;
   } // optionalAttrs (cfg.secretsFile != null) {
     secrets_file = cfg.secretsFile;
+  } // optionalAttrs (cfg.hookTokenSha256 != null) {
+    hook_token_sha256 = cfg.hookTokenSha256;
   });
   cacheUrl = name: "${cfg.cache.url}/${name}";
 
@@ -201,6 +203,18 @@ in {
       '';
     };
 
+    hookTokenSha256 = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "b7ff8f415fc04e0c9781a901017fec23e51ae03c5a041b9d69c0447b4cefa22d";
+      description = ''
+        Hex SHA-256 of the token that may queue runs (POST /api/runs). Only the
+        digest is stored here. Create the token with `openssl rand -hex 32`,
+        write it to the file named by services.procurator.gitServer.ciTokenFile,
+        and set this to `sha256sum` of that token.
+      '';
+    };
+
     cache = {
       url = mkOption {
         type = types.nullOr types.str;
@@ -331,6 +345,10 @@ in {
     assertions = [{
       assertion = cfg.defaultLogRetentionDays <= cfg.maxLogRetentionDays;
       message = "services.procurator.ci.defaultLogRetentionDays must not exceed maxLogRetentionDays.";
+    } {
+      # Why: without it anyone who can reach the API can queue runs.
+      assertion = cfg.hookTokenSha256 != null;
+      message = "services.procurator.ci.hookTokenSha256 must be set: it guards POST /api/runs.";
     }];
 
     nix = mkMerge [

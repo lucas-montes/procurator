@@ -349,7 +349,8 @@ currently is not):
 - `cache_base_url`, `public_cache`, `private_cache_prefix`, `netrc_file`
   (done in step 4)
 - `secrets_file` (done in step 5)
-- `hook_token_hash`: the token the post-receive hook sends (not done)
+- `hook_token_sha256`: the SHA-256 of the token the post-receive hook sends
+  (done, plan T12; the NixOS module requires it)
 - split deployment only: `access` adapter selection (`repohub-api` with a
   base URL, or `jwt` with a public key file or key-set URL). In the monolith
   the composition root wires access in code.
@@ -456,7 +457,7 @@ src/  (root `procurator` crate: the monolith's composition root)
      adapter is `OpenAccess` (everyone reads everything), used by both
      binaries: repohub has no credentials or permissions to wrap yet, so
      `RepohubAccess` waits for them (open question 2). Enqueueing is not
-     checked yet (`hook_token_hash` still to do).
+     checked yet (the hook token is done, see `hook_token_sha256`).
    - **Live logs:** every line gets a sequence number from the store. The
      application keeps one broadcast channel per followed run
      (`service/live.rs`); a reader subscribes, then replays the store, and

@@ -121,8 +121,12 @@ while read oldrev newrev refname; do
     echo "Sending payload to CI service..."
 
     # Notify CI service
-    response=$(curl -s -w "\n%{http_code}" -X POST http://localhost:3000/api/runs \
+    # Why: the URL and the token file come from the NixOS module, so the
+    # hook cannot silently post to a stale port. @CI_AUTH_HEADER@ is empty
+    # when no token file is configured.
+    response=$(curl -s -w "\n%{http_code}" -X POST "@CI_URL@" \
         -H "Content-Type: application/json" \
+        @CI_AUTH_HEADER@ \
         -d "$json_payload")
 
     http_code=$(echo "$response" | tail -n1)
