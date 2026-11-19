@@ -66,6 +66,15 @@ pub struct RepositoryRow {
     pub created_at: String,
 }
 
+/// A repository with its owner and visibility, for access decisions.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct RepositoryAccessRow {
+    pub repository_id: i64,
+    pub project_id: i64,
+    pub owner: String,
+    pub visibility: String,
+}
+
 /// Database row for project members table
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ProjectMemberRow {
@@ -315,6 +324,144 @@ impl Database {
         .execute(&self.pool)
         .await?;
 
+        // Why: databases made before visibility existed get the column in place;
+        // existing repos stay private until someone opens them.
+        self.add_column_if_missing(
+            "repositories",
+            "visibility",
+            "TEXT NOT NULL DEFAULT 'private'",
+        )
+        .await?;
+
+        // Why: only the SHA-256 of a token is stored, never the token itself.
+        sqlx::query(
+            r#"
+            CREATE TABLE IF NOT EXISTS api_tokens (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                FOREIGN KEY (user_id) REFERENCES users(id)
+            )
+            "#,
+        )
+        .execute(&self.pool)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Add `column` to `table` unless it is already there. Only ever called
+    /// with the constant names above, never with input.
+    async fn add_column_if_missing(
+        &self,
+        table: &str,
+        column: &str,
+        definition: &str,
+    ) -> Result<()> {
+        let existing: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
+            .bind(table)
+            .fetch_all(&self.pool)
+            .await?;
+        if existing.iter().any(|name| name == column) {
+            return Ok(());
+        }
+        sqlx::query(&format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+        ))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    // ========== Access Operations ==========
+
+    /// The repository `repo_name` of the user `owner`, with its visibility.
+    /// Why: on disk a repo lives at `<owner>/<name>`, so this is its identity.
+    pub async fn find_repository_by_owner(
+        &self,
+        owner: &str,
+        repo_name: &str,
+    ) -> Result<Option<RepositoryAccessRow>> {
+        Ok(sqlx::query_as::<_, RepositoryAccessRow>(
+            r#"
+            SELECT r.id AS repository_id, r.project_id, u.username AS owner, r.visibility
+            FROM repositories r
+            JOIN projects p ON p.id = r.project_id
+            JOIN users u ON u.id = p.owner_id
+            WHERE u.username = ? AND r.name = ?
+            "#,
+        )
+        .bind(owner)
+        .bind(repo_name)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Whether the user `username` is a member of project `project_id`.
+    pub async fn is_project_member(&self, project_id: i64, username: &str) -> Result<bool> {
+        let found: i64 = sqlx::query_scalar(
+            r#"
+            SELECT EXISTS(
+                SELECT 1 FROM project_members m
+                JOIN users u ON u.id = m.user_id
+                WHERE m.project_id = ? AND u.username = ?
+            )
+            "#,
+        )
+        .bind(project_id)
+        .bind(username)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(found != 0)
+    }
+
+    /// Store a new API token for `user_id`, by its hash.
+    pub async fn create_api_token(
+        &self,
+        user_id: i64,
+        token_hash: &str,
+        label: &str,
+    ) -> Result<()> {
+        sqlx::query("INSERT INTO api_tokens (token_hash, user_id, label) VALUES (?, ?, ?)")
+            .bind(token_hash)
+            .bind(user_id)
+            .bind(label)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The username a token hash belongs to, if any.
+    pub async fn find_token_owner(&self, token_hash: &str) -> Result<Option<String>> {
+        Ok(sqlx::query_scalar(
+            r#"
+            SELECT u.username FROM api_tokens t
+            JOIN users u ON u.id = t.user_id
+            WHERE t.token_hash = ?
+            "#,
+        )
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Set a repository's visibility by its id.
+    pub async fn set_repository_visibility(
+        &self,
+        repository_id: i64,
+        visibility: &str,
+    ) -> Result<()> {
+        let result = sqlx::query("UPDATE repositories SET visibility = ? WHERE id = ?")
+            .bind(visibility)
+            .bind(repository_id)
+            .execute(&self.pool)
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(DatabaseError::NotFound(format!(
+                "repository {repository_id} not found"
+            )));
+        }
         Ok(())
     }
 

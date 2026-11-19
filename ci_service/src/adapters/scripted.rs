@@ -11,7 +11,7 @@ use crate::application::ports::{
     Access, AccessError, BuildEvent, Builder, BuilderError, ConfigSource, DeliveryError, Evaluated,
     Notifier, RepoConfigError,
 };
-use crate::domain::access::{Credential, Principal};
+use crate::domain::access::{Credential, Principal, Visibility};
 use crate::domain::check::{Derivation, Systems};
 use crate::domain::event::{EventPayload, Target};
 use crate::domain::repo_config::{CheckSelection, RepoSettings, RunSettings, Timeouts};
@@ -282,6 +282,7 @@ impl Notifier for RecordingNotifier {
 #[derive(Debug, Default)]
 pub struct TokenAccess {
     users: Vec<(String, String, Vec<String>)>,
+    public: Vec<String>,
 }
 
 impl TokenAccess {
@@ -291,6 +292,13 @@ impl TokenAccess {
         let repos = repos.iter().map(|&repo| String::from(repo)).collect();
         self.users
             .push((String::from(token), String::from(user), repos));
+        self
+    }
+
+    /// `repo` (`owner/name`) is public: anyone reads it, and it caches publicly.
+    #[must_use]
+    pub fn with_public(mut self, repo: &str) -> Self {
+        self.public.push(String::from(repo));
         self
     }
 }
@@ -323,7 +331,20 @@ impl Access for TokenAccess {
                 user == name && repos.iter().any(|allowed| allowed == repo.as_str())
             }),
         };
-        std::future::ready(Ok(allowed))
+        let public = self.public.iter().any(|known| known == repo.as_str());
+        std::future::ready(Ok(allowed || public))
+    }
+
+    fn visibility(
+        &self,
+        repo: &RepoName,
+    ) -> impl Future<Output = Result<Visibility, AccessError>> + Send {
+        let public = self.public.iter().any(|known| known == repo.as_str());
+        std::future::ready(Ok(if public {
+            Visibility::Public
+        } else {
+            Visibility::Private
+        }))
     }
 }
 
@@ -375,5 +396,35 @@ impl ConfigSource for FixedConfig {
         _repo: &RepoName,
     ) -> impl Future<Output = Result<RepoSettings, RepoConfigError>> + Send {
         std::future::ready(Ok(self.1.clone()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TokenAccess;
+    use crate::application::ports::Access;
+    use crate::domain::access::{Principal, Visibility};
+    use crate::domain::run::RepoName;
+
+    #[tokio::test]
+    async fn public_repos_are_read_by_anyone_and_private_ones_by_members_only() {
+        let access = TokenAccess::default()
+            .with_user("t-lucas", "lucas", &["lucas/private"])
+            .with_public("lucas/open");
+        let open = RepoName::parse(String::from("lucas/open")).unwrap();
+        let private = RepoName::parse(String::from("lucas/private")).unwrap();
+
+        assert!(access.can_read(&Principal::Anonymous, &open).await.unwrap());
+        assert!(
+            !access
+                .can_read(&Principal::Anonymous, &private)
+                .await
+                .unwrap()
+        );
+        assert_eq!(access.visibility(&open).await.unwrap(), Visibility::Public);
+        assert_eq!(
+            access.visibility(&private).await.unwrap(),
+            Visibility::Private
+        );
     }
 }

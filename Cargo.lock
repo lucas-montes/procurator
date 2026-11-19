@@ -2403,9 +2403,12 @@ version = "0.1.0"
 dependencies = [
  "askama",
  "axum 0.8.7",
+ "getrandom 0.2.16",
+ "hex",
  "repo_outils",
  "serde",
  "serde_json",
+ "sha2",
  "sqlx",
  "tokio",
  "toml",

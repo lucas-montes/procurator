@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::domain::access::{Credential, Principal};
+use crate::domain::access::{Credential, Principal, Visibility};
 use crate::domain::check::{Check, CheckId, CheckStatus, Derivation, NewCheck, Systems};
 use crate::domain::event::{Delivery, EventPayload, Target};
 use crate::domain::log::{LogLine, LogOrigin, NewLogLine};
@@ -476,6 +476,12 @@ pub trait Access: Send + Sync + 'static {
         principal: &Principal,
         repo: &RepoName,
     ) -> impl Future<Output = Result<bool, AccessError>> + Send;
+
+    /// `repo`'s visibility. Why: decides the cache its outputs go to.
+    fn visibility(
+        &self,
+        repo: &RepoName,
+    ) -> impl Future<Output = Result<Visibility, AccessError>> + Send;
 }
 
 /// Wall clock.

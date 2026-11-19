@@ -403,7 +403,14 @@ where
         };
         let id = run.id();
         let repo = run.request().repo();
-        let message = match policy.choose(repo.owner(), settings.cache()) {
+        let visibility = match self.access.visibility(repo).await {
+            Ok(visibility) => visibility,
+            Err(error) => {
+                let message = format!("warning: not pushed to a cache: {error}");
+                return self.log_text(id, LogOrigin::Run, &message).await;
+            }
+        };
+        let message = match policy.choose(repo.owner(), visibility, settings.cache()) {
             Err(error) => format!("warning: not pushed to a cache: {error}"),
             Ok(cache) => {
                 let drvs: Vec<&str> = built.iter().map(String::as_str).collect();

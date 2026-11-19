@@ -43,6 +43,16 @@ pub enum Credential<'a> {
     Bearer(&'a str),
 }
 
+/// Who may read a repo's runs and logs without a credential, and which
+/// cache its outputs go to by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    /// Anyone, anonymous included, reads it; outputs go to the public cache.
+    Public,
+    /// Only its owner and members read it; outputs go to the owner's cache.
+    Private,
+}
+
 /// Who a credential belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {

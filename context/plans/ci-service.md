@@ -37,12 +37,10 @@ Numbering follows the spec. Status as of 2026-11-17.
   - Validate: `cargo test -p ci_service cached_wins_then_buildable_then_skipped`;
     `nix build .#checks.x86_64-linux.ci-builder-fast`. Not tested: a real
     build over SSH.
-- [ ] AC6: A user without access gets 403 on runs and logs.
-  - Status: the check is in the application layer and tested with the
-    scripted access adapter
-    (`cargo test -p ci_service only_users_with_access_read_a_repos_runs_and_logs`);
-    production uses `OpenAccess` until repohub has credentials (spec open
-    question 2, T09).
+- [x] AC6: A user without access gets 403 on runs and logs.
+  - Validate: `cargo test -p ci_service only_users_with_access_read_a_repos_runs_and_logs`;
+    `cargo test -p procurator repohub_decides_who_reads_and_where_outputs_go` (real repohub).
+    Private repos: owner and project members only; public: anyone (T09).
 - [x] AC7: A `run.failed` webhook gets exactly one POST per failed run; a
       down URL is retried then given up without blocking others.
   - Validate: `cargo test -p ci_service -- webhooks_get_exactly a_down_webhook_is_retried`
@@ -57,10 +55,10 @@ Numbering follows the spec. Status as of 2026-11-17.
 - [x] AC10: Changing only `src/` between two pushes evaluates the config once.
   - Validate: config cached by blob id (`adapters/nix/config_source.rs`),
     `cargo test -p ci_service config`.
-- [ ] AC11: The monolith runs CI, repohub and cache in one process; a UI log
+- [x] AC11: The monolith runs CI, repohub and cache in one process; a UI log
       read reaches `ci_service::Service` directly and access goes through
       `RepohubAccess`.
-  - Status: monolith done (step 6); `RepohubAccess` blocked (T09).
+  - Status: done. `RepohubAccess` (root crate, `src/access.rs`) calls repohub's `AccessService` directly (T09).
 - [x] AC12: A run on `deploy.branch` with `deploy.url` delivers its
       deployment once (embedded control plane in the monolith, POST
       otherwise), retried until it succeeds.
@@ -169,16 +167,15 @@ Numbering follows the spec. Status as of 2026-11-17.
   - Completed: 2026-11-16 (`b83d0eb`)
   - Context synchronization: synced
 
-- [ ] T09: `Split deployment: RepohubAccess / JWT Access adapter` (status:blocked)
-  - Scope: In — an `Access` adapter backed by repohub (direct call in the
-    monolith, its API or a JWT when split). Out — new repohub tables beyond
-    what access needs. (The HTTP deploy adapter already landed in T08.)
-  - Blocker: repohub authenticates nothing and has no "who may read a repo"
-    rule (spec open question 2).
-  - Required action: add credentials and repo read permissions to repohub,
-    then write the adapter and make AC6/AC11 real.
-  - Retry condition: repohub exposes authenticate + can-read use cases.
-  - Context synchronization: blocked
+- [x] T09: `RepohubAccess: repohub credentials and visibility` (status:done)
+  - Done: repohub has `api_tokens` (hashed), `repositories.visibility`, and
+    `AccessService` (authenticate, can_read, visibility, create_token,
+    set_visibility); admin CLI `repohub --config <p> token create <user> <label>`
+    and `repo visibility <owner> <repo> <public|private>`. CI's `Access` gained
+    `visibility`; the cache follows it (public repo → public cache). Standalone
+    `ci_service` keeps `OpenAccess` (everything private).
+  - Not done: the JWT or repohub-API adapter for a split deployment (step 9).
+  - Context synchronization: synced
 
 - [ ] T10: `Isolation: VM Builder adapter` (status:pending)
   - Scope: a `Builder` adapter that builds each run in an ephemeral VM
@@ -216,5 +213,4 @@ Numbering follows the spec. Status as of 2026-11-17.
 
 ## Next
 
-T09 is blocked on repohub. Unblocked choices: T12 (small), T11, T13, T14, or
-the T10 design.
+Next: T11 (VM e2e), T13, T14, then the T10 design.

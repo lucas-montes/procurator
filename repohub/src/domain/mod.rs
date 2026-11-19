@@ -1,6 +1,9 @@
+pub mod access;
 pub mod configuration;
 pub mod github;
 pub mod review;
+
+pub use access::Visibility;
 
 pub use configuration::{
     ConnectionConfig, ConnectionType, DependencyEdge, EnvironmentConfig, MemorySpec, PortMapping,

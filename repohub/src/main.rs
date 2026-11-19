@@ -8,6 +8,13 @@
 //! - **Projects**: Collections of repositories (like an organization)
 //! - **Repositories**: Individual Git repositories within a project
 //! - **Collaboration**: Multiple users can collaborate on projects
+//!
+//! ## Administration
+//!
+//! `repohub --config <path> token create <user> <label>` prints a new API
+//! token once (CI and other clients present it as a bearer token).
+//! `repohub --config <path> repo visibility <owner> <repo> <public|private>`
+//! sets who may read a repository. Both exit without serving.
 
 use std::path::PathBuf;
 
@@ -15,18 +22,57 @@ use axum::Router;
 use tracing::info;
 
 use repohub::config::Config;
+use repohub::domain::Visibility;
+use repohub::{AccessService, Database};
 
-/// Resolve `--config <path>`. Why: CLI arg only — no env pointer, no fixed path.
-fn config_path() -> Result<PathBuf, String> {
-    const USAGE: &str = "usage: repohub --config <path.toml>";
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("--config") => args
-            .next()
-            .map(PathBuf::from)
-            .ok_or_else(|| format!("{USAGE} (missing path after --config)")),
-        Some(other) => Err(format!("{USAGE} (got {other:?})")),
-        None => Err(USAGE.to_string()),
+const USAGE: &str = "usage: repohub --config <path.toml> [token create <user> <label> | repo visibility <owner> <repo> <public|private>]";
+
+/// What the process was asked to do.
+enum Command {
+    /// Serve the web UI and API.
+    Serve,
+    /// Mint an API token for a user.
+    CreateToken { user: String, label: String },
+    /// Set who may read a repository.
+    SetVisibility {
+        owner: String,
+        repo: String,
+        visibility: Visibility,
+    },
+}
+
+/// Parse the command line. Why: usage errors are distinct from config
+/// errors; both are reported without a panic.
+fn parse_args() -> Result<(PathBuf, Command), String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut rest = args.as_slice();
+    match rest {
+        [flag, path, tail @ ..] if flag == "--config" => {
+            rest = tail;
+            let command = match rest {
+                [] => Command::Serve,
+                [token, create, user, label] if token == "token" && create == "create" => {
+                    Command::CreateToken {
+                        user: user.clone(),
+                        label: label.clone(),
+                    }
+                }
+                [repo, visibility, owner, name, level]
+                    if repo == "repo" && visibility == "visibility" =>
+                {
+                    let visibility = Visibility::parse(level)
+                        .ok_or_else(|| format!("{USAGE} (visibility is public or private)"))?;
+                    Command::SetVisibility {
+                        owner: owner.clone(),
+                        repo: name.clone(),
+                        visibility,
+                    }
+                }
+                _ => return Err(String::from(USAGE)),
+            };
+            Ok((PathBuf::from(path), command))
+        }
+        _ => Err(String::from(USAGE)),
     }
 }
 
@@ -39,18 +85,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    // Why: usage errors are distinct from config errors: they exit 2 with a
-    // one-line usage message; config failures surface from `?` below.
-    let path = match config_path() {
+    let (path, command) = match parse_args() {
         Err(usage) => {
             eprintln!("{usage}");
             std::process::exit(2);
         }
-        Ok(p) => p,
+        Ok(parsed) => parsed,
     };
     // Fail-fast: unreadable, unparsable, or invalid bind/paths exits here.
     let config = Config::from_file(&path)?;
 
+    let db = Database::new(&config.database_url).await?;
+    match command {
+        Command::Serve => serve(config, &path, db).await,
+        Command::CreateToken { user, label } => {
+            let token = AccessService::new(db).create_token(&user, &label).await?;
+            eprintln!("token for {user} ({label}); store it now, it is not shown again:");
+            println!("{token}");
+            Ok(())
+        }
+        Command::SetVisibility {
+            owner,
+            repo,
+            visibility,
+        } => {
+            AccessService::new(db)
+                .set_visibility(&owner, &repo, visibility)
+                .await?;
+            eprintln!("{owner}/{repo} is now {}", visibility.as_str());
+            Ok(())
+        }
+    }
+}
+
+/// Serve the web UI and API until the process ends.
+async fn serve(
+    config: Config,
+    path: &std::path::Path,
+    db: Database,
+) -> Result<(), Box<dyn std::error::Error>> {
     info!(
         database = config.database_url.as_str(),
         bind_address = config.bind_address.as_str(),
@@ -58,8 +131,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         path = %path.display(),
         "Starting Repohub service"
     );
-
-    let db = repohub::Database::new(&config.database_url).await?;
 
     let github_state = repohub::GithubAppState::new(db.clone(), &config);
     let gerrit_state = repohub::GerritAppState::new(db);

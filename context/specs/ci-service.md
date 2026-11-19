@@ -566,12 +566,7 @@ security options are passed on every `nix-eval-jobs` call by the adapter.
 1. ~~**`deploy.url` in the monolith.**~~ Decided 2026-11-16: keep
    `deploy.url`. In the monolith with a control plane it only means "on";
    the URL is used when deploys go over HTTP.
-2. **Repohub has no credentials or permissions yet.** Its database has
-   users, projects and project members, but nothing authenticates a
-   request, and nothing says who may read a repo. Until it does, CI uses
-   `OpenAccess` ("everyone can read everything", fine for a single-user
-   homelab) and there is no `RepohubAccess` to write. Real access control
-   needs those use cases added to repohub first.
+2. **Repohub credentials and visibility** (resolved 2026-11-20). Repohub issues hashed API tokens and stores each repo's visibility; `AccessService` answers who may read a repo. The monolith uses it through `RepohubAccess`; the standalone binary keeps `OpenAccess`.
 
 ## Current state (2026-11-14)
 

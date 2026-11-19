@@ -1,12 +1,11 @@
-//! An [`Access`] that lets everyone read everything.
-//! Why: repohub has no credentials, members or visibility yet, so nothing
-//! can tell users apart. Fine for a single-user homelab; replace it once
-//! repohub can answer who may read a repo.
+//! An [`Access`] that lets everyone read everything and treats every repo as
+//! public. Why: the standalone `ci_service` binary has no repohub to ask.
+//! The monolith uses `RepohubAccess` instead.
 
 use std::future::{Future, ready};
 
 use crate::application::ports::{Access, AccessError};
-use crate::domain::access::{Credential, Principal};
+use crate::domain::access::{Credential, Principal, Visibility};
 use crate::domain::run::RepoName;
 
 /// Everyone is anonymous and reads every repo.
@@ -27,5 +26,14 @@ impl Access for OpenAccess {
         _repo: &RepoName,
     ) -> impl Future<Output = Result<bool, AccessError>> + Send {
         ready(Ok(true))
+    }
+
+    /// Private, so outputs go to the owner's cache: without repohub nothing
+    /// is known to be public, and a private default cannot leak.
+    fn visibility(
+        &self,
+        _repo: &RepoName,
+    ) -> impl Future<Output = Result<Visibility, AccessError>> + Send {
+        ready(Ok(Visibility::Private))
     }
 }

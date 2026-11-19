@@ -5,6 +5,7 @@
 
 use std::fmt;
 
+use super::access::Visibility;
 use super::deploy::DeploySettings;
 use super::event::Webhook;
 
@@ -383,18 +384,26 @@ impl CachePolicy {
         }
     }
 
-    /// The cache for an `owner`'s repo that asked for `requested`.
-    /// Why: with no visibility known yet, outputs default to the owner's
-    /// private cache, so nothing private leaks; a repo may opt into the
-    /// public cache, but never into another owner's private one.
+    /// The cache for an `owner`'s repo of `visibility` that asked for
+    /// `requested`. Why: a public repo's outputs go to the public cache by
+    /// default and a private repo's to its owner's cache, so nothing private
+    /// leaks. A repo may name either cache, but never another owner's.
     ///
     /// # Errors
     ///
     /// When `requested` is neither the public cache nor the owner's.
-    pub fn choose(&self, owner: &str, requested: Option<&str>) -> Result<String, InvalidConfig> {
+    pub fn choose(
+        &self,
+        owner: &str,
+        visibility: Visibility,
+        requested: Option<&str>,
+    ) -> Result<String, InvalidConfig> {
         let own = format!("{}{owner}", self.private_prefix);
         match requested {
-            None => Ok(own),
+            None => Ok(match visibility {
+                Visibility::Public => self.public.clone(),
+                Visibility::Private => own,
+            }),
             Some(name) if name == own || name == self.public => Ok(String::from(name)),
             Some(name) => Err(InvalidConfig::new(format!(
                 "ci.cache {name:?} must be {:?} or {own:?}",
@@ -406,7 +415,9 @@ impl CachePolicy {
 
 #[cfg(test)]
 mod tests {
-    use super::{CachePolicy, CheckSelection, Limits, Retention, RunSettings, Timeouts};
+    use super::{
+        CachePolicy, CheckSelection, Limits, Retention, RunSettings, Timeouts, Visibility,
+    };
 
     #[test]
     fn logs_are_kept_as_asked_within_the_ceiling() {
@@ -421,14 +432,29 @@ mod tests {
     #[test]
     fn outputs_go_to_the_owners_cache_unless_the_repo_opts_into_public() {
         let policy = CachePolicy::new(String::from("public"), String::from("private-"));
-        assert_eq!(policy.choose("lucas", None).unwrap(), "private-lucas");
-        assert_eq!(policy.choose("lucas", Some("public")).unwrap(), "public");
+        let private = Visibility::Private;
+        let public = Visibility::Public;
         assert_eq!(
-            policy.choose("lucas", Some("private-lucas")).unwrap(),
+            policy.choose("lucas", private, None).unwrap(),
             "private-lucas"
         );
-        assert!(policy.choose("lucas", Some("private-alice")).is_err());
-        assert!(policy.choose("lucas", Some("other")).is_err());
+        assert_eq!(policy.choose("lucas", public, None).unwrap(), "public");
+        assert_eq!(
+            policy.choose("lucas", private, Some("public")).unwrap(),
+            "public"
+        );
+        assert_eq!(
+            policy
+                .choose("lucas", public, Some("private-lucas"))
+                .unwrap(),
+            "private-lucas"
+        );
+        assert!(
+            policy
+                .choose("lucas", private, Some("private-alice"))
+                .is_err()
+        );
+        assert!(policy.choose("lucas", public, Some("other")).is_err());
     }
 
     #[test]

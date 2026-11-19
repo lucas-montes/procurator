@@ -8,6 +8,7 @@
 // Why: project rule — async functions return `impl Future + Send` explicitly.
 #![allow(clippy::manual_async_fn)]
 
+mod access;
 mod config;
 mod deploy;
 
@@ -20,13 +21,15 @@ use axum::Router;
 use cache::adapters::fs::FsBlobStore;
 use cache::adapters::sqlite::SqliteIndex;
 use cache::adapters::system::SystemEnv;
-use ci_service::adapters::access::OpenAccess;
 use ci_service::adapters::webhook::HttpDeploy;
 use ci_service::runtime::{Runtime, StartError};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 
+use repohub::AccessService;
+
+use self::access::RepohubAccess;
 use self::config::{Config, ConfigError};
 use self::deploy::ControlPlaneDeploy;
 
@@ -159,41 +162,38 @@ async fn start_cache(path: &std::path::Path) -> Result<(Started, JoinHandle<()>)
     ))
 }
 
-/// Open repohub's database and build its web UI.
-async fn start_repohub(path: &std::path::Path) -> Result<Started, MainError> {
-    let config = repohub::Config::from_file(path).map_err(MainError::RepohubConfig)?;
-    let db = repohub::Database::new(&config.database_url)
-        .await
-        .map_err(MainError::RepohubDatabase)?;
-    let github = repohub::GithubAppState::new(db.clone(), &config);
+/// Build repohub's web UI on its already open database.
+fn start_repohub(config: &repohub::Config, db: repohub::Database) -> Started {
+    let github = repohub::GithubAppState::new(db.clone(), config);
     let gerrit = repohub::GerritAppState::new(db);
     let router = repohub::github_routes()
         .with_state(github)
         .merge(Router::new().nest("/gerrit", repohub::gerrit_routes().with_state(gerrit)));
-    Ok(Started {
+    Started {
         name: "repohub",
         router,
-        address: config.bind_address,
-    })
+        address: config.bind_address.clone(),
+    }
 }
 
-/// Start the CI service. With a control plane config, the control plane
-/// runs in this process and deploys go to it directly; otherwise they are
-/// sent to each repo's `deploy.url` over HTTP.
+/// Start the CI service, reading access from `access`. With a control plane
+/// config, the control plane runs in this process and deploys go to it
+/// directly; otherwise they are sent to each repo's `deploy.url` over HTTP.
 async fn start_ci(
     config: ci_service::config::Config,
+    access: RepohubAccess,
     control_plane: Option<&std::path::Path>,
 ) -> Result<Runtime, MainError> {
     let Some(path) = control_plane else {
         let deploys = HttpDeploy::new().map_err(|e| MainError::CiStart(StartError::Notifier(e)))?;
-        return Runtime::start(config, OpenAccess, deploys)
+        return Runtime::start(config, access, deploys)
             .await
             .map_err(MainError::CiStart);
     };
     let plane = control_plane::config::Config::read(path).map_err(MainError::ControlPlane)?;
     let publisher =
         control_plane::start(&plane).map_err(|e| MainError::ControlPlane(e.to_string()))?;
-    Runtime::start(config, OpenAccess, ControlPlaneDeploy::new(publisher))
+    Runtime::start(config, access, ControlPlaneDeploy::new(publisher))
         .await
         .map_err(MainError::CiStart)
 }
@@ -220,14 +220,17 @@ async fn serve(started: Started, mut stop: watch::Receiver<bool>) -> Result<(), 
 async fn run(config: Config) -> Result<(), MainError> {
     let ci_config =
         ci_service::config::Config::from_file(config.ci()).map_err(MainError::CiConfig)?;
-    // Why: repohub has no users, credentials or permissions yet, so it
-    // cannot say who may read a repo; once it can, an adapter here wraps
-    // its service and replaces this.
+    // Why: repohub owns users, tokens and visibility; CI asks it directly.
+    let repohub_config =
+        repohub::Config::from_file(config.repohub()).map_err(MainError::RepohubConfig)?;
+    let repohub_db = repohub::Database::new(&repohub_config.database_url)
+        .await
+        .map_err(MainError::RepohubDatabase)?;
+    let access = RepohubAccess::new(AccessService::new(repohub_db.clone()));
     // Why: held to the end; dropping it stops the CI workers.
-    let runtime = start_ci(ci_config, config.control_plane()).await?;
-    let repohub = start_repohub(config.repohub()).await?;
+    let runtime = start_ci(ci_config, access, config.control_plane()).await?;
+    let repohub = start_repohub(&repohub_config, repohub_db);
     let (cache, gc) = start_cache(config.cache()).await?;
-    tracing::warn!("ci: open access: every caller reads every repo's runs and logs");
 
     let (stop, stopped) = watch::channel(false);
     tokio::spawn(async move {
