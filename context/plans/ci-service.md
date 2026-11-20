@@ -176,11 +176,17 @@ Numbering follows the spec. Status as of 2026-11-17.
   - Not done: the JWT or repohub-API adapter for a split deployment (step 9).
   - Context synchronization: synced
 
-- [ ] T10: `Isolation: VM Builder adapter` (status:pending)
+- [ ] T10: `Isolation: VM Builder adapter` (status:blocked)
   - Scope: a `Builder` adapter that builds each run in an ephemeral VM
-    instead of on the host's Nix daemon. Needs its own design first.
-  - Dependencies: none hard; benefits from T13.
-  - Context synchronization: pending
+    instead of on the host's Nix daemon.
+  - Design: `context/specs/ci-isolation.md`, written 2026-11-20; four open
+    decisions (evaluation in the VM, builder transport, launcher location,
+    network policy).
+  - Blocker: approval of the design (the plan's gate before code). Also KVM
+    must be reachable from the Nix sandbox for its VM test.
+  - Required action: approve the design or change the decisions.
+  - Retry condition: approval recorded in the design file.
+  - Context synchronization: pending design approval
 
 - [x] T11: `End-to-end NixOS VM test` (status:done)
   - Done: `nix/tests/ci-e2e.nix` (flake check `nixos-ci-e2e`, needs KVM): git
@@ -225,4 +231,4 @@ Numbering follows the spec. Status as of 2026-11-17.
 
 ## Next
 
-Next: the T10 design (VM isolation).
+Next: approve or change the T10 design (context/specs/ci-isolation.md); T10 is blocked on that approval.
