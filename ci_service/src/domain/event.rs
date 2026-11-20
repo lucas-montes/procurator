@@ -126,6 +126,12 @@ impl EventPayload {
         self.kind
     }
 
+    /// The repo the run checked, as `owner/name`.
+    #[must_use]
+    pub fn repo(&self) -> &str {
+        &self.repo
+    }
+
     /// The commit the run checked.
     #[must_use]
     pub fn commit(&self) -> &str {

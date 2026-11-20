@@ -87,6 +87,12 @@ impl DesiredVm {
         let spec = encode(id, worker, image).map_err(|e| PublishError(format!("{id}: {e}")))?;
         Ok(Self(DesiredEntry::new(key, target).with_spec(spec)))
     }
+
+    /// The encoded `VmSpec` the worker decodes.
+    #[must_use]
+    pub fn spec(&self) -> &[u8] {
+        self.0.spec()
+    }
 }
 
 /// The bytes the worker decodes: a `VmSpec(ch.VmConfig)` message, as
@@ -137,11 +143,15 @@ impl Publisher {
     /// its inventory, a blank commit).
     pub fn deploy(
         &self,
+        repo: &str,
+        run: i64,
         commit: &str,
         intent: &str,
         vms: Vec<DesiredVm>,
     ) -> impl Future<Output = Result<u64, PublishError>> + Send + '_ {
         let event = NodeEvent::Deploy {
+            repo: String::from(repo),
+            run,
             commit: String::from(commit),
             intent_hash: String::from(intent),
             entries: vms.into_iter().map(|vm| vm.0).collect(),
@@ -278,28 +288,28 @@ mod tests {
         let vms = || vec![DesiredVm::new("web", "w1", &image()).unwrap()];
         assert_eq!(
             publisher
-                .deploy("abc", "/nix/store/x-1", vms())
+                .deploy("lucas/app", 1, "abc", "/nix/store/x-1", vms())
                 .await
                 .unwrap(),
             1
         );
         assert_eq!(
             publisher
-                .deploy("abc", "/nix/store/x-1", vms())
+                .deploy("lucas/app", 1, "abc", "/nix/store/x-1", vms())
                 .await
                 .unwrap(),
             1
         );
         assert_eq!(
             publisher
-                .deploy("def", "/nix/store/x-2", vms())
+                .deploy("lucas/app", 2, "def", "/nix/store/x-2", vms())
                 .await
                 .unwrap(),
             2
         );
         let ghost = vec![DesiredVm::new("web", "ghost", &image()).unwrap()];
         let error = publisher
-            .deploy("ghi", "/nix/store/x-3", ghost)
+            .deploy("lucas/app", 3, "ghi", "/nix/store/x-3", ghost)
             .await
             .unwrap_err();
         assert!(error.to_string().contains("ghost"), "{error}");

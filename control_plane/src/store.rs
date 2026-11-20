@@ -124,6 +124,12 @@ impl DesiredEntry {
     pub fn target(&self) -> &WorkerId {
         &self.target
     }
+
+    /// Borrows the encoded spec, empty when none was given.
+    #[must_use]
+    pub fn spec(&self) -> &[u8] {
+        &self.spec
+    }
 }
 
 /// One assigned VM: stable key plus opaque spec bytes for the wire rebuild.

@@ -276,8 +276,32 @@ trait ArtifactsResolver {
 // TODO: maybe only used for tests, therefor move it to the test part?
 struct LocalArtifactResolver;
 
+/// Make the store path `path` exist here, substituting it from the host's
+/// substituters. Why: a deployment's boot files were built on the CI host, so
+/// a worker usually has to fetch them from the cache first.
+async fn substitute(path: &Path) -> Result<(), VmError> {
+    let output = Command::new("nix-store")
+        .arg("--realise")
+        .arg(path)
+        .output()
+        .await
+        .map_err(|e| VmError::Internal(format!("cannot run nix-store: {e}")))?;
+    if output.status.success() && path.exists() {
+        return Ok(());
+    }
+    Err(Error::ArtifactsMissing(format!(
+        "cannot substitute {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
+    .into())
+}
+
 impl ArtifactsResolver for LocalArtifactResolver {
     async fn fetch(source_path: &Path, destination: &Path) -> Result<(), VmError> {
+        if !source_path.exists() && source_path.starts_with("/nix/store") {
+            substitute(source_path).await?;
+        }
         if !source_path.exists() {
             error!(
                 source = %source_path.display(),
@@ -480,7 +504,7 @@ mod tests {
 
     use crate::ch::dtos::CreateVmSpecRef;
 
-    use super::{LocalArtifactResolver, create_vm_dir, prepare_artifacts};
+    use super::{ArtifactsResolver, LocalArtifactResolver, create_vm_dir, prepare_artifacts};
 
     use std::sync::Once;
     use tracing_subscriber::{EnvFilter, fmt};
@@ -566,6 +590,27 @@ mod tests {
                 .with_test_writer()
                 .try_init();
         });
+    }
+
+    /// A missing artifact is refused: a path outside the store is never
+    /// substituted, and a store path nothing provides cannot be realised.
+    #[tokio::test]
+    async fn a_missing_artifact_is_refused_when_nothing_can_provide_it() {
+        init_tracing();
+        let destination = std::env::temp_dir().join(format!("artifact-{}", std::process::id()));
+        let outside = Path::new("/nonexistent/procurator-artifact");
+        assert!(
+            LocalArtifactResolver::fetch(outside, &destination)
+                .await
+                .is_err()
+        );
+        let unknown = Path::new("/nix/store/00000000000000000000000000000000-procurator-missing");
+        assert!(
+            LocalArtifactResolver::fetch(unknown, &destination)
+                .await
+                .is_err()
+        );
+        assert!(!destination.exists(), "nothing was copied");
     }
 
     #[tokio::test]

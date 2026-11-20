@@ -507,10 +507,9 @@ src/  (root `procurator` crate: the monolith's composition root)
    binary, `HttpDeploy` POSTs to `deploy.url`. `libs.<system>.deployment`
    writes the file from `diskVm` systems. Tested end to end with the real
    monolith (generation 1 published, the same commit again left it at 1,
-   a feature branch did not deploy). Not yet: a worker booting what was
-   deployed (the worker must have the store paths; it does not fetch them),
-   ordering between runs that finish out of order, and more than one repo
-   deploying to one control plane (each deploy replaces the whole state).
+   a feature branch did not deploy). Since T14: a run older than the deployed
+   one changes nothing; a second repo's deploy is refused; a worker
+   substitutes missing boot files with `nix-store --realise`.
 9. **Split deployment** (when needed). Repohub-API or JWT `Access` adapter.
    (The HTTP deploy adapter landed in step 8.)
 10. **Isolation.** VM `Builder` adapter.

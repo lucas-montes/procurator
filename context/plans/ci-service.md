@@ -210,17 +210,19 @@ Numbering follows the spec. Status as of 2026-11-17.
     covered by the e2e test (that runs the standalone binaries).
   - Context synchronization: synced
 
-- [ ] T14: `Deploy follow-ups` (status:pending)
-  - Scope:
-    - workers fetch deployed store paths from the cache (today they must
-      already have them);
-    - ordering: a run that finishes after a newer one (or a retried failed
-      deploy) can deploy over it;
-    - one repo per control plane, since each deploy replaces the whole
-      desired state;
-    - the worker's decoding of the CI-encoded `VmSpec` is not tested.
-  - Context synchronization: pending
+- [x] T14: `Deploy follow-ups` (status:done)
+  - Done: (1) the deploy carries the repo and run id; a run older than the
+    deployed one changes nothing and succeeds (control plane `NodeState::deploy`);
+    (2) one repo per control plane: a deploy from another repo fails with
+    `NodeError::OtherRepo`; (3) a store path a worker lacks is substituted with
+    `nix-store --realise` before its VM is created (`worker/src/ch/factory.rs`);
+    (4) a spec the control plane encodes decodes in the worker
+    (`a_spec_the_control_plane_encodes_decodes_here`).
+  - Not done: the worker host needs the cache as a substituter, which no module
+    sets yet; a second repo's deploy is retried with backoff rather than given
+    up, because the notifier has no permanent-failure case.
+  - Context synchronization: synced
 
 ## Next
 
-Next: T14, then the T10 design.
+Next: the T10 design (VM isolation).

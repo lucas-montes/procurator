@@ -57,7 +57,13 @@ impl Notifier for ControlPlaneDeploy {
                 .map_err(DeliveryError::new)?;
             let generation = self
                 .publisher
-                .deploy(payload.commit(), deployment.path(), vms)
+                .deploy(
+                    payload.repo(),
+                    payload.run(),
+                    payload.commit(),
+                    deployment.path(),
+                    vms,
+                )
                 .await
                 .map_err(DeliveryError::new)?;
             tracing::info!(

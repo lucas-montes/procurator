@@ -428,6 +428,44 @@ mod tests {
         );
     }
 
+    /// The spec the control plane encodes for a deployed VM decodes here to
+    /// the same boot files, resources and disk. Why: the two crates share
+    /// the wire format only through the generated capnp code.
+    #[test]
+    fn a_spec_the_control_plane_encodes_decodes_here() {
+        use capnp::{message::ReaderOptions, serialize};
+        use control_plane::{DesiredVm, VmImage};
+
+        let image = VmImage::new(
+            "/nix/store/k-bzImage",
+            "/nix/store/i-initrd",
+            "console=ttyS0 init=/nix/store/x/init",
+            "/nix/store/d-nixos.img",
+        )
+        .with_resources(2, 512 * 1024 * 1024);
+        let vm = DesiredVm::new("web", "worker-1", &image).expect("deployable VM");
+        let mut bytes = vm.spec();
+        let message = serialize::read_message(&mut bytes, ReaderOptions::default())
+            .expect("the spec is a capnp message");
+        let root = message
+            .get_root::<commands::common_capnp::vm_spec::Reader<'_, commands::ch_capnp::vm_config::Owned>>()
+            .expect("a VmSpec root");
+
+        let spec = CreateVmSpecRef::try_from(root).expect("decodes as a create request");
+        assert_eq!(spec.kernel(), "/nix/store/k-bzImage");
+        assert_eq!(spec.initramfs(), "/nix/store/i-initrd");
+        assert_eq!(spec.root_disk(), "/nix/store/d-nixos.img");
+        let config = spec.vm_config();
+        assert!(
+            config
+                .payload
+                .cmdline
+                .starts_with("console=ttyS0 init=/nix/store/x/init")
+        );
+        assert_eq!(config.cpus.boot_vcpus, 2);
+        assert_eq!(config.memory.size, 512 * 1024 * 1024);
+    }
+
     #[test]
     fn try_from_capnp_builds_create_vm_spec() {
         use capnp::message::Builder;

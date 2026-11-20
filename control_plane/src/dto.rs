@@ -258,6 +258,10 @@ pub enum NodeEvent {
     /// An in-process publisher (the CI's deploy) replaces the desired state;
     /// the node numbers the generation itself.
     Deploy {
+        /// The repo the deployment comes from. One repo per control plane.
+        repo: String,
+        /// The CI run that built the deployment. Older runs never deploy over newer ones.
+        run: i64,
         /// Commit hash the intent was built from.
         commit: String,
         /// Identity of the intent; deploying the active one again is a no-op.
@@ -316,6 +320,11 @@ pub enum NodeError {
     },
     /// Explicit-map scheduling failed (undeclared target).
     Schedule(ScheduleError),
+    /// A deploy from a repo other than the one this control plane deploys.
+    OtherRepo {
+        /// The repo that owns the desired state.
+        owner: String,
+    },
 }
 
 impl Display for NodeError {
@@ -327,6 +336,10 @@ impl Display for NodeError {
                 "stale generation {proposed}: active generation is {active}"
             ),
             Self::Schedule(err) => write!(f, "{err}"),
+            Self::OtherRepo { owner } => write!(
+                f,
+                "this control plane deploys {owner} only: one repo per control plane"
+            ),
         }
     }
 }

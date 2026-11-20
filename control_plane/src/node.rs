@@ -40,6 +40,15 @@ struct ActiveState {
     intent_hash: String,
 }
 
+/// What the last in-process deploy came from: its repo and CI run.
+/// Why: one repo owns the desired state, and a run never deploys over a
+/// newer one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Deployed {
+    repo: String,
+    run: i64,
+}
+
 /// Pure in-memory control-plane state: publish/assignment/heartbeat/status.
 #[derive(Debug)]
 pub struct NodeState {
@@ -47,6 +56,7 @@ pub struct NodeState {
     store: InMemoryAssignmentStore,
     active: Option<ActiveState>,
     reports: HashMap<WorkerId, ObservedReport>,
+    deployed: Option<Deployed>,
 }
 
 impl NodeState {
@@ -64,6 +74,7 @@ impl NodeState {
             store: InMemoryAssignmentStore::new(),
             active: None,
             reports: HashMap::new(),
+            deployed: None,
         }
     }
 
@@ -136,25 +147,62 @@ impl NodeState {
     /// # Errors
     ///
     /// As [`Self::publish`].
+    ///
+    /// Why: one repo owns the desired state, so a deploy from another repo is
+    /// refused. A run older than the last deployed one is superseded and
+    /// changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::OtherRepo`] for a second repo, and as [`Self::publish`].
     fn deploy(
         &mut self,
+        repo: &str,
+        run: i64,
         commit: &str,
         intent_hash: &str,
         entries: Vec<DesiredEntry>,
     ) -> Result<Generation, NodeError> {
+        if let Some(owner) = &self.deployed {
+            if owner.repo != repo {
+                return Err(NodeError::OtherRepo {
+                    owner: owner.repo.clone(),
+                });
+            }
+            if run < owner.run
+                && let Some(active) = &self.active
+            {
+                tracing::info!(
+                    run,
+                    deployed_run = owner.run,
+                    "deploy superseded by a newer run"
+                );
+                return Ok(active.generation);
+            }
+        }
         let active = self.active.as_ref();
         if let Some(active) = active
             && active.intent_hash == intent_hash
         {
-            return Ok(active.generation);
+            let generation = active.generation;
+            self.deployed = Some(Deployed {
+                repo: repo.to_string(),
+                run,
+            });
+            return Ok(generation);
         }
         let next = active.map_or(0, |active| active.generation.value());
-        self.publish(
+        let generation = self.publish(
             commit,
             Generation::new(next.saturating_add(1)),
             intent_hash,
             entries,
-        )
+        )?;
+        self.deployed = Some(Deployed {
+            repo: repo.to_string(),
+            run,
+        });
+        Ok(generation)
     }
 
     /// Returns the assignment slice for `worker` (empty, never an error,
@@ -362,12 +410,14 @@ impl Node {
                 .publish(commit, *generation, intent_hash, entries.clone())
                 .map(NodeReply::Published),
             NodeEvent::Deploy {
+                repo,
+                run,
                 commit,
                 intent_hash,
                 entries,
             } => self
                 .state
-                .deploy(commit, intent_hash, entries.clone())
+                .deploy(repo, *run, commit, intent_hash, entries.clone())
                 .map(NodeReply::Published),
             NodeEvent::GetAssignment {
                 worker_id,
@@ -451,16 +501,16 @@ mod tests {
     #[test]
     fn deploys_number_generations_and_skip_the_active_intent() {
         let mut state = state();
-        let first = state.deploy("abc", "intent-1", vec![entry("vm-a", "w1")]);
+        let first = state.deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-a", "w1")]);
         assert_eq!(first, Ok(Generation::new(1)));
-        let again = state.deploy("abc", "intent-1", vec![entry("vm-b", "w1")]);
+        let again = state.deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-b", "w1")]);
         assert_eq!(again, Ok(Generation::new(1)), "same intent: unchanged");
         assert_eq!(
             state.assignment(&worker_id("w1"), 0).keys(),
             vec![key("vm-a")]
         );
 
-        let second = state.deploy("def", "intent-2", vec![entry("vm-b", "w2")]);
+        let second = state.deploy("lucas/app", 2, "def", "intent-2", vec![entry("vm-b", "w2")]);
         assert_eq!(second, Ok(Generation::new(2)));
         assert!(state.assignment(&worker_id("w1"), 0).is_empty());
         assert_eq!(
@@ -468,8 +518,84 @@ mod tests {
             vec![key("vm-b")]
         );
 
-        let ghost = state.deploy("ghi", "intent-3", vec![entry("vm-c", "ghost")]);
+        let ghost = state.deploy(
+            "lucas/app",
+            3,
+            "ghi",
+            "intent-3",
+            vec![entry("vm-c", "ghost")],
+        );
         assert!(matches!(ghost, Err(NodeError::Schedule(_))));
+    }
+
+    #[test]
+    fn a_run_older_than_the_deployed_one_does_not_roll_back() {
+        let mut state = state();
+        let newer = state.deploy(
+            "lucas/app",
+            7,
+            "new",
+            "intent-new",
+            vec![entry("vm-a", "w1")],
+        );
+        assert_eq!(newer, Ok(Generation::new(1)));
+
+        // Run 5 finished late: it must not replace run 7's desired state.
+        let late = state.deploy(
+            "lucas/app",
+            5,
+            "old",
+            "intent-old",
+            vec![entry("vm-b", "w2")],
+        );
+        assert_eq!(
+            late,
+            Ok(Generation::new(1)),
+            "superseded: nothing published"
+        );
+        assert_eq!(
+            state.assignment(&worker_id("w1"), 0).keys(),
+            vec![key("vm-a")]
+        );
+
+        let next = state.deploy(
+            "lucas/app",
+            8,
+            "next",
+            "intent-next",
+            vec![entry("vm-b", "w2")],
+        );
+        assert_eq!(
+            next,
+            Ok(Generation::new(2)),
+            "no generation was spent on run 5"
+        );
+    }
+
+    #[test]
+    fn one_repo_owns_the_control_plane() {
+        let mut state = state();
+        state
+            .deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-a", "w1")])
+            .unwrap();
+        let other = state.deploy(
+            "lucas/other",
+            2,
+            "def",
+            "intent-2",
+            vec![entry("vm-b", "w2")],
+        );
+        assert_eq!(
+            other,
+            Err(NodeError::OtherRepo {
+                owner: String::from("lucas/app")
+            })
+        );
+        assert_eq!(
+            state.assignment(&worker_id("w1"), 0).keys(),
+            vec![key("vm-a")],
+            "the owner's deployment is untouched"
+        );
     }
 
     #[test]
