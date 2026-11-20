@@ -199,10 +199,16 @@ Numbering follows the spec. Status as of 2026-11-17.
     requires `hookTokenSha256`.
   - Context synchronization: synced
 
-- [ ] T13: `Monolith packaging` (status:pending)
-  - Scope: a flake package and a NixOS module for the root `procurator`
-    binary (with optional `control_plane` config).
-  - Context synchronization: pending
+- [x] T13: `Monolith packaging` (status:done)
+  - Done: `packages.procurator` (root crate) in the flake; `nix/modules/procurator.nix`
+    (`services.procurator.monolith`): runs `procurator --config` with a TOML that
+    names each service's config (new read-only `configFile` options), optional
+    `controlPlaneConfig`; the three units are replaced, the services share the
+    `procurator` user. Check `nixos-monolith-eval` (pure eval, real option
+    semantics; a plan-style `procurator-fast.nix` was not written).
+  - Not done: booting the monolith in a VM; the monolith unit is not yet
+    covered by the e2e test (that runs the standalone binaries).
+  - Context synchronization: synced
 
 - [ ] T14: `Deploy follow-ups` (status:pending)
   - Scope:
@@ -217,4 +223,4 @@ Numbering follows the spec. Status as of 2026-11-17.
 
 ## Next
 
-Next: T13, T14, then the T10 design.
+Next: T14, then the T10 design.

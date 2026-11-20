@@ -19,6 +19,14 @@ in {
   options.services.procurator.repohub = {
     enable = mkEnableOption "Procurator Repohub git service";
 
+    # Why: the monolith (procurator.nix) reads the same file this unit runs with.
+    configFile = mkOption {
+      type = types.path;
+      readOnly = true;
+      default = configFile;
+      description = "The generated TOML config this service runs with.";
+    };
+
     package = mkOption {
       type = types.package;
       default = pkgs.repohub;

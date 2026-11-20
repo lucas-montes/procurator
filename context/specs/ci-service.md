@@ -482,7 +482,8 @@ src/  (root `procurator` crate: the monolith's composition root)
      (the production wiring, shared with the standalone binary), repohub and
      the cache in one process, each on the address of its own config
      (`procurator --config` names the three files), with one shutdown.
-     Not yet: a NixOS module and a flake package for it.
+     Packaged and wired since T13: `packages.procurator` and the
+     `services.procurator.monolith` NixOS module.
 7. **Remote builders.** ✅ Done 2026-11-16. `services.procurator.ci.remoteBuilders`
    (host, systems, SSH user and key, host key, protocol, jobs, speed,
    features) fills `nix.buildMachines` and turns on `distributedBuilds` and

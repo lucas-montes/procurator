@@ -45,4 +45,6 @@ in {
   control_plane = mkRustPackage "control_plane";
   console = mkRustPackage "console";
   repohub = mkRustPackage "repohub";
+  # The root crate: the monolith, CI + repohub + cache in one binary.
+  procurator = mkRustPackage ".";
 }

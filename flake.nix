@@ -206,6 +206,24 @@
                 }
               );
             };
+
+            # The monolith composed as a NixOS system (eval only).
+            nixos-monolith-eval =
+              let
+                overlaidPkgs = pkgs.extend (
+                  final: _: import ./nix/flake/overlay.nix {
+                    pkgs = final;
+                    src = ./.;
+                    inherit naersk;
+                  }
+                );
+              in
+              pkgs.runCommand "nixos-monolith-eval" {
+                result = import ./nix/tests/monolith-system-eval.nix {
+                  lib = nixpkgs.lib;
+                  pkgs = overlaidPkgs;
+                };
+              } "touch $out";
           };
       }
     );

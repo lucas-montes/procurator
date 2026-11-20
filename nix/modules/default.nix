@@ -40,6 +40,7 @@ in {
     ./ci-builder.nix
     ./cache.nix
     ./repohub
+    ./procurator.nix
   ];
 
   config = mkIf cfg.enable {
