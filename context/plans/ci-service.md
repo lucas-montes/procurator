@@ -17,12 +17,11 @@ it.
 
 Numbering follows the spec. Status as of 2026-11-17.
 
-- [ ] AC1: A passing push ends in `run.succeeded` with one `passed` check and
+- [x] AC1: A passing push ends in `run.succeeded` with one `passed` check and
       a stored log per attribute; a NixOS VM test covers git-server, CI and
       cache together.
-  - Status: behaviour done and unit tested
-    (`pipeline_caches_skips_builds_and_logs_per_derivation`); the NixOS VM
-    test does not exist yet (T11).
+  - Status: done. Unit tested (`pipeline_caches_skips_builds_and_logs_per_derivation`)
+    and VM tested (`nixos-ci-e2e`, T11).
 - [x] AC2: The same commit again, outputs cached, builds nothing.
   - Validate: `cargo test -p ci_service all_cached_passes_without_building`;
     checked by hand end to end on 2026-11-16 (rerun of the same commit).
@@ -44,10 +43,10 @@ Numbering follows the spec. Status as of 2026-11-17.
 - [x] AC7: A `run.failed` webhook gets exactly one POST per failed run; a
       down URL is retried then given up without blocking others.
   - Validate: `cargo test -p ci_service -- webhooks_get_exactly a_down_webhook_is_retried`
-- [ ] AC8: `nixConfig` with `sandbox = false`, or IFD, cannot change settings
+- [x] AC8: `nixConfig` with `sandbox = false`, or IFD, cannot change settings
       or build during evaluation.
-  - Status: the options are passed on every `nix-eval-jobs` call; no test
-    proves the refusal yet (T11).
+  - Status: done. Options on every `nix-eval-jobs` call; `nixos-ci-e2e` proves the IFD
+    check is refused and a flake's `nixConfig.sandbox = false` changes nothing.
 - [x] AC9: Application tested with in-memory adapters only; `domain/` imports
       no `tokio`, `axum` or `sqlx`.
   - Validate: `cargo test -p ci_service --lib application`;
@@ -183,10 +182,15 @@ Numbering follows the spec. Status as of 2026-11-17.
   - Dependencies: none hard; benefits from T13.
   - Context synchronization: pending
 
-- [ ] T11: `End-to-end NixOS VM test` (status:pending)
-  - Scope: git-server + CI + cache in one NixOS test (AC1), plus a flake
-    with `sandbox = false` / IFD proving AC8.
-  - Context synchronization: pending
+- [x] T11: `End-to-end NixOS VM test` (status:done)
+  - Done: `nix/tests/ci-e2e.nix` (flake check `nixos-ci-e2e`, needs KVM): git
+    server, CI and cache on one node; a broken flake (failing, IFD and
+    `nixConfig.sandbox = false`) ends `failed` with the passing check pushed to
+    the cache; the fixed flake ends `passed` with that check `cached`; the same
+    commit on another branch builds nothing. Found and fixed on the way: the CI
+    host did not enable `nix-command flakes`.
+  - Not done: the two-machine remote-builder SSH test (step 7 gap).
+  - Context synchronization: synced
 
 - [x] T12: `Hook fixes: port and token` (status:done)
   - Done: the hook posts to `ci.webhookUrl` (no hard-coded port) with a bearer
@@ -213,4 +217,4 @@ Numbering follows the spec. Status as of 2026-11-17.
 
 ## Next
 
-Next: T11 (VM e2e), T13, T14, then the T10 design.
+Next: T13, T14, then the T10 design.

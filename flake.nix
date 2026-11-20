@@ -194,6 +194,18 @@
             nixos-repohub-fast = fastTest "nixos-repohub-fast" ./nix/tests/repohub-fast.nix;
             nixos-control-plane-fast = fastTest "nixos-control-plane-fast" ./nix/tests/control-plane-fast.nix;
             nixos-console-fast = fastTest "nixos-console-fast" ./nix/tests/console-fast.nix;
+
+            # Real VM test (needs KVM): git server, CI and cache on one node,
+            # with real builds. Slow; build it on its own.
+            nixos-ci-e2e = import ./nix/tests/ci-e2e.nix {
+              pkgs = pkgs.extend (
+                final: _: import ./nix/flake/overlay.nix {
+                  pkgs = final;
+                  src = ./.;
+                  inherit naersk;
+                }
+              );
+            };
           };
       }
     );

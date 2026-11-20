@@ -63,7 +63,7 @@ let  # ── 1. Defaults ──────────────────
     && assert' "no secrets by default" (!(defaultsJson ? secrets_file))
     && assertEq "default_log_retention_days" defaultsJson.default_log_retention_days 30
     && assertEq "max_log_retention_days" defaultsJson.max_log_retention_days 365
-    && assertEq "no substituters by default" defaults.config.nix.settings { }
+    && assertEq "no substituters by default" defaults.config.nix.settings { experimental-features = [ "nix-command" "flakes" ]; }
     && assertEq "no remote builders by default" defaults.config.nix.buildMachines [ ]
     && assert' "local builds only by default" (!defaults.config.nix.distributedBuilds);
 

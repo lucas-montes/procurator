@@ -352,6 +352,9 @@ in {
     }];
 
     nix = mkMerge [
+      # Why: the CI runs `nix` with flake commands (`nix config show`,
+      # `nix-eval-jobs --flake`), which fail unless the host enables them.
+      { settings.experimental-features = [ "nix-command" "flakes" ]; }
       # Why: a check users already pushed is then `cached` at evaluation
       # and never built here.
       (mkIf (cfg.cache.url != null && cfg.cache.substitute) {
