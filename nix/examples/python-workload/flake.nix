@@ -28,6 +28,7 @@
     # `storeVm` is the same VM booted from a shared read-only store image
     # with a writable overlay, plus a persistent volume. Nothing is copied.
     storeVm = pLibs.mkVm {
+      name = "python-workload";
       modules = [
         ./vm.nix
         {
@@ -42,81 +43,33 @@
         }
       ];
     };
-    inherit (storeVm) boot;
-
-    # One blank sparse file per volume (kept across runs in ./volumes), each
-    # attached with virtio serial = the volume's name; the guest formats it
-    # on first boot.
-    volumeArgs = pkgs.lib.concatMapStrings (v: ''
-      [ -e "volumes/${v.name}.img" ] || truncate -s ${toString v.sizeMiB}M "volumes/${v.name}.img"
-      DISKS+=("path=volumes/${v.name}.img,serial=${v.name}")
-    '')
-    boot.volumes;
-
-    # Dev/test launcher. Creates tap69, attaches it to br0, runs the VM, then cleans up.
-    # Requires root (sudo nix run .#runVm). In production the worker manages TAPs dynamically.
+    # Dev/test launcher: creates tap69 on br0, then runs storeVm.runner, which
+    # mkVm generates from the VM's own description (kernel, disks, volumes,
+    # cpus, memory). Volume files stay in ./vm-state across runs.
+    # Requires root (sudo nix run .#runVm). In production the worker manages TAPs.
     runVm = pkgs.writeShellScriptBin "run-vm" ''
       set -euo pipefail
-
-      KERNEL="${boot.kernel}"
-      INITRD="${boot.initramfs}"
-      STORE_DISK="${boot.storeDisk}"
+      IP_BIN=${pkgs.iproute2}/bin/ip
       TAP="tap69"
       BRIDGE="br0"
-      VM_IP="10.0.0.33"
-      VM_GW="10.0.0.1"
-      VM_PFX="8"
 
-      CMDLINE="${boot.cmdline} procurator.ip=$VM_IP procurator.gw=$VM_GW procurator.pfx=$VM_PFX"
-
-      # Set up TAP device and attach to bridge if not already done.
-      # Requires root (script is typically run with sudo).
-      if ip link show "$TAP" &>/dev/null; then
-        ip link delete "$TAP" 2>/dev/null || true
-      fi
+      "$IP_BIN" link delete "$TAP" 2>/dev/null || true
       echo "Creating TAP device $TAP and attaching to $BRIDGE..."
       # https://www.networkmanager.dev/docs/api/latest/settings-tun.html
-      ip tuntap add dev "$TAP" mode tap vnet_hdr
-      ip link set "$TAP" master "$BRIDGE"
-      ip link set "$TAP" up
+      "$IP_BIN" tuntap add dev "$TAP" mode tap vnet_hdr
+      "$IP_BIN" link set "$TAP" master "$BRIDGE"
+      "$IP_BIN" link set "$TAP" up
+      trap '"$IP_BIN" link delete "$TAP" 2>/dev/null || true' EXIT
 
-      # The store image is attached read-only, straight from the Nix store.
-      DISKS=("path=$STORE_DISK,readonly=on")
-      mkdir -p volumes
-      ${volumeArgs}
-
-      # Clean up the TAP on exit; volumes stay.
-      cleanup() {
-        ip link delete "$TAP" 2>/dev/null || true
-      }
-      trap cleanup EXIT
-
-      echo "=== Cloud Hypervisor VM ==="
-      echo "  Kernel:  $KERNEL"
-      echo "  Initrd:  $INITRD"
-      echo "  Disks:   ''${DISKS[*]}"
-      echo "  Cmdline: $CMDLINE"
-      echo "  TAP:     $TAP -> $BRIDGE"
-      echo ""
-
-      # Sometimes, depending on the version of ch I need to specify image_type
-      ${pkgs.cloud-hypervisor}/bin/cloud-hypervisor \
-        --kernel "$KERNEL" \
-        --initramfs "$INITRD" \
-        --cmdline "$CMDLINE" \
-        --disk "''${DISKS[@]}" \
-        --console off \
-        --serial tty \
-        --cpus boot=2 \
-        --memory size=1024M \
-        --net tap="$TAP",mac=a4:a1:c2:00:00:01
-
-      echo "=== Cloud Hypervisor VM stopped ==="
+      TAP="$TAP" MAC=a4:a1:c2:00:00:01 IP=10.0.0.33 GW=10.0.0.1 PFX=8 \
+        ${storeVm.runner}/bin/run-python-workload "$@"
     '';
   in {
     packages.${system} = {
       inherit runVm artifacts;
       storeArtifacts = storeVm.artifacts;
+      # the generated launcher on its own (no tap: STATE_DIR, TAP, IP... from env)
+      runner = storeVm.runner;
     };
 
     # What the CI deploys after a passing run on `deploy.branch` (needs
@@ -124,9 +77,8 @@
     procuratorDeployment = pLibs.deployment {
       vms.python-workload = {
         worker = "worker-1";
+        # cpus and memoryMiB come from procurator.vm in ./vm.nix
         inherit (vm) nixos;
-        cpus = 2;
-        memoryMiB = 1024;
       };
     };
 

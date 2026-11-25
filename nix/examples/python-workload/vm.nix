@@ -24,6 +24,9 @@
   '';
 in {
   procurator.vm = {
+    cpus = 2;
+    memoryMiB = 1024;
+
     dnsFilter = {
       enable = true;
       # the host bridge, so queries go through the host's dnsmasq

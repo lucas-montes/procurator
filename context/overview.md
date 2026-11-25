@@ -12,8 +12,11 @@
   `nix/README.md`; no microvm.nix): a full root disk (default, what format 1
   and today's worker use) or a shared read-only erofs store image
   (`procurator.vm.storeImage`, optional tmpfs overlay), plus volumes by
-  virtio serial (`procurator.vm.volumes`). T01 done; the worker does not yet
-  boot store images or attach volumes (T10).
+  virtio serial (`procurator.vm.volumes`), resources
+  (`procurator.vm.cpus`/`memoryMiB`), the cloud-hypervisor call as data
+  (`vm.hypervisor`, `hypervisor.json`) and a generated launcher
+  (`vm.runner`). T01–T02 done; the worker does not yet boot store images,
+  attach volumes or read `hypervisor.json` (T10).
 - **CI service** (`ci_service/`, spec `specs/ci-service.md`, plan
   `plans/ci-service.md`): spec build steps 1–8 done (2026-11-15 → 11-16).
   Hexagonal service that evaluates every flake check with `nix-eval-jobs`,

@@ -27,8 +27,9 @@ let
       inherit (vm) worker;
       inherit (vmBoot config) kernel initramfs cmdline;
       disk = "${config.system.build.rawImage}/nixos.img";
-      cpus = vm.cpus or 1;
-      memoryMiB = vm.memoryMiB or 1024;
+      # The entry wins, then the VM's procurator.vm.cpus/memoryMiB.
+      cpus = vm.cpus or config.procurator.vm.cpus or 1;
+      memoryMiB = vm.memoryMiB or config.procurator.vm.memoryMiB or 1024;
     };
 in
 pkgs.writeText "procurator-deployment.json" (builtins.toJSON {

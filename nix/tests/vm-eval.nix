@@ -60,6 +60,25 @@
     ];
   };
 
+  sizedVm = mkVm {
+    name = "sized";
+    modules = [
+      {
+        procurator.vm = {
+          cpus = 4;
+          memoryMiB = 2048;
+        };
+      }
+    ];
+  };
+  # Why: fromJSON refuses strings that refer to store paths.
+  sizedFile = builtins.fromJSON (builtins.unsafeDiscardStringContext (import ../lib/deployment.nix {inherit pkgs;} {
+      vms.sized = {
+        worker = "w";
+        inherit (sizedVm) nixos;
+      };
+    }).text);
+
   fs = vm: vm.nixos.config.fileSystems;
   params = vm: vm.nixos.config.boot.kernelParams;
   failed = vm: map (a: a.message) (lib.filter (a: !a.assertion) vm.nixos.config.assertions);
@@ -125,6 +144,39 @@ in
       };
     }).text).success
   false;
+  #
+  # Hypervisor spec: disks by role, resources, the same cmdline as boot.
+  assert assertEq "hypervisor: store disks" (map (d: {inherit (d) role readonly;}) storeVm.hypervisor.disks) [
+    {
+      role = "store";
+      readonly = true;
+    }
+    {
+      role = "volume";
+      readonly = false;
+    }
+  ];
+  assert assertEq "hypervisor: store source" (lib.head storeVm.hypervisor.disks).source storeVm.boot.storeDisk;
+  assert assertEq "hypervisor: disk roles" (map (d: d.role) diskVm.hypervisor.disks) ["root" "volume"];
+  assert assertEq "hypervisor: root source" (lib.head diskVm.hypervisor.disks).source diskVm.boot.disk;
+  assert assertEq "hypervisor: volume serial" (lib.last storeVm.hypervisor.disks).serial "data";
+  assert assertEq "hypervisor: raw disks" (lib.unique (map (d: d.imageType) (storeVm.hypervisor.disks ++ diskVm.hypervisor.disks))) ["raw"];
+  assert assertEq "hypervisor: cmdline" storeVm.hypervisor.cmdline storeVm.boot.cmdline;
+  assert assertEq "hypervisor: default resources" {inherit (diskVm.hypervisor) cpus memoryMiB;} {
+    cpus = 1;
+    memoryMiB = 1024;
+  };
+  assert assertEq "hypervisor: declared resources" {inherit (sizedVm.hypervisor) cpus memoryMiB;} {
+    cpus = 4;
+    memoryMiB = 2048;
+  };
+  assert assertEq "deployment: resources from the VM" (map (v: {inherit (v) cpus memoryMiB;}) sizedFile.vms) [
+    {
+      cpus = 4;
+      memoryMiB = 2048;
+    }
+  ];
+  assert assertEq "runner: name" sizedVm.runner.name "run-sized";
   #
   # Same kernel and initrd in both modes; the system differs.
   assert assertEq "same kernel" storeVm.boot.kernel diskVm.boot.kernel;

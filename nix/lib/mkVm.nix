@@ -8,14 +8,17 @@
 #   ./vm/store-image.nix  or a shared read-only store image
 #                         (procurator.vm.storeImage.{enable,writable})
 #   ./vm/volumes.nix      persistent disks (procurator.vm.volumes)
+#   ./vm/resources.nix    procurator.vm.cpus, procurator.vm.memoryMiB
 #   ./vm/dns-filter.nix   optional DNS allow-list (procurator.vm.dnsFilter)
 #
 #   vm = procurator.libs.${system}.mkVm { modules = [ ./vm.nix ]; };
-#   vm.nixos      # the NixOS system (what libs.deployment takes as `nixos`)
-#   vm.boot       # { kernel, initramfs, cmdline, volumes } plus
-#                 # `disk` (root disk) or `storeDisk` (store image)
-#   vm.artifacts  # a directory with vmlinux, initrd, cmdline, volumes.json
-#                 # and rootfs.img or store.img
+#   vm.nixos       # the NixOS system (what libs.deployment takes as `nixos`)
+#   vm.boot        # { kernel, initramfs, cmdline, volumes } plus
+#                  # `disk` (root disk) or `storeDisk` (store image)
+#   vm.hypervisor  # everything a runner passes to cloud-hypervisor, as data
+#   vm.runner      # a launcher built from vm.hypervisor (../vmRunner.nix)
+#   vm.artifacts   # a directory with vmlinux, initrd, cmdline, volumes.json,
+#                  # hypervisor.json and rootfs.img or store.img
 {
   pkgs,
   nixpkgs,
@@ -23,6 +26,8 @@
 }: {
   modules ? [],
   nixos ? null,
+  # names the runner (run-<name>)
+  name ? "vm",
 }: let
   inherit (pkgs) lib;
 
@@ -31,6 +36,7 @@
     ./vm/disk-image.nix
     ./vm/store-image.nix
     ./vm/volumes.nix
+    ./vm/resources.nix
     ./vm/dns-filter.nix
   ];
 
@@ -69,9 +75,50 @@
       }
       else {disk = "${config.system.build.rawImage}/nixos.img";}
     );
+
+  # The VM's side of a cloud-hypervisor call, as data. Disks, in order:
+  #   root    copy `source` per start, writable   (full-disk VMs)
+  #   store   attach `source` read-only, shared   (store-image VMs)
+  #   volume  a disk file of sizeMiB, kept, with virtio serial = `serial`
+  # The runner adds what depends on the host: tap, MAC, procurator.ip/gw/pfx
+  # and where disk copies and volume files live.
+  # Every disk is raw and says so: cloud-hypervisor ≥ 52 blocks writes to
+  # sector 0 of an auto-detected image, which breaks mkfs on a new volume.
+  hypervisor = {
+    inherit (boot) kernel initramfs cmdline;
+    inherit (config.procurator.vm) cpus memoryMiB;
+    disks = map (d: d // {imageType = "raw";}) (
+      (
+        if useStoreImage
+        then [
+          {
+            role = "store";
+            source = boot.storeDisk;
+            readonly = true;
+          }
+        ]
+        else [
+          {
+            role = "root";
+            source = boot.disk;
+            readonly = false;
+          }
+        ]
+      )
+      ++ map (v: {
+        role = "volume";
+        inherit (v) name sizeMiB fsType;
+        serial = v.name;
+        readonly = false;
+      })
+      volumes
+    );
+  };
 in {
   nixos = built;
-  inherit boot;
+  inherit boot hypervisor;
+
+  runner = import ./vmRunner.nix {inherit pkgs name hypervisor;};
 
   # The worker and `pcr-worker-test` read these files. `cmdline` is the
   # image's own part; the runner appends procurator.ip=/gw=/pfx=.
@@ -86,5 +133,6 @@ in {
     }
     printf '%s' '${boot.cmdline}' > "$out/cmdline"
     printf '%s' '${builtins.toJSON volumes}' > "$out/volumes.json"
+    printf '%s' '${builtins.toJSON hypervisor}' > "$out/hypervisor.json"
   '';
 }

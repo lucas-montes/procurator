@@ -121,13 +121,14 @@ dependencies.
   - Evidence (2026-11-25): `vm-eval`, `deployment-fast`, `services-system-eval`, `nixos-worker-fast`, `nixos-ci-builder-fast` pass. A probe VM (writable store image, volume `data`, no network) booted twice under cloud-hypervisor 50 as a normal user in the `kvm` group: `/` tmpfs, `/nix/.ro-store` erofs, `/nix/store` overlay, `/var/lib/data` ext4 (formatted on boot 1), `nix-store --add` ok, db valid, counter 1 then 2. Example: rootfs.img 4.1 GB apparent / 636 MB allocated, store.img 1.7 GB / 611 MB. Not run: the example's `runVm` (needs root and `br0`).
   - Context synchronization: synced
 
-- [ ] T02: `mkVm: cloud-hypervisor arguments from Nix` (status:todo)
+- [x] T02: `mkVm: cloud-hypervisor arguments from Nix` (status:done)
   - Task ID: T02
-  - Scope: In — `mkVm` outputs `boot.hypervisor` (kernel, initramfs, cmdline, disks with read-only flags, cpus, memoryMiB, serial; the tap left for the runner to fill) and writes it as `ch-args.json` in `artifacts`; the example's `runVm` builds its command line from it. Out — the worker reading it (it keeps its own builder until T10).
+  - Scope: In — `procurator.vm.cpus`/`memoryMiB` (`nix/lib/vm/resources.nix`, also the defaults of `libs.deployment` entries); `vm.hypervisor` (kernel, initramfs, cmdline, cpus, memoryMiB, disks with role `root`/`store`/`volume`, source, readonly, serial, `imageType = "raw"`), written as `hypervisor.json` in `artifacts`; `vm.runner` (`nix/lib/vmRunner.nix`, `mkVm { name; }` → `bin/run-<name>`): prepares disks in `STATE_DIR`, takes `TAP`/`MAC`/`IP`/`GW`/`PFX`/`SERIAL` from the environment, execs cloud-hypervisor. The example's `runVm` only creates the tap and calls the runner. Out — the worker reading `hypervisor.json` (T10).
   - Dependencies: T01
-  - Done when: `runVm` contains no hand-written disk or kernel arguments and boots as before.
-  - Verify: `nix build .#checks.x86_64-linux.vm-eval` (a case on the generated arguments); by hand, `runVm`.
-  - Context synchronization: pending
+  - Done when: `runVm` contains no hand-written disk or kernel arguments and the generated runner boots both root modes.
+  - Verify: `nix build .#checks.x86_64-linux.vm-eval`; by hand, the generated runner with `STATE_DIR` and `SERIAL=file=…`.
+  - Evidence (2026-11-25): `vm-eval` and `deployment-fast` pass. Probe VMs booted through their generated runners (cloud-hypervisor 52, no network, user in `kvm`): store image twice (volume counter 1 → 2, overlay, `nix-store --add`), full disk once (root copy in `STATE_DIR`, volume). Found and fixed: without `image_type=raw`, cloud-hypervisor 52 blocks sector-0 writes on auto-detected images, so `mkfs` of a new volume failed (the worker already defaults to raw, `worker/src/ch/dtos.rs`). Example: `runVm`, `runner`, `storeArtifacts` build; `procuratorDeployment` gets cpus 2 / 1024 MiB from `vm.nix`. Not run: `sudo nix run .#runVm` (root, `br0`).
+  - Context synchronization: synced
 
 - [ ] T03: `Schema and release format in the spec` (status:todo)
   - Task ID: T03
