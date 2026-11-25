@@ -186,6 +186,12 @@
           {
             inherit rust-lints services-system-eval;
 
+            # mkVm in both root modes (disk, store image) with volumes;
+            # NixOS eval only, no image built.
+            vm-eval = pkgs.runCommand "vm-eval" {
+              result = import ./nix/tests/vm-eval.nix { inherit nixpkgs system; };
+            } "touch $out";
+
             nixos-worker-fast = fastTest "nixos-worker-fast" ./nix/tests/worker-service-fast.nix;
             nixos-cache-fast = fastTest "nixos-cache-fast" ./nix/tests/cache-fast.nix;
             nixos-ci-service-fast = fastTest "nixos-ci-service-fast" ./nix/tests/ci-service-fast.nix;

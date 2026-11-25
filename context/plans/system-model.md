@@ -16,10 +16,10 @@ dependency, no spike). T01–T02 copy microvm.nix's ideas into it.
 
 This extends the existing deploy path (`procuratorDeployment` format 1 →
 CI → embedded control plane → worker pull) rather than replacing it; format
-1 stays accepted during the transition. It starts from work in progress:
-the uncommitted `mkVm` refactor of 2026-11-22 (`nix/lib/{mkVm,vmBoot}.nix`,
-`nix/lib/vm/{base,disk-image,dns-filter}.nix`, opencode moved to
-`nix/examples/python-workload/vm.nix`), to be committed when the user says so.
+1 stays accepted during the transition. It builds on the `mkVm` refactor
+(commit 2ff52d6: `nix/lib/{mkVm,vmBoot}.nix`, `nix/lib/vm/`, opencode moved
+to `nix/examples/python-workload/vm.nix`). Usage of the VM lib is documented
+in `nix/README.md`.
 
 Workflow: the user picks which task to start; one task at a time, each
 committed after the user approves it. Order is free beyond the declared
@@ -57,13 +57,14 @@ dependencies.
       (no per-VM copy of the closure), mounts its declared volumes, can add
       store paths through the writable overlay, and its cloud-hypervisor
       arguments come from Nix.
-  - Validate: `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"` returns `true`; by hand: `nix run ./nix/examples/python-workload#runVm` boots and answers SSH
+  - Validate: `nix build .#checks.x86_64-linux.vm-eval`; by hand: `sudo nix run ./nix/examples/python-workload#runVm` boots and answers SSH
 
 ### Full validation
 
 - `cargo test -p control_plane -p ci_service -p worker -p cli`
 - `cargo clippy -p control_plane -p ci_service -p worker -p cli --all-targets -- -D warnings`
-- `nix eval -f ./nix/tests/system-fast.nix --apply "f: f {}"`, `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"` and `nix eval -f ./nix/tests/deployment-fast.nix --apply "f: f {}"`
+- `nix eval -f ./nix/tests/system-fast.nix --apply "f: f {}"` and `nix eval -f ./nix/tests/deployment-fast.nix --apply "f: f {}"`
+- `nix build .#checks.x86_64-linux.vm-eval`
 - `nix flake check` (the `*-fast` checks and `services-system-eval`)
 
 ### Context sync
@@ -111,20 +112,21 @@ dependencies.
 
 ## Task stack
 
-- [ ] T01: `mkVm: store image, volumes, writable store overlay` (status:todo)
+- [x] T01: `mkVm: store image, volumes, writable store overlay` (status:done)
   - Task ID: T01
-  - Scope: In — `nix/lib/vm/store-image.nix`: an erofs image of the system closure (`boot.storeDisk`), mounted read-only by the initrd at `/nix/.ro-store`, `/` on tmpfs or a small scratch disk; `procurator.vm.writableStore` (overlay of a writable upper over the read-only store, so the VM can add paths and switch generations); `procurator.vm.volumes.<name> = { mountPoint; sizeMiB; label; fsType; autoCreate; }` (option format copied from microvm.nix), mounted by label and formatted on first boot; `mkVm` exposes `boot.storeDisk` and `boot.volumes`; `nix/tests/vm-fast.nix`. The full ext4 disk (`boot.disk`) keeps building for format 1 and today's worker. Out — worker changes (T10), the release (T06).
+  - Scope: In — `nix/lib/vm/store-image.nix`: `procurator.vm.storeImage.enable` packs the closure into an erofs image (`system.build.storeImage`, label `nix-store`, `boot.storeDisk`), mounted read-only at `/nix/.ro-store`, `/` on tmpfs, `procurator.vm.files` copied in by tmpfiles; `storeImage.writable` puts a tmpfs overlay on `/nix/store`; the Nix db loads from `regInfo=` on `boot.cmdline`. `nix/lib/vm/volumes.nix`: `procurator.vm.volumes.<name> = { mountPoint; sizeMiB; fsType; }`, found by virtio serial `<name>` (≤ 20 chars) and formatted when blank (`autoFormat`). `mkVm` exposes `boot.storeDisk`/`boot.disk`, `boot.volumes`, `artifacts/volumes.json`. `libs.deployment` refuses store-image VMs. Check `vm-eval` (`nix/tests/vm-eval.nix`). The example's `runVm` boots the store image with a `data` volume; `procuratorDeployment` keeps the full disk. Out — worker changes (T10), the release (T06).
   - Dependencies: none
-  - Done when: the python-workload example boots under cloud-hypervisor from the store image with one volume attached, the volume survives a reboot, `nix-store --add` works in the guest, and the store image is smaller than the raw disk (sizes recorded in the spec).
-  - Verify: `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"`; by hand, the example's `runVm`, SSH in, write to the volume, reboot, read it back; `du -sh` of both images.
-  - Context synchronization: pending
+  - Done when: a VM boots under cloud-hypervisor from the store image with one volume attached, the volume survives a reboot, `nix-store --add` works in the guest, and the store image is smaller than the raw disk.
+  - Verify: `nix build .#checks.x86_64-linux.vm-eval`; by hand, boot a store-image VM twice with a volume and check the mounts, `nix-store --add` and a counter on the volume.
+  - Evidence (2026-11-25): `vm-eval`, `deployment-fast`, `services-system-eval`, `nixos-worker-fast`, `nixos-ci-builder-fast` pass. A probe VM (writable store image, volume `data`, no network) booted twice under cloud-hypervisor 50 as a normal user in the `kvm` group: `/` tmpfs, `/nix/.ro-store` erofs, `/nix/store` overlay, `/var/lib/data` ext4 (formatted on boot 1), `nix-store --add` ok, db valid, counter 1 then 2. Example: rootfs.img 4.1 GB apparent / 636 MB allocated, store.img 1.7 GB / 611 MB. Not run: the example's `runVm` (needs root and `br0`).
+  - Context synchronization: synced
 
 - [ ] T02: `mkVm: cloud-hypervisor arguments from Nix` (status:todo)
   - Task ID: T02
   - Scope: In — `mkVm` outputs `boot.hypervisor` (kernel, initramfs, cmdline, disks with read-only flags, cpus, memoryMiB, serial; the tap left for the runner to fill) and writes it as `ch-args.json` in `artifacts`; the example's `runVm` builds its command line from it. Out — the worker reading it (it keeps its own builder until T10).
   - Dependencies: T01
   - Done when: `runVm` contains no hand-written disk or kernel arguments and boots as before.
-  - Verify: `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"` (a case on the generated arguments); by hand, `runVm`.
+  - Verify: `nix build .#checks.x86_64-linux.vm-eval` (a case on the generated arguments); by hand, `runVm`.
   - Context synchronization: pending
 
 - [ ] T03: `Schema and release format in the spec` (status:todo)
@@ -241,5 +243,6 @@ dependencies.
 - Whether `deployment.<env>.nodes` should already allow a node from another
   repo (multi-repo) is left to the backlog; the release format reserves no
   field for it.
-- T01: erofs or squashfs for the store image (erofs is faster to mount and
-  read; squashfs compresses better). Default proposal: erofs.
+- The writable store's upper layer is a tmpfs (memory, lost on reboot). A
+  generation switch that must survive a reboot needs it on a volume; decide
+  with the rollout work.

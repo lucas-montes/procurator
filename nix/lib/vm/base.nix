@@ -1,6 +1,7 @@
 # Boot and runtime basics shared by every Procurator VM (worker workloads and
-# CI builder VMs): cloud-hypervisor direct kernel boot, a root disk on
-# /dev/vda, and the network address read from the kernel command line.
+# CI builder VMs): cloud-hypervisor direct kernel boot and the network
+# address read from the kernel command line. The root filesystem comes from
+# ./disk-image.nix or ./store-image.nix.
 {
   pkgs,
   modulesPath,
@@ -20,12 +21,9 @@
       "virtio_blk"
       "virtio_net"
       "virtio_console"
-      "ext4"
     ];
     kernelParams = [
       "console=ttyS0"
-      "root=/dev/vda"
-      "rw"
       # fsck = "file system check" — it verifies and repairs filesystem inconsistencies at boot. Skipping it (fsck.mode=skip) makes boot faster but risks undetected corruption after an unclean shutdown.
       "fsck.mode=skip"
       "quiet"

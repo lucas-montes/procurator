@@ -19,6 +19,9 @@ let
     let
       config = vm.nixos.config;
     in
+    # Format 1 has no store image or volumes: the worker copies one disk.
+    assert lib.assertMsg (!(config.procurator.vm.storeImage.enable or false))
+      "deployment: VM ${id} uses procurator.vm.storeImage, which format 1 cannot carry; build it without the store image";
     {
       inherit id;
       inherit (vm) worker;

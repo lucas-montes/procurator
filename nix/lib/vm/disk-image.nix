@@ -1,6 +1,7 @@
 # The writable root disk a worker boots a VM from: one ext4 filesystem on
 # /dev/vda, built as system.build.rawImage (and qcow2Image) with the files
-# listed in procurator.vm.files copied in.
+# listed in procurator.vm.files copied in. The runner copies it per VM.
+# Off when procurator.vm.storeImage.enable is set (./store-image.nix).
 {
   config,
   lib,
@@ -40,10 +41,15 @@ in {
     });
     default = [];
     example = lib.literalExpression ''[ { src = ./test.py; dst = "/root/test.py"; } ]'';
-    description = "Files copied into the root disk image.";
+    description = ''
+      Files placed in the VM: copied into the root disk image, or, with a
+      store image, copied from the store at every boot.
+    '';
   };
 
-  config = {
+  config = lib.mkIf (!config.procurator.vm.storeImage.enable) {
+    boot.kernelParams = ["root=/dev/vda" "rw"];
+
     fileSystems."/" = {
       device = "/dev/vda";
       fsType = "ext4";

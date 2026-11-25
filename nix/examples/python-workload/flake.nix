@@ -19,17 +19,48 @@
     # The VM is described by ./vm.nix (any NixOS module); mkVm adds the boot
     # setup and root disk and gives back the system, its boot files and an
     # `artifacts` directory.
+    #
+    # `vm` has a full root disk: what format 1 deployments and today's worker
+    # boot (the worker copies the disk per VM).
     vm = pLibs.mkVm {modules = [./vm.nix];};
-    inherit (vm) boot artifacts;
+    inherit (vm) artifacts;
 
-    # Dev/test launcher. Creates tap0 (if missing), attaches it to br0, runs the VM, then cleans up.
+    # `storeVm` is the same VM booted from a shared read-only store image
+    # with a writable overlay, plus a persistent volume. Nothing is copied.
+    storeVm = pLibs.mkVm {
+      modules = [
+        ./vm.nix
+        {
+          procurator.vm.storeImage = {
+            enable = true;
+            writable = true;
+          };
+          procurator.vm.volumes.data = {
+            mountPoint = "/var/lib/data";
+            sizeMiB = 1024;
+          };
+        }
+      ];
+    };
+    inherit (storeVm) boot;
+
+    # One blank sparse file per volume (kept across runs in ./volumes), each
+    # attached with virtio serial = the volume's name; the guest formats it
+    # on first boot.
+    volumeArgs = pkgs.lib.concatMapStrings (v: ''
+      [ -e "volumes/${v.name}.img" ] || truncate -s ${toString v.sizeMiB}M "volumes/${v.name}.img"
+      DISKS+=("path=volumes/${v.name}.img,serial=${v.name}")
+    '')
+    boot.volumes;
+
+    # Dev/test launcher. Creates tap69, attaches it to br0, runs the VM, then cleans up.
     # Requires root (sudo nix run .#runVm). In production the worker manages TAPs dynamically.
     runVm = pkgs.writeShellScriptBin "run-vm" ''
       set -euo pipefail
 
       KERNEL="${boot.kernel}"
       INITRD="${boot.initramfs}"
-      STORE_DISK="${boot.disk}"
+      STORE_DISK="${boot.storeDisk}"
       TAP="tap69"
       BRIDGE="br0"
       VM_IP="10.0.0.33"
@@ -49,13 +80,13 @@
       ip link set "$TAP" master "$BRIDGE"
       ip link set "$TAP" up
 
-      DISK="$(mktemp ./nixos-vm.XXXXXX.img)"
-      echo "Copying disk image to writable location: $DISK"
-      cp --reflink=auto "$STORE_DISK" "$DISK"
+      # The store image is attached read-only, straight from the Nix store.
+      DISKS=("path=$STORE_DISK,readonly=on")
+      mkdir -p volumes
+      ${volumeArgs}
 
-      # Clean up disk and TAP on exit.
+      # Clean up the TAP on exit; volumes stay.
       cleanup() {
-        rm -f "$DISK"
         ip link delete "$TAP" 2>/dev/null || true
       }
       trap cleanup EXIT
@@ -63,7 +94,7 @@
       echo "=== Cloud Hypervisor VM ==="
       echo "  Kernel:  $KERNEL"
       echo "  Initrd:  $INITRD"
-      echo "  Disk:    $DISK"
+      echo "  Disks:   ''${DISKS[*]}"
       echo "  Cmdline: $CMDLINE"
       echo "  TAP:     $TAP -> $BRIDGE"
       echo ""
@@ -73,7 +104,7 @@
         --kernel "$KERNEL" \
         --initramfs "$INITRD" \
         --cmdline "$CMDLINE" \
-        --disk path="$DISK",image_type="raw" \
+        --disk "''${DISKS[@]}" \
         --console off \
         --serial tty \
         --cpus boot=2 \
@@ -85,6 +116,7 @@
   in {
     packages.${system} = {
       inherit runVm artifacts;
+      storeArtifacts = storeVm.artifacts;
     };
 
     # What the CI deploys after a passing run on `deploy.branch` (needs
