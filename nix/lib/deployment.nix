@@ -2,27 +2,27 @@
 # after a passing run on the deploy branch and hands to the control plane
 # (format version 1, validated by ci_service/src/domain/deploy.rs).
 #
-# Each VM is a NixOS system made with `diskVm` (direct kernel boot, raw root
+# Each VM is a NixOS system made with `mkVm` (direct kernel boot, raw root
 # disk). The file references the kernel, initrd, toplevel and disk image, so
 # building it builds them, and the CI pushes them to the cache with it.
 #
+#   vm = procurator.libs.${system}.mkVm { modules = [ ./vm.nix ]; };
 #   procuratorDeployment = procurator.libs.${system}.deployment {
-#     vms.web = { worker = "worker-1"; nixos = vm.vmConfig; cpus = 2; memoryMiB = 1024; };
+#     vms.web = { worker = "worker-1"; nixos = vm.nixos; cpus = 2; memoryMiB = 1024; };
 #   };
 { pkgs, lib ? pkgs.lib }:
 { vms }:
 let
+  vmBoot = import ./vmBoot.nix { inherit lib; };
+
   entry = id: vm:
     let
       config = vm.nixos.config;
-      toplevel = config.system.build.toplevel;
     in
     {
       inherit id;
       inherit (vm) worker;
-      kernel = "${config.boot.kernelPackages.kernel}/${config.system.boot.loader.kernelFile}";
-      initramfs = "${config.system.build.initialRamdisk}/initrd";
-      cmdline = lib.concatStringsSep " " (config.boot.kernelParams ++ [ "init=${toplevel}/init" ]);
+      inherit (vmBoot config) kernel initramfs cmdline;
       disk = "${config.system.build.rawImage}/nixos.img";
       cpus = vm.cpus or 1;
       memoryMiB = vm.memoryMiB or 1024;

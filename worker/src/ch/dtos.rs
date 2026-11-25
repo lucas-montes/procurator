@@ -105,7 +105,7 @@ impl<'a> VmConfigRef<'a> {
     ///     <base> procurator.ip=<ip> procurator.gw=<gw> procurator.pfx=<prefix>
     ///    ```
     ///    This is a contract with the in-image `procurator-netcfg` systemd
-    ///    unit (see `nix/lib/diskVm.nix`), which parses `/proc/cmdline` and
+    ///    unit (see `nix/lib/vm/base.nix`), which parses `/proc/cmdline` and
     ///    refuses to start unless **all three** tokens are present.
     ///    Combining IP and prefix into a single `procurator.ip=<ip>/<pfx>`
     ///    (CIDR form) breaks that guard — the unit exits 1, leaving `eth0`
@@ -270,7 +270,7 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
         let mut disks: Vec<DiskConfigRef<'_>> = Vec::with_capacity(disks_reader.len() as usize);
         for disk in disks_reader {
             // Default `image_type` to "raw" when the control plane omits it.
-            // The reference image produced by `nix/lib/diskVm.nix` is a raw
+            // The root disk produced by `nix/lib/vm/disk-image.nix` is a raw
             // ext4 image (`make-disk-image.nix` with `format = "raw"`).
             // Without an explicit type, CH may misidentify it as qcow.
             let image_type = match disk.get_image_type()?.to_str()? {
@@ -575,7 +575,7 @@ mod tests {
     /// the bridge — a particularly confusing failure mode.
     ///
     /// Locking the exact shape of the produced cmdline keeps the worker
-    /// in lock-step with the Nix-side contract in `nix/lib/diskVm.nix`.
+    /// in lock-step with the Nix-side contract in `nix/lib/vm/base.nix`.
     #[test]
     fn finalize_emits_three_separate_tokens_no_cidr() {
         use std::net::Ipv4Addr;

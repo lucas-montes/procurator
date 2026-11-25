@@ -40,8 +40,9 @@ its methods; a second adapter implements it.
   `ci_service` must not depend on the `worker` crate (AC13). It spawns
   `cloud-hypervisor` and talks to its API socket.
 - **Base image:** a NixOS disk image with `nix`, `nix-eval-jobs` and an
-  ssh-ng daemon, built with `procurator.libs.<system>.diskVm` (already exists
-  in `nix/lib/diskVm.nix`). Its store path is config (`builder_image`).
+  ssh-ng daemon, built from the shared VM modules (`nix/lib/vm/base.nix`,
+  the same boot setup `procurator.libs.<system>.mkVm` uses for workloads).
+  Its store path is config (`builder_image`).
 - **Network:** the VM gets a tap on a dedicated bridge, with outbound access
   limited to the substituters the run may use (the cache), and no route to
   the host's other services. Fixed-output derivations keep network access

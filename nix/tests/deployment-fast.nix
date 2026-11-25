@@ -20,7 +20,7 @@ let
   };
   deployment = import ../lib/deployment.nix { pkgs = pkgsStub; };
 
-  # The parts of a `diskVm` NixOS system the file reads.
+  # The parts of a `mkVm` NixOS system the file reads.
   nixos = {
     config = {
       boot.kernelPackages.kernel = "/nix/store/k-linux";

@@ -30,7 +30,7 @@ The RPCs this TODO list was written against now exist: `pause_vm`/`resume_vm`/`s
 [ ] Have an interactive shell with some socket? — still open, no code found.
 [ ] Test better the overall system — still open, and the one thing that did this (`e2e.rs`) was removed; see Status above.
 [ ] Test the snapshot + resume and the backup logic — still open: zero `#[test]`/`#[tokio::test]` in `server.rs` or `ch/handle.rs`, so the lifecycle RPCs (now implemented) have no unit coverage.
-[ ] Maybe when running the `create` cli command we might want to specify if we want opencode up and running by default — still open; opencode startup is fixed at image-build time (`nix/lib/diskVm.nix` systemd unit), not a runtime choice.
+[ ] Maybe when running the `create` cli command we might want to specify if we want opencode up and running by default — still open; opencode startup is fixed at image-build time by the image's own NixOS modules (the example's `nix/examples/python-workload/vm.nix`), not a runtime choice.
 
 ## Run it
 

@@ -5,15 +5,18 @@
 }:
 
 let
-  # export diskVm as a function that merges caller args with the library defaults
-  diskVm = args: import ./diskVm.nix ({ inherit pkgs nixpkgs system; } // args);
+  # a VM from your NixOS modules, plus the files a worker boots it with
+  mkVm = import ./mkVm.nix { inherit pkgs nixpkgs system; };
 
   # worker config builder — shared between apps.nix (dev) and service.nix (NixOS module)
   workerLib = import ./worker.nix { inherit pkgs; };
 
   # a repo's `procuratorDeployment` output, read by the CI and deployed
   deployment = import ./deployment.nix { inherit pkgs; };
+
+  # kernel, initramfs and cmdline of a VM's NixOS config
+  vmBoot = import ./vmBoot.nix { inherit (pkgs) lib; };
 in
 {
-  inherit diskVm workerLib deployment;
+  inherit mkVm workerLib deployment vmBoot;
 }
