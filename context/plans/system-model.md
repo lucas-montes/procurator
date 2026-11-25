@@ -1,0 +1,245 @@
+# Plan: system-model
+
+## Change summary
+
+Adds a way to describe a whole system in Nix, with C4 vocabulary (a model
+of people, external systems, containers, components and relationships, plus
+per-environment deployment nodes), and compiles it into VMs and a
+**release** JSON. The control plane applies the release without reading
+Nix: it places VMs on workers by constraints. It also adds the tooling to
+test this by hand: a control plane CLI, a local dev bundle, a dev cluster of
+QEMU VMs, and a dogfooding release. The design, prior art and what we copy
+from microvm.nix are in [`../specs/system-model.md`](../specs/system-model.md).
+
+The VM layer stays our own `mkVm` (decided 2026-11-25: no microvm.nix
+dependency, no spike). T01–T02 copy microvm.nix's ideas into it.
+
+This extends the existing deploy path (`procuratorDeployment` format 1 →
+CI → embedded control plane → worker pull) rather than replacing it; format
+1 stays accepted during the transition. It starts from work in progress:
+the uncommitted `mkVm` refactor of 2026-11-22 (`nix/lib/{mkVm,vmBoot}.nix`,
+`nix/lib/vm/{base,disk-image,dns-filter}.nix`, opencode moved to
+`nix/examples/python-workload/vm.nix`), to be committed when the user says so.
+
+Workflow: the user picks which task to start; one task at a time, each
+committed after the user approves it. Order is free beyond the declared
+dependencies.
+
+## Acceptance criteria
+
+- [ ] AC1: A `procurator/system.nix` using the schema evaluates through
+      `mkSystem` to a model JSON, and each invalid declaration (unknown
+      relationship end, container unplaced or on two nodes, app with neither
+      `package` nor `src`, port clash on a node, unknown catalogue service)
+      fails `procuratorSystem.check` with a message naming it.
+  - Validate: `nix eval -f ./nix/tests/system-fast.nix --apply "f: f {}"` returns `true`
+- [ ] AC2: The shop example builds a release whose api VM runs the repo's
+      Python code and reaches postgres through the env vars filled from
+      the relationship.
+  - Validate: `nix build ./nix/examples/shop#procuratorRelease.prod`; the boot test `nix build .#checks.x86_64-linux.nixos-system-shop` (KVM) gets `/health` with a database answer
+- [ ] AC3: The control plane accepts a release (format 2) from the CI and
+      places each VM on a declared worker that satisfies its labels and
+      resources, or rejects the release naming the VM that fits nowhere.
+  - Validate: `cargo test -p control_plane placement`; `cargo test -p ci_service deploy`
+- [ ] AC4: A release published with `pcr cp deploy <file>` shows up in
+      `pcr cp status` with its generation, and its VMs reach the worker.
+  - Validate: the README "Test it locally" commands, run against `nix run .#dev-host`
+- [ ] AC5: In the dev cluster, a `git push` of the shop example ends with
+      its VMs running on the worker VMs and `/health` answering.
+  - Validate: `nix build .#checks.x86_64-linux.nixos-dev-cluster` (KVM); by hand: `nix run .#dev-cluster`
+- [ ] AC6: After a control plane restart, the active generation and its
+      VMs are still served to workers.
+  - Validate: `cargo test -p control_plane persist`
+- [ ] AC7: A dogfooding release runs our own monolith and a worker as VMs
+      on a bootstrap worker.
+  - Validate: by hand, following the README dogfooding section; `pcr cp status` shows both VMs running
+- [ ] AC8: A VM built by `mkVm` boots from a shared read-only store image
+      (no per-VM copy of the closure), mounts its declared volumes, can add
+      store paths through the writable overlay, and its cloud-hypervisor
+      arguments come from Nix.
+  - Validate: `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"` returns `true`; by hand: `nix run ./nix/examples/python-workload#runVm` boots and answers SSH
+
+### Full validation
+
+- `cargo test -p control_plane -p ci_service -p worker -p cli`
+- `cargo clippy -p control_plane -p ci_service -p worker -p cli --all-targets -- -D warnings`
+- `nix eval -f ./nix/tests/system-fast.nix --apply "f: f {}"`, `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"` and `nix eval -f ./nix/tests/deployment-fast.nix --apply "f: f {}"`
+- `nix flake check` (the `*-fast` checks and `services-system-eval`)
+
+### Context sync
+
+- `context/specs/system-model.md`: the status line, the final schema and
+  release format, the mkVm store/volume options.
+- `context/overview.md`, `context/context-map.md`: the system model, the
+  new Nix lib and CLI paths.
+- `context/control-plane/node-state.md`: releases, placement, persistence.
+- `context/worker/pull-reconcile.md`: store disk and volumes (T10).
+- `README.md`: the "Test it locally" and dogfooding sections; the stale
+  status table.
+
+## Task context synchronization lifecycle
+
+- **Task context synchronization:** every task carries `pending | synced | blocked`.
+  A completed task must be `synced` before another task can start or the plan can
+  finish.
+- For `blocked`, record **Blocker**, **Required action**, and **Retry condition**
+  beside the status. Never infer `synced` from conversation history; write every
+  lifecycle transition to the plan file.
+
+## Constraints and non-goals
+
+- **In scope:** `nix/lib/` (mkVm and `nix/lib/vm/`, the new `nix/lib/system/`),
+  `nix/examples/`, `nix/tests/`, `flake.nix`, `ci_service/src/domain/deploy.rs`
+  and its adapters, `control_plane/` (release store, scheduler, persistence),
+  `worker/` (store disk, volumes), `cli/pcr/` (control plane commands),
+  `src/` (monolith wiring), `dev/`, `README.md`.
+- **Out of scope:** everything in the spec's Backlog (DNS per system,
+  secrets delivery, firewall, rollout by generations, cross-worker
+  networking, multi-repo systems, diagrams, local run, autonix
+  `detected.nix`, the promotion gate, vsock, credentials, shares); the CI
+  builder VM (plan ci-service T10, which reuses T01's store image).
+- **Constraints:** `.claude/CLAUDE.md` rules (private fields and functions,
+  getters only for read fields, no `pub(crate)`/`pub(super)`, no needless
+  `clone`/`to_string`, little `Arc`/`Mutex`, `impl Future` returns, no `type`
+  aliases, code-free `mod.rs`, no python); clippy `all` + `pedantic` denied;
+  `ci_service` depends on no other service crate; the control plane never
+  evaluates Nix; VM tests need KVM; no microvm.nix flake input.
+- **Non-goal:** replicas and jobs; per-language packaging (an app is a
+  package or `src + command + packages`); a full Structurizr implementation
+  (views and styles are not modelled); hypervisors other than
+  cloud-hypervisor.
+
+## Task stack
+
+- [ ] T01: `mkVm: store image, volumes, writable store overlay` (status:todo)
+  - Task ID: T01
+  - Scope: In — `nix/lib/vm/store-image.nix`: an erofs image of the system closure (`boot.storeDisk`), mounted read-only by the initrd at `/nix/.ro-store`, `/` on tmpfs or a small scratch disk; `procurator.vm.writableStore` (overlay of a writable upper over the read-only store, so the VM can add paths and switch generations); `procurator.vm.volumes.<name> = { mountPoint; sizeMiB; label; fsType; autoCreate; }` (option format copied from microvm.nix), mounted by label and formatted on first boot; `mkVm` exposes `boot.storeDisk` and `boot.volumes`; `nix/tests/vm-fast.nix`. The full ext4 disk (`boot.disk`) keeps building for format 1 and today's worker. Out — worker changes (T10), the release (T06).
+  - Dependencies: none
+  - Done when: the python-workload example boots under cloud-hypervisor from the store image with one volume attached, the volume survives a reboot, `nix-store --add` works in the guest, and the store image is smaller than the raw disk (sizes recorded in the spec).
+  - Verify: `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"`; by hand, the example's `runVm`, SSH in, write to the volume, reboot, read it back; `du -sh` of both images.
+  - Context synchronization: pending
+
+- [ ] T02: `mkVm: cloud-hypervisor arguments from Nix` (status:todo)
+  - Task ID: T02
+  - Scope: In — `mkVm` outputs `boot.hypervisor` (kernel, initramfs, cmdline, disks with read-only flags, cpus, memoryMiB, serial; the tap left for the runner to fill) and writes it as `ch-args.json` in `artifacts`; the example's `runVm` builds its command line from it. Out — the worker reading it (it keeps its own builder until T10).
+  - Dependencies: T01
+  - Done when: `runVm` contains no hand-written disk or kernel arguments and boots as before.
+  - Verify: `nix eval -f ./nix/tests/vm-fast.nix --apply "f: f {}"` (a case on the generated arguments); by hand, `runVm`.
+  - Context synchronization: pending
+
+- [ ] T03: `Schema and release format in the spec` (status:todo)
+  - Task ID: T03
+  - Scope: In — every option of `model` and `deployment` (type, default, meaning), the assertions, the container → NixOS mapping, release format 2 field by field, in `context/specs/system-model.md`. Out — code.
+  - Dependencies: none
+  - Done when: the spec lists all options and release fields with no "sketch" left, and the user approved it.
+  - Verify: inspection; the shop example from the spec uses only listed options.
+  - Context synchronization: pending
+
+- [ ] T04: `mkSystem: options, assertions, model JSON` (status:todo)
+  - Task ID: T04
+  - Scope: In — `nix/lib/system/` (`lib.evalModules` over the T03 options), `libs.<system>.mkSystem`, outputs `model` and `check`, `nix/tests/system-fast.nix` with one failing case per assertion. Out — NixOS generation, VMs.
+  - Dependencies: T03
+  - Done when: a valid system evaluates to the model JSON and each invalid one fails `check` with a message naming the culprit.
+  - Verify: `nix eval -f ./nix/tests/system-fast.nix --apply "f: f {}"`
+  - Context synchronization: pending
+
+- [ ] T05: `Containers to NixOS` (status:todo)
+  - Task ID: T05
+  - Scope: In — app containers to systemd units (`package` + `command`, or `src` with `command` and `packages` on `PATH`; env, ports, health, DynamicUser, restart), a service catalogue (`postgresql`, `redis`) mapped to NixOS `services.*`, relationships to `<NAME>_HOST`/`<NAME>_PORT`, container volumes to `procurator.vm.volumes`. Out — VMs, the release.
+  - Dependencies: T04
+  - Done when: each node of a system yields a NixOS module whose units, services, volumes and env vars match the model.
+  - Verify: `system-fast.nix` cases on the generated config (unit present, env values, firewall ports).
+  - Context synchronization: pending
+
+- [ ] T06: `Nodes to VMs, release JSON, shop example` (status:todo)
+  - Task ID: T06
+  - Scope: In — each node built with `mkVm` (store image and volumes from T01), `releases.<env>` (format 2) and `procuratorRelease`, `nix/examples/shop` (Python api + postgres), a NixOS boot test of the example. Out — CI and control plane changes.
+  - Dependencies: T01, T05
+  - Done when: the example's release builds and its boot test gets `/health` with a database answer.
+  - Verify: `nix build ./nix/examples/shop#procuratorRelease.prod`; `nix build .#checks.x86_64-linux.nixos-system-shop`
+  - Context synchronization: pending
+
+- [ ] T07: `Release format 2 in CI and control plane` (status:todo)
+  - Task ID: T07
+  - Scope: In — `ci_service` reads and validates `procuratorRelease` (format 1 `procuratorDeployment` still accepted), the deploy event carries the release, the control plane stores the release's VMs with placement data and volumes, names, secrets, endpoints and health kept for the worker. Out — placement beyond a pinned worker (T08), worker use of the new fields (T10).
+  - Dependencies: T03
+  - Done when: a format 2 release with every VM pinned deploys end to end like format 1 does today.
+  - Verify: `cargo test -p ci_service deploy`; `cargo test -p control_plane -- deploy embedded`
+  - Context synchronization: pending
+
+- [ ] T08: `Placement by labels and resources` (status:todo)
+  - Task ID: T08
+  - Scope: In — `control_plane/src/scheduler.rs`: VMs without a pinned worker go to a declared worker whose labels include the VM's and whose capacity fits, deterministically; worker labels and capacity in the control plane config. Out — rebalancing running VMs, live metrics.
+  - Dependencies: T07
+  - Done when: placement is deterministic, honours labels and capacity, and a release with a VM that fits nowhere is rejected naming it.
+  - Verify: `cargo test -p control_plane placement`
+  - Context synchronization: pending
+
+- [ ] T09: `Control plane persistence` (status:todo)
+  - Task ID: T09
+  - Scope: In — the active generation, its entries and the last-deployed run per repo survive a restart (a store adapter in `control_plane/src/store.rs`). Out — HA, history of old generations beyond what rollback needs.
+  - Dependencies: none
+  - Done when: after a restart the node serves the same assignment to workers.
+  - Verify: `cargo test -p control_plane persist`
+  - Context synchronization: pending
+
+- [ ] T10: `Worker: store disk and volumes` (status:todo)
+  - Task ID: T10
+  - Scope: In — boot from the read-only store image without copying it (shared by every VM of the same system); create each declared volume once and reattach it on redeploy; optionally build the CH call from T02's arguments. Out — volume backups, moving volumes between workers.
+  - Dependencies: T01, T07
+  - Done when: a redeploy of a VM with a volume keeps the volume's data, and no root disk is copied when a store image is used.
+  - Verify: `cargo test -p worker volume`; by hand, write a file on the volume, redeploy, read it back.
+  - Context synchronization: pending
+
+- [ ] T11: `Control plane CLI` (status:todo)
+  - Task ID: T11
+  - Scope: In — `pcr cp deploy <release.json>` (publishes through `publishState`) and `pcr cp status` (`getClusterStatus`: generation, workers, VMs) in `cli/pcr/`. Out — authentication of the CLI.
+  - Dependencies: none
+  - Done when: both commands work against a running control plane with format 1, and with format 2 once T07 lands.
+  - Verify: `cargo test -p cli cp`; by hand against `nix run .#dev-host`
+  - Context synchronization: pending
+
+- [ ] T12: `Local dev bundle and README` (status:todo)
+  - Task ID: T12
+  - Scope: In — `dev/` with configs for the monolith and a worker, `nix run .#dev-host` starting them, the worker using the local cache as a substituter, and a README "Test it locally" section (start, `pcr cp deploy`, `pcr cp status`, the console). Out — remote hosts.
+  - Dependencies: T11
+  - Done when: following the README on a fresh checkout deploys the example and shows it in `pcr cp status`.
+  - Verify: by hand, following the README section.
+  - Context synchronization: pending
+
+- [ ] T13: `Dev cluster of QEMU VMs` (status:todo)
+  - Task ID: T13
+  - Scope: In — `nix run .#dev-cluster`: a monolith VM (git server, CI, cache, control plane) and two worker VMs (nested KVM) on a shared network; the same topology as the NixOS test `nixos-dev-cluster`, which pushes the shop example and waits for `/health`. Out — dogfooding.
+  - Dependencies: T06, T12
+  - Done when: the test passes and the app can be pushed to the cluster by hand.
+  - Verify: `nix build .#checks.x86_64-linux.nixos-dev-cluster`
+  - Context synchronization: pending
+
+- [ ] T14: `Dogfooding release` (status:todo)
+  - Task ID: T14
+  - Scope: In — a release whose VMs are our own monolith and a worker (built with the system model), deployed on a bootstrap worker; a README dogfooding section. Out — moving production to it.
+  - Dependencies: T06, T13
+  - Done when: both VMs run on the bootstrap worker and the inner worker registers with the inner control plane.
+  - Verify: by hand; `pcr cp status` against the inner control plane shows its worker.
+  - Context synchronization: pending
+
+- [ ] T15: `Validation and cleanup` (status:todo)
+  - Task ID: T15
+  - Scope: In — run the full validation, remove format 1 if every user moved to `procuratorRelease` (else record why it stays), apply the context sync list, promote the final schema to current-state context and delete this plan. Out — new features.
+  - Dependencies: T01–T14
+  - Done when: every acceptance criterion is checked with evidence and context matches the code.
+  - Verify: the commands under "Full validation".
+  - Context synchronization: pending
+
+## Open questions
+
+- The `README.md` status table is out of date (it calls the control plane
+  and CI "scaffolded"). It could be fixed alone or in T12.
+- Nested KVM (T13, T14) needs it enabled on the host and inside the worker
+  VMs. If it is not available, T13 falls back to the worker VMs
+  running QEMU without KVM (slow, functional).
+- Whether `deployment.<env>.nodes` should already allow a node from another
+  repo (multi-repo) is left to the backlog; the release format reserves no
+  field for it.
+- T01: erofs or squashfs for the store image (erofs is faster to mount and
+  read; squashfs compresses better). Default proposal: erofs.

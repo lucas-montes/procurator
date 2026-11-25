@@ -1,6 +1,17 @@
 # Overview
 
 ## Current focus
+- **System model** (spec `specs/system-model.md`, plan
+  `plans/system-model.md`, designed 2026-11-23, not started): describe a
+  whole system in Nix with C4 vocabulary (people, external systems,
+  containers, components, relationships, per-environment nodes), compile it
+  to VMs and a release JSON, and have the control plane place the VMs on
+  workers by labels and resources. Includes manual-test tooling (`pcr cp`,
+  a local dev bundle, a QEMU dev cluster, dogfooding). Starts from the
+  uncommitted `libs.<system>.mkVm` refactor (`nix/lib/mkVm.nix`,
+  `nix/lib/vm/`), which stays the VM layer (no microvm.nix) and gains a
+  store image, volumes, a writable store overlay and generated hypervisor
+  arguments (plan T01–T02).
 - **CI service** (`ci_service/`, spec `specs/ci-service.md`, plan
   `plans/ci-service.md`): spec build steps 1–8 done (2026-11-15 → 11-16).
   Hexagonal service that evaluates every flake check with `nix-eval-jobs`,

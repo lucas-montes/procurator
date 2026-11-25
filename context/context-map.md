@@ -19,6 +19,7 @@ Quick navigation for AI sessions working on Procurator.
 - [plans/](plans/) - Implementation plans and task tracking
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
   - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security (progress: [plans/ci-service.md](plans/ci-service.md))
+  - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (progress: [plans/system-model.md](plans/system-model.md))
   - [specs/log-events.md](specs/log-events.md) — Log convention (`log.schema = 1`): message, state and change lines the console parses
 - [tmp/](tmp/) - Session scratch space
 
