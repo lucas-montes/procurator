@@ -18,7 +18,7 @@ This extends the existing deploy path (`procuratorDeployment` format 1 →
 CI → embedded control plane → worker pull) rather than replacing it; format
 1 stays accepted during the transition. It builds on the `mkVm` refactor
 (commit 2ff52d6: `nix/lib/{mkVm,vmBoot}.nix`, `nix/lib/vm/`, opencode moved
-to `nix/examples/python-workload/vm.nix`). Usage of the VM lib is documented
+to `examples/python-workload/vm.nix`). Usage of the VM lib is documented
 in `nix/README.md`.
 
 Workflow: the user picks which task to start; one task at a time, each
@@ -36,7 +36,7 @@ dependencies.
 - [ ] AC2: The shop example builds a release whose api VM runs the repo's
       Python code and reaches postgres through the env vars filled from
       the relationship.
-  - Validate: `nix build ./nix/examples/shop#procuratorRelease.prod`; the boot test `nix build .#checks.x86_64-linux.nixos-system-shop` (KVM) gets `/health` with a database answer
+  - Validate: `nix build ./examples/shop#procuratorRelease.prod`; the boot test `nix build .#checks.x86_64-linux.nixos-system-shop` (KVM) gets `/health` with a database answer
 - [ ] AC3: The control plane accepts a release (format 2) from the CI and
       places each VM on a declared worker that satisfies its labels and
       resources, or rejects the release naming the VM that fits nowhere.
@@ -57,7 +57,7 @@ dependencies.
       (no per-VM copy of the closure), mounts its declared volumes, can add
       store paths through the writable overlay, and its cloud-hypervisor
       arguments come from Nix.
-  - Validate: `nix build .#checks.x86_64-linux.vm-eval`; by hand: `sudo nix run ./nix/examples/python-workload#runVm` boots and answers SSH
+  - Validate: `nix build .#checks.x86_64-linux.vm-eval`; by hand: `sudo nix run ./examples/python-workload#runVm` boots and answers SSH
 
 ### Full validation
 
@@ -90,7 +90,7 @@ dependencies.
 ## Constraints and non-goals
 
 - **In scope:** `nix/lib/` (mkVm and `nix/lib/vm/`, the new `nix/lib/system/`),
-  `nix/examples/`, `nix/tests/`, `flake.nix`, `ci_service/src/domain/deploy.rs`
+  `examples/`, `nix/tests/`, `flake.nix`, `ci_service/src/domain/deploy.rs`
   and its adapters, `control_plane/` (release store, scheduler, persistence),
   `worker/` (store disk, volumes), `cli/pcr/` (control plane commands),
   `src/` (monolith wiring), `dev/`, `README.md`.
@@ -130,7 +130,7 @@ dependencies.
   - Evidence (2026-11-25): `vm-eval` and `deployment-fast` pass. Probe VMs booted through their generated runners (cloud-hypervisor 52, no network, user in `kvm`): store image twice (volume counter 1 → 2, overlay, `nix-store --add`), full disk once (root copy in `STATE_DIR`, volume). Found and fixed: without `image_type=raw`, cloud-hypervisor 52 blocks sector-0 writes on auto-detected images, so `mkfs` of a new volume failed (the worker already defaults to raw, `worker/src/ch/dtos.rs`). Example: `runVm`, `runner`, `storeArtifacts` build; `procuratorDeployment` gets cpus 2 / 1024 MiB from `vm.nix`. Not run: `sudo nix run .#runVm` (root, `br0`).
   - Context synchronization: synced
 
-- [ ] T03: `Schema and release format in the spec` (status:todo)
+- [ ] T03: `Schema and release format in the spec` (status:in-review, written 2026-11-25 in `context/specs/system-model.md` "Schema (v1)"; waiting for user approval)
   - Task ID: T03
   - Scope: In — every option of `model` and `deployment` (type, default, meaning), the assertions, the container → NixOS mapping, release format 2 field by field, in `context/specs/system-model.md`. Out — code.
   - Dependencies: none
@@ -156,10 +156,10 @@ dependencies.
 
 - [ ] T06: `Nodes to VMs, release JSON, shop example` (status:todo)
   - Task ID: T06
-  - Scope: In — each node built with `mkVm` (store image and volumes from T01), `releases.<env>` (format 2) and `procuratorRelease`, `nix/examples/shop` (Python api + postgres), a NixOS boot test of the example. Out — CI and control plane changes.
+  - Scope: In — each node built with `mkVm` (store image and volumes from T01), `releases.<env>` (format 2) and `procuratorRelease`, `examples/shop` (Python api + postgres), a NixOS boot test of the example. Out — CI and control plane changes.
   - Dependencies: T01, T05
   - Done when: the example's release builds and its boot test gets `/health` with a database answer.
-  - Verify: `nix build ./nix/examples/shop#procuratorRelease.prod`; `nix build .#checks.x86_64-linux.nixos-system-shop`
+  - Verify: `nix build ./examples/shop#procuratorRelease.prod`; `nix build .#checks.x86_64-linux.nixos-system-shop`
   - Context synchronization: pending
 
 - [ ] T07: `Release format 2 in CI and control plane` (status:todo)
@@ -236,8 +236,6 @@ dependencies.
 
 ## Open questions
 
-- The `README.md` status table is out of date (it calls the control plane
-  and CI "scaffolded"). It could be fixed alone or in T12.
 - Nested KVM (T13, T14) needs it enabled on the host and inside the worker
   VMs. If it is not available, T13 falls back to the worker VMs
   running QEMU without KVM (slow, functional).

@@ -54,8 +54,13 @@ Quick navigation for AI sessions working on Procurator.
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
   - NixOS: `nix/modules/ci-service.nix` (`remoteBuilders` → `nix.buildMachines`), `nix/modules/ci-builder.nix` (remote builder host)
   - Deploy format: `nix/lib/deployment.nix` (`libs.<system>.deployment`, test `nix/tests/deployment-fast.nix`)
-- `nix/` - Nix lib, modules, examples, tests; usage guide `nix/README.md`
+- `nix/` - Nix lib, modules, tests (Procurator only; examples live in `examples/`); usage guide `nix/README.md`
+  - `nix/lib/system/` (EXPERIMENTAL `libs.<system>.mkSystem`: services + VMs from one definition; example `examples/shop/`)
   - `nix/lib/mkVm.nix` + `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`): VM artifacts from NixOS modules (`libs.<system>.mkVm`); `nix/lib/vmRunner.nix`: launcher generated from `vm.hypervisor`; check `vm-eval` (`nix/tests/vm-eval.nix`)
+- `examples/` - self-contained example projects, each shaped like a user repo (code, its own `flake.nix`, VM NixOS files, `procurator.nix`):
+  - `hello-python/` - today's loop: package + pytest, ruff, NixOS VM test, `mkVm` VM, `runVm` on br0, `procuratorDeployment` (format 1)
+  - `python-workload/` - opencode VM for the worker and its proxy (`runVm`, artifacts)
+  - `shop/` - EXPERIMENTAL system model (`mkSystem`): Python API + worker + migration, postgres, redis
 - `src/` (root `procurator` crate) - the monolith: `main.rs` starts `ci_service::runtime`, repohub, the cache and optionally the control plane (`control_plane::start`) in one process; `config.rs` names their config files; `deploy.rs` (`ControlPlaneDeploy`: CI deploys published in process)
 - `control_plane/src/embedded.rs` - `start` (node + Cap'n Proto server on their own thread), `Publisher`, `DesiredVm`/`VmImage` (VM spec encoding)
 

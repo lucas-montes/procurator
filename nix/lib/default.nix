@@ -16,7 +16,11 @@ let
 
   # kernel, initramfs and cmdline of a VM's NixOS config
   vmBoot = import ./vmBoot.nix { inherit (pkgs) lib; };
+
+  # EXPERIMENTAL: a whole system (services + VMs) from one definition
+  # (context/specs/system-model.md); a prototype to try the schema
+  mkSystem = import ./system { inherit pkgs mkVm; };
 in
 {
-  inherit mkVm workerLib deployment vmBoot;
+  inherit mkVm workerLib deployment vmBoot mkSystem;
 }

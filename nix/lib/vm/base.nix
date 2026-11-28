@@ -3,6 +3,7 @@
 # address read from the kernel command line. The root filesystem comes from
 # ./disk-image.nix or ./store-image.nix.
 {
+  lib,
   pkgs,
   modulesPath,
   ...
@@ -34,7 +35,7 @@
   };
 
   networking = {
-    hostName = "cloud-vm";
+    hostName = lib.mkDefault "cloud-vm";
     useDHCP = false;
   };
 

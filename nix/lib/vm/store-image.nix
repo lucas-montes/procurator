@@ -107,7 +107,9 @@ in {
 
     boot.initrd.availableKernelModules = ["erofs" "overlay"];
 
-    boot.postBootCommands = lib.mkIf config.nix.enable ''
+    # Only a writable store can take the registration (it creates
+    # /nix/store/.links); a read-only VM never runs Nix itself.
+    boot.postBootCommands = lib.mkIf (config.nix.enable && cfg.writable) ''
       if [[ "$(cat /proc/cmdline)" =~ regInfo=([^ ]*) ]]; then
         ${config.nix.package.out}/bin/nix-store --load-db < ''${BASH_REMATCH[1]}
       fi
