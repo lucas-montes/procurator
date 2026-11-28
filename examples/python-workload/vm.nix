@@ -36,7 +36,7 @@ in {
 
     files = [
       {
-        src = ../../../autonix;
+        src = ../../autonix;
         dst = "/opt/autonix";
       }
       {
@@ -44,7 +44,7 @@ in {
         dst = "/root/netest.sh";
       }
       # TODO: copying a file into a directory needs the file name in `dst`
-      # (pointing ../../../docs at "home" unpacks the dir in home, and a
+      # (pointing ../../docs at "home" unpacks the dir in home, and a
       # dst of /usr/local/bin turns bin into the file).
       {
         src = ./test.py;

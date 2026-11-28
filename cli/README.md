@@ -17,7 +17,7 @@ Also ships the `pcr-worker-test` binary for manually exercising worker RPC calls
 
 Developers need a single entry point to interact with procurator. The CLI is intentionally minimal and declarative — it never allows commands that would introduce drift from the Nix-defined project spec. All configuration comes from flakes, not CLI flags.
 
-The test binary exists separately because RPC testing requires a different workflow than normal usage. See [`../docs/testing.md`](../docs/testing.md) for details.
+The test binary exists separately because RPC testing requires a different workflow than normal usage. See [`../examples/python-workload/README.md`](../examples/python-workload/README.md) for how to use it.
 
 ## `pcr-worker-test`
 

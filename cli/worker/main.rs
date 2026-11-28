@@ -14,7 +14,7 @@ const DEFAULT_KERNEL: &str = "result/vmlinux";
 const DEFAULT_INITRAMFS: &str = "result/initrd";
 const DEFAULT_DISK: &str = "result/rootfs.img";
 // Image-specific kernel cmdline file emitted by the `artifacts` derivation
-// in the example flake (`nix/examples/python-workload/flake.nix`). Contains
+// in the example flake (`examples/python-workload/flake.nix`). Contains
 // the NixOS `boot.kernelParams` joined by spaces plus `init=<toplevel>/init`.
 // The CLI reads the file verbatim and ships its contents over capnp; the
 // worker appends runtime tokens (`procurator.ip=`, `procurator.gw=`) before

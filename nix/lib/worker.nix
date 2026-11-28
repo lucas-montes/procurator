@@ -20,7 +20,7 @@ let
     heartbeatIntervalMillis = 5000;
     proxy = {
       # The proxy forwards to port 4096 in the VM, where the example image
-      # runs opencode (nix/examples/python-workload/vm.nix); the worker
+      # runs opencode (examples/python-workload/vm.nix); the worker
       # hard-codes 4096, so it is not exposed as a runtime knob.
       publicListenAddr = "0.0.0.0:8443";
       tlsCertPath = "/var/lib/procurator-worker/tls/server.crt";

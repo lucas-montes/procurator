@@ -110,7 +110,7 @@ impl<'a> VmConfigRef<'a> {
     ///    Combining IP and prefix into a single `procurator.ip=<ip>/<pfx>`
     ///    (CIDR form) breaks that guard — the unit exits 1, leaving `eth0`
     ///    down and the VM unreachable. Mirrors the dev launcher in
-    ///    `nix/examples/.../flake.nix` byte-for-byte.
+    ///    `examples/.../flake.nix` byte-for-byte.
     ///
     ///    We do NOT use the stock Linux `ip=<...>:::off` boot parameter:
     ///    NixOS ships its kernel with `CONFIG_IP_PNP=n`, so it is silently
@@ -594,7 +594,7 @@ mod tests {
         let out = &finalized.payload.cmdline;
 
         // Expected exact shape — matches the dev launcher in
-        // `nix/examples/python-workload/flake.nix` byte-for-byte after the
+        // `examples/python-workload/flake.nix` byte-for-byte after the
         // base cmdline.
         assert_eq!(
             out,

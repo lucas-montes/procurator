@@ -147,7 +147,7 @@ A run on `deploy.branch` then also builds the flake's
 `procuratorDeployment` (it shows as a check of that name): a derivation
 whose output is a JSON file listing every VM to run (id, worker, kernel,
 initrd, cmdline, disk, CPUs, memory). `procurator.libs.<system>.deployment`
-writes it from `diskVm` systems; see `nix/examples/python-workload`. When
+writes it from `diskVm` systems; see `examples/python-workload`. When
 the run passes, the file is validated and the run's `run.succeeded`, with
 the deployment, is delivered until it arrives: the monolith with a
 `control_plane` config publishes it as the control plane's next generation

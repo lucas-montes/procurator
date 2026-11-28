@@ -23,7 +23,7 @@ use crate::vmm::{Factory, Reader, Registry};
 ///
 /// The VM image decides what listens there; the example image runs
 /// `opencode web --port 4096` (`opencode-server` in
-/// `nix/examples/python-workload/vm.nix`). Changing this requires
+/// `examples/python-workload/vm.nix`). Changing this requires
 /// rebuilding the VM image, so it is not a runtime configuration knob.
 pub const OPENCODE_UPSTREAM_PORT: u16 = 4096;
 const SESSION_COOKIE_NAME: &str = "pcr_session";

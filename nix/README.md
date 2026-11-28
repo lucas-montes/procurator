@@ -16,7 +16,6 @@ services on a host.
 | `lib/worker.nix` | Worker config builder (dev apps and the NixOS module) | `procurator.libs.<system>.workerLib` |
 | `modules/` | NixOS modules for our services (host side) | `procurator.nixosModules.procurator` |
 | `flake/` | Packages, overlay, dev apps, dev shell | the root `flake.nix` |
-| `examples/python-workload/` | A VM running opencode, built with `mkVm` | its own flake |
 | `tests/` | Fast eval tests and VM tests | `checks.<system>.*` |
 
 ## Building a VM: `mkVm`
@@ -109,7 +108,7 @@ runner leaves it to the caller.
 STATE_DIR=st SERIAL=file=serial.log nix run .#runner
 ```
 
-`examples/python-workload` wraps it: `sudo nix run .#runVm` creates `tap69`
+`examples/python-workload` (repo root) wraps it: `sudo nix run .#runVm` creates `tap69`
 on `br0` (see `networking-docs.md`) and runs the runner with an address.
 
 ### `vm.hypervisor` (and `hypervisor.json`)
@@ -225,7 +224,6 @@ nix eval -f ./nix/tests/deployment-fast.nix --apply "f: f {}"
 
 ## See also
 
-- [`GITOPS_WORKFLOW.md`](GITOPS_WORKFLOW.md): from git push to a running VM.
 - [`modules/SERVICE_MODULES.md`](modules/SERVICE_MODULES.md): the service modules in detail.
 - [`networking-docs.md`](networking-docs.md): host bridge and VM networking.
 - `context/specs/system-model.md`: where the VM lib is going (system model,

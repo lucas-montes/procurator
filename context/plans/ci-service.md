@@ -160,7 +160,7 @@ Numbering follows the spec. Status as of 2026-11-17.
     `Routed` notifier; `HttpDeploy` (standalone) and `ControlPlaneDeploy`
     (monolith, `control_plane::start` + `Publisher`, node numbers
     generations and skips the active intent); `libs.<system>.deployment`
-    and `deployment-fast`; example in `nix/examples/python-workload`.
+    and `deployment-fast`; example in `examples/python-workload`.
   - Decisions: keep `deploy.url` (no `deploy.enable`); deploy content is a
     flake output, not CI-only config.
   - Completed: 2026-11-16 (`b83d0eb`)
