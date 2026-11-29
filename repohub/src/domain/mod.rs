@@ -5,13 +5,10 @@ mod review;
 
 pub use access::Visibility;
 
-pub use configuration::{
-    ConnectionConfig, ConnectionType, DependencyEdge, EnvironmentConfig, MemorySpec, PortMapping,
-    ProjectConfiguration, ResourceRequirements, ServiceConfig, ServiceSource, ServiceType,
-};
+pub use configuration::{MemorySpec, PortMapping, ProjectConfiguration, ServiceConfig};
 pub use github::{Project, Repository, User};
 
 pub use review::{
-    Approval, ApprovalRecord, Change, ChangeStatus, GerritSubmitType, LabelDefinition, PatchSet,
-    PatchSetKind, ReviewPolicy, SubmitReadiness, SubmitRequirement,
+    Approval, ApprovalRecord, Change, ChangeStatus, PatchSet, PatchSetKind, ReviewPolicy,
+    SubmitReadiness,
 };

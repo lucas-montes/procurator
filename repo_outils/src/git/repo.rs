@@ -297,11 +297,6 @@ impl GitRepo {
         Ok(())
     }
 
-    /// Return repository path (read-only access).
-    fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// Check if the repository has uncommitted changes.
     pub fn has_changes(&self) -> Result<bool> {
         let statuses = self.repo.statuses(None)?;
@@ -359,7 +354,7 @@ impl GitRepo {
 
 /// Local bare repository cache for faster clones using `--reference`.
 #[derive(Debug, Clone)]
-pub struct RepoCache {
+struct RepoCache {
     base_path: PathBuf,
 }
 

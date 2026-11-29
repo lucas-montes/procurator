@@ -112,46 +112,6 @@ fn try_read_substituters(repo_path: &Path, attr: &str) -> Result<Option<String>>
     Ok(urls.into_iter().find(|u| !u.is_empty()))
 }
 
-/// Push a single store path (or symlink to one) to the cache.
-pub fn push_to_cache(url: &str, path: &Path) -> Result<()> {
-    let output = Command::new("nix")
-        .arg("copy")
-        .arg("--to")
-        .arg(url)
-        .arg(path)
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        return Err(CacheError::NixCommandFailed {
-            exit_code: output.status.code(),
-            stderr,
-        });
-    }
-
-    Ok(())
-}
-
-/// Pull a single store path from the cache.
-pub fn pull_from_cache(url: &str, path: &Path) -> Result<()> {
-    let output = Command::new("nix")
-        .arg("copy")
-        .arg("--from")
-        .arg(url)
-        .arg(path)
-        .output()?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-        return Err(CacheError::NixCommandFailed {
-            exit_code: output.status.code(),
-            stderr,
-        });
-    }
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

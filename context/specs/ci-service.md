@@ -338,8 +338,7 @@ pulling from the cache.
 
 ## Service config (TOML)
 
-On top of today's keys, all of which must actually be used (`domain`
-currently is not):
+On top of today's keys, all of which must actually be used:
 
 - `max_concurrent_runs`, `eval_workers`, `allowed_uris` (done in step 2)
 - limits: `max_reruns` (replaces `max_retries`), `max_check_timeout`,
@@ -405,8 +404,8 @@ src/  (root `procurator` crate: the monolith's composition root)
    options, buildable systems from `nix config show` (host + `builders`),
    worker loop with `max_concurrent_runs`, NixOS module PATH, `git` group
    and `safe.directory`. Uses `git+file://…?rev=`. `ci_service` no longer
-   uses `repo_outils`, so the lost stderr in `repo_outils::nix::run_command`
-   no longer matters here (`flake_check` has no callers left).
+   uses `repo_outils` (whose `run_command` and `flake_check` have since been
+   removed as unused).
 3. **Repo config.** ✅ Done 2026-11-16. `procurator.nix` read with git from
    the checked commit, evaluated alone (`nix eval --expr`, pure, restricted,
    no URIs, 30 s, 64 KiB), validated in full (unknown keys and webhook event

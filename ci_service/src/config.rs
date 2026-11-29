@@ -13,8 +13,6 @@ pub struct Config {
     pub database_url: String,
     /// Bind address, e.g. `0.0.0.0:8082`.
     pub bind_address: String,
-    /// Domain used in rendered links (e.g. `homelab`).
-    domain: String,
     /// Where bare git repositories are served from (git-server root).
     pub repos_base_path: String,
     /// Most reruns a repo may ask for.
@@ -82,8 +80,6 @@ struct FileConfig {
     database_url: String,
     #[serde(default = "default_bind_address")]
     bind_address: String,
-    #[serde(default = "default_domain")]
-    domain: String,
     #[serde(default = "default_repos_base_path")]
     repos_base_path: String,
     #[serde(default = "default_max_reruns")]
@@ -123,7 +119,6 @@ impl Default for FileConfig {
         Self {
             database_url: default_database_url(),
             bind_address: default_bind_address(),
-            domain: default_domain(),
             repos_base_path: default_repos_base_path(),
             max_reruns: default_max_reruns(),
             max_check_timeout: default_max_check_timeout(),
@@ -149,7 +144,6 @@ impl From<FileConfig> for Config {
         Self {
             database_url: fc.database_url,
             bind_address: fc.bind_address,
-            domain: fc.domain,
             repos_base_path: fc.repos_base_path,
             max_reruns: fc.max_reruns,
             max_check_timeout: fc.max_check_timeout,
@@ -289,10 +283,6 @@ fn default_bind_address() -> String {
     String::from("0.0.0.0:8082")
 }
 
-fn default_domain() -> String {
-    String::from("homelab")
-}
-
 fn default_repos_base_path() -> String {
     String::from("/var/lib/git-server")
 }
@@ -389,7 +379,6 @@ mod tests {
             r#"
 database_url = "sqlite:///tmp/ci.db"
 bind_address = "127.0.0.1:9000"
-domain = "lab"
 repos_base_path = "/srv/git"
 max_reruns = 5
 max_check_timeout = 600
@@ -412,7 +401,6 @@ max_log_retention_days = 60
         assert_eq!(cfg.max_log_retention_days, 60);
         assert_eq!(cfg.bind_address, "127.0.0.1:9000");
         assert_eq!(cfg.database_url, "sqlite:///tmp/ci.db");
-        assert_eq!(cfg.domain, "lab");
         assert_eq!(cfg.repos_base_path, "/srv/git");
         assert_eq!(cfg.max_reruns, 5);
         assert_eq!(cfg.max_check_timeout, 600);
@@ -437,7 +425,6 @@ max_log_retention_days = 60
         let path = temp_path("minimal", "");
         let cfg = Config::from_file(&path).expect("empty config uses defaults");
         assert_eq!(cfg.bind_address, "0.0.0.0:8082");
-        assert_eq!(cfg.domain, "homelab");
         let _ = std::fs::remove_file(path);
     }
 

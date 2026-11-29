@@ -45,14 +45,14 @@ pub struct LabelDefinition {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubmitRequirement {
+struct SubmitRequirement {
     label: String,
     min_value: i32,
-    pub required: bool,
+    required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum GerritSubmitType {
+enum GerritSubmitType {
     RebaseIfNecessary,
     FastForwardOnly,
     MergeIfNecessary,

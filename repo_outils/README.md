@@ -2,7 +2,7 @@
 
 ## What
 
-A shared utility library for Git repository management and Nix operations. Provides `GitRepo` (working-copy clone/pull/push/branch via `git2`) and `RepoPath`/`create_bare_repo`/`clone_into_bare` (bare-repo creation, path management, SSH URL generation, and Nix-compatible `git+file://` URLs). Also includes Nix-specific helpers (flake evaluation, build log parsing, and `push_commit`, which builds a commit and uploads what this machine built to a binary cache).
+A shared utility library for Git repository management and Nix operations. Provides `GitRepo` (working-copy clone/pull/push/branch via `git2`, with a local bare-mirror cache) and `RepoPath`/`create_bare_repo`/`clone_into_bare` (bare-repo creation, path management, SSH URL generation, and Nix-compatible `git+file://` URLs). Also includes Nix helpers: flake metadata (`FlakeMetadata`), and `push_commit`, which builds a commit and uploads what this machine built to a binary cache.
 
 ## Why
 
@@ -10,18 +10,17 @@ The intent is a single place for git/Nix plumbing so no consumer — `cli` (loca
 
 ## Key Types
 
-- **`GitRepo`** / **`RepoCache`** — `git2`-backed working-copy operations (clone/pull/push/branch/submodules) plus a local bare-mirror cache for faster clones.
-- **`RepoPath`** / **`create_bare_repo`** / **`clone_into_bare`** / **`delete_repo`** — bare-repository path management, creation, and URL formatting (SSH, Nix `git+file://`).
-- **`nix::*`** — Wrappers around Nix CLI commands (evaluate, build, log parsing, binary-cache push/pull).
+- **`GitRepo`** / **`filter_submodules`** — `git2`-backed working-copy operations (clone/pull/push/branch/submodules). Clones go through a private local bare-mirror cache.
+- **`RepoPath`** / **`create_bare_repo`** / **`clone_into_bare`** — bare-repository path management, creation, and URL formatting (SSH, Nix `git+file://`).
+- **`nix::FlakeMetadata`** — a flake's description and output names (`nix flake metadata` / `nix flake show`).
+- **`nix::push_commit`** / **`nix::read_cache_url`** — build a commit and push the paths built here to the binary cache named in the repo's config.
 
 ## Status
 
-Partially realized against the "shared plumbing" goal. Checked directly against actual call sites across the workspace:
+Partially realized against the "shared plumbing" goal. Checked against actual call sites across the workspace:
 
-- **`Infrastructure`** is genuinely shared — used by both `repohub` and `ci_service`, matching the intended "CLI locally, repohub on the web" design.
-- **`FlakeMetadata`**, **`RepoPath`**, **`create_bare_repo`**, **`clone_into_bare`** are used only by `repohub` today. The git/bare-repo side is meant to also serve `ci_service`/`worker` for a unified, cache-aware way of pulling artifacts, but that isn't built yet.
-- **`GitRepo`**, **`filter_submodules`**, **`RepoCache`** are used only by `cli` (working-copy clone/pull/push, local mirror acceleration). Same intended direction — also reachable from `repohub`/`ci_service`/`worker` — not yet realized.
-- **`flake_check`** is used only by `ci_service`.
-- `delete_repo`, `build_cluster_images`, and `eval_cluster_metadata` are public but have no consumer anywhere in the workspace.
+- **`FlakeMetadata`**, **`RepoPath`**, **`create_bare_repo`**, **`clone_into_bare`** are used only by `repohub`. The git/bare-repo side is meant to also serve `ci_service`/`worker` for a unified, cache-aware way of pulling artifacts, but that isn't built yet.
+- **`GitRepo`**, **`filter_submodules`**, **`push_commit`**, **`read_cache_url`** are used only by `cli`.
+- `ci_service` does not use this crate.
 
 Open question: whether a unified artifact-pulling/cache layer across `worker`/`ci_service`/`repohub` is actually needed, or whether Nix's own substituter mechanism (`nix copy`, `nix build` against a configured cache) already covers it without this abstraction. Not yet decided.

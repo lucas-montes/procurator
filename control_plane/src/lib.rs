@@ -16,7 +16,7 @@ mod scheduler;
 mod server;
 mod store;
 
-pub use embedded::{DesiredVm, PublishError, Publisher, VmImage, start};
+pub use embedded::{DesiredVm, Publisher, VmImage, start};
 
 pub async fn main<T: capnp::traits::Owned + 'static>(
     _hostname: String,

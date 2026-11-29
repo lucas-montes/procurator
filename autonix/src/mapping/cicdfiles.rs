@@ -47,22 +47,18 @@ pub struct CiJob {
     pub name: String,
     pub steps: Vec<CiStep>,
     pub services: Vec<CiService>,
-    env: HashMap<String, String>,
 }
 
 /// A single step in a CI job
 #[derive(Debug, Clone)]
 pub struct CiStep {
-    name: Option<String>,
     pub run: Option<String>,
 }
 
 /// A service dependency (database, cache, etc.)
 #[derive(Debug, Clone)]
 pub struct CiService {
-    name: String,
     pub image: String, // e.g., "postgres:15"
-    env: HashMap<String, String>,
 }
 
 /// Parsed CI/CD file information
@@ -95,16 +91,10 @@ struct GitHubJob {
 
     #[serde(default)]
     services: HashMap<String, GitHubService>,
-
-    #[serde(default)]
-    env: HashMap<String, serde_yaml_ng::Value>,
 }
 
 #[derive(Deserialize)]
 struct GitHubStep {
-    #[serde(default)]
-    name: Option<String>,
-
     #[serde(default)]
     run: Option<String>,
 }
@@ -112,9 +102,6 @@ struct GitHubStep {
 #[derive(Deserialize)]
 struct GitHubService {
     image: String,
-
-    #[serde(default)]
-    env: HashMap<String, serde_yaml_ng::Value>,
 }
 
 impl Parseable for CiCdFile {
@@ -156,25 +143,19 @@ fn parse_github_actions(content: &str) -> Result<ParsedCiCdFile, ParseError> {
             name: job.name.unwrap_or(job_id),
             steps: Vec::new(),
             services: Vec::new(),
-            env: extract_env_map(&job.env),
         };
 
         // Extract steps
         for step in job.steps {
             if let Some(run) = step.run {
-                ci_job.steps.push(CiStep {
-                    name: step.name,
-                    run: Some(run),
-                });
+                ci_job.steps.push(CiStep { run: Some(run) });
             }
         }
 
         // Extract services
-        for (service_name, service) in job.services {
+        for service in job.services.into_values() {
             ci_job.services.push(CiService {
-                name: service_name,
                 image: service.image,
-                env: extract_env_map(&service.env),
             });
         }
 
@@ -341,36 +322,12 @@ mod tests {
         // Check test job services
         assert_eq!(test_job.services.len(), 2);
 
-        let postgres = test_job
-            .services
-            .iter()
-            .find(|s| s.name == "postgres")
-            .expect("Postgres service not found");
-        assert_eq!(postgres.image, "postgres:15");
-        assert_eq!(
-            postgres.env.get("POSTGRES_PASSWORD"),
-            Some(&"postgres".to_string())
-        );
-        assert_eq!(
-            postgres.env.get("POSTGRES_DB"),
-            Some(&"test_db".to_string())
-        );
-
-        let redis = test_job
-            .services
-            .iter()
-            .find(|s| s.name == "redis")
-            .expect("Redis service not found");
-        assert_eq!(redis.image, "redis:7-alpine");
-
-        // Check test job environment
-        assert_eq!(
-            test_job.env.get("DATABASE_URL"),
-            Some(&"postgresql://postgres:postgres@localhost:5432/test_db".to_string())
-        );
-        assert_eq!(
-            test_job.env.get("REDIS_URL"),
-            Some(&"redis://localhost:6379".to_string())
+        assert!(test_job.services.iter().any(|s| s.image == "postgres:15"));
+        assert!(
+            test_job
+                .services
+                .iter()
+                .any(|s| s.image == "redis:7-alpine")
         );
 
         // Check test job steps

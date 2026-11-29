@@ -1,6 +1,6 @@
 use crate::config::Config;
 use repo_outils::git::{RepoPath, clone_into_bare, create_bare_repo};
-use repo_outils::nix::{FlakeMetadata, Infrastructure};
+use repo_outils::nix::FlakeMetadata;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -99,26 +99,5 @@ impl RepositoryService {
                 None
             }
         }
-    }
-
-    /// Parse infrastructure specification from a repository (best-effort)
-    fn parse_infrastructure(&self, username: &str, repo_name: &str) -> Option<Infrastructure> {
-        let repo_path = RepoPath::new(&self.repos_base_path, username, repo_name);
-
-        match Infrastructure::try_from(&repo_path) {
-            Ok(infra) => {
-                tracing::info!("Parsed infrastructure from flake");
-                Some(infra)
-            }
-            Err(e) => {
-                tracing::debug!(error = ?e, "No infrastructure found in flake");
-                None
-            }
-        }
-    }
-
-    /// Get the repository path for a given user and repo
-    fn get_repo_path(&self, username: &str, repo_name: &str) -> RepoPath {
-        RepoPath::new(&self.repos_base_path, username, repo_name)
     }
 }

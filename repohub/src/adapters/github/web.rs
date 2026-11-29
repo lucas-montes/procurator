@@ -3,12 +3,12 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    response::{Html, IntoResponse, Response},
+    response::IntoResponse,
     routing::{get, post},
 };
 
 use crate::{
-    adapters::shared::database::Database,
+    adapters::shared::{database::Database, views::HtmlTemplate},
     config::Config,
     domain::{Project, Repository, User},
     services::RepositoryService,
@@ -30,24 +30,6 @@ impl GithubAppState {
         Self {
             db,
             repo_service: RepositoryService::new(config),
-        }
-    }
-}
-
-struct HtmlTemplate<T>(T);
-
-impl<T: Template> IntoResponse for HtmlTemplate<T> {
-    fn into_response(self) -> Response {
-        match self.0.render() {
-            Ok(html) => Html(html).into_response(),
-            Err(err) => {
-                tracing::error!("Template error: {}", err);
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Template error: {}", err),
-                )
-                    .into_response()
-            }
         }
     }
 }

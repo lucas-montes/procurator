@@ -61,11 +61,6 @@ impl RepoPath {
         }
     }
 
-    /// Get the repository name (without .git extension)
-    fn repo_name(&self) -> &str {
-        &self.repo_name
-    }
-
     /// Get the full filesystem path to the bare repository
     /// Returns: base_path/username/repo.git
     pub fn bare_repo_path(&self) -> PathBuf {
@@ -79,11 +74,6 @@ impl RepoPath {
     /// Build full SSH clone URL with domain
     pub fn to_ssh_url(&self, domain: &str) -> String {
         format!("git@{}:{}/{}.git", domain, self.username, self.repo_name)
-    }
-
-    /// Build a Nix-compatible git+file:// URL (without revision)
-    fn to_nix_url(&self) -> String {
-        format!("git+file://{}", self.bare_repo_path().display())
     }
 
     /// Build a Nix-compatible git+file:// URL with a specific revision
@@ -159,30 +149,9 @@ pub fn clone_into_bare(bare_path: &Path, remote_url: &str) -> Result<()> {
     Ok(())
 }
 
-/// Delete a Git repository (be careful!)
-pub fn delete_repo(bare_path: &Path) -> Result<()> {
-    if !bare_path.exists() {
-        return Err(RepoError::InvalidPath(format!(
-            "Repository does not exist: {}",
-            bare_path.display()
-        )));
-    }
-
-    info!("Deleting repository at: {}", bare_path.display());
-    std::fs::remove_dir_all(bare_path)?;
-
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_repo_path_new() {
-        let path = RepoPath::new("/base/path", "testuser", "myrepo");
-        assert_eq!(path.repo_name(), "myrepo");
-    }
 
     #[test]
     fn test_repo_path_bare_repo_path_various_names() {
@@ -236,13 +205,6 @@ mod tests {
             path.to_ssh_url("192.168.1.1"),
             "git@192.168.1.1:user/repo.git"
         );
-    }
-
-    #[test]
-    fn test_repo_path_to_nix_url() {
-        let path = RepoPath::new("/base/path", "testuser", "myrepo");
-        let nix_url = path.to_nix_url();
-        assert_eq!(nix_url, "git+file:///base/path/testuser/myrepo.git");
     }
 
     #[test]
@@ -325,11 +287,9 @@ mod tests {
 
         // All URL methods should produce valid URLs
         let ssh = path.to_ssh_url("example.com");
-        let nix = path.to_nix_url();
         let nix_rev = path.to_nix_url_with_rev("abc123");
 
         assert!(ssh.contains("git@"));
-        assert!(nix.starts_with("git+file://"));
         assert!(nix_rev.starts_with("git+file://"));
         assert!(nix_rev.contains("?rev="));
     }

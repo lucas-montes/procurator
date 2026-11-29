@@ -68,7 +68,7 @@ Service<Running> // Child process running, can be killed
 
 ```
 config::ServiceGraph  ──►  ServiceManifest  ──►  RunningManifest
-  (config.rs)          from_graph()    start_all()    (running children)
+  (config.rs)          from_graph()    Supervisor::start_services_with_healthchecks()    (running children)
                               │
                               │ .diff(other_manifest)
                               ▼
@@ -88,9 +88,10 @@ Changed / Unchanged. The `Supervisor` uses this to apply hot-reload changes.
 
 ## oneShot services
 
-- Run synchronously during `ServiceManifest::start_all()`.
-- If a oneShot service fails (non-zero exit), the error is logged but the stack continues.
-- oneShot services are **not** re-executed during watch-mode hot-reload.
+- `oneShot` only affects config validation (`config.rs`): a oneShot service may omit `cmd`.
+- At runtime it is started like any other service by
+  `Supervisor::start_services_with_healthchecks()`; nothing waits for it to exit,
+  and hot reload treats it like any other service.
 
 ## File watcher
 

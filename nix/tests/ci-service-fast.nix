@@ -45,7 +45,6 @@ let  # ── 1. Defaults ──────────────────
     assert' "defaults pass assertions" (checkAssertions defaults)
     && assertEq "bind_address" defaultsJson.bind_address "0.0.0.0:8082"
     && assertEq "database_url" defaultsJson.database_url "sqlite:///var/lib/procurator-ci/ci.db"
-    && assertEq "domain" defaultsJson.domain "homelab"
     && assertEq "repos_base_path" defaultsJson.repos_base_path "/var/lib/git-server"
     && assertEq "max_reruns" defaultsJson.max_reruns 3
     && assertEq "max_check_timeout" defaultsJson.max_check_timeout 14400
@@ -73,7 +72,6 @@ let  # ── 1. Defaults ──────────────────
     hookTokenSha256 = hookSha;
     addr = "127.0.0.1:9002";
     databaseUrl = "sqlite:///tmp/ci.db";
-    domain = "lab";
     reposBasePath = "/srv/git";
     maxReruns = 5;
     maxCheckTimeout = 600;
@@ -105,7 +103,6 @@ let  # ── 1. Defaults ──────────────────
     assert' "explicit passes assertions" (checkAssertions explicit)
     && assertEq "bind_address" explicitJson.bind_address "127.0.0.1:9002"
     && assertEq "database_url" explicitJson.database_url "sqlite:///tmp/ci.db"
-    && assertEq "domain" explicitJson.domain "lab"
     && assertEq "repos_base_path" explicitJson.repos_base_path "/srv/git"
     && assertEq "max_reruns" explicitJson.max_reruns 5
     && assertEq "max_check_timeout" explicitJson.max_check_timeout 600

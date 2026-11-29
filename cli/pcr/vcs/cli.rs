@@ -724,7 +724,6 @@ fn execute_agent_list() {
                         current_branch,
                         has_changes,
                         modified,
-                        path,
                     });
                 }
                 Err(_) => {
@@ -736,7 +735,6 @@ fn execute_agent_list() {
                         current_branch: "N/A".to_string(),
                         has_changes: false,
                         modified,
-                        path,
                     });
                 }
             }
@@ -786,5 +784,4 @@ struct WorkspaceInfo {
     current_branch: String,
     has_changes: bool,
     modified: Option<std::time::SystemTime>,
-    path: PathBuf,
 }

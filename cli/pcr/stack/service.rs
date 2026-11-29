@@ -235,23 +235,6 @@ impl ServiceManifest {
         result
     }
 
-    /// Start every service in dependency order. Returns a RunningManifest
-    /// that owns all child process handles.
-    ///
-    /// NOTE: Dead code — replaced by `Supervisor::start_services_with_healthchecks()`
-    /// (line ~501). This method does not support healthcheck blocking or the
-    /// `is_alive()` false-positive guard. Keep for reference until the migration
-    /// is confirmed stable, then remove.
-    fn start_all(mut self, logs_tx: Sender<LogLine>) -> Result<RunningManifest, Error> {
-        let mut services: HashMap<String, Service<Running>> = HashMap::new();
-        for name in &self.order {
-            let svc = self.services.remove(name).expect("service in manifest");
-            let running = svc.start(logs_tx.clone())?;
-            services.insert(name.clone(), running);
-        }
-        Ok(RunningManifest { services })
-    }
-
     fn order(&self) -> &[String] {
         &self.order
     }

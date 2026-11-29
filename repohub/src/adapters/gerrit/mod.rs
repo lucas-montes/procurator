@@ -1,5 +1,3 @@
 mod dto;
 mod persistence;
 pub mod web;
-
-use web::{GerritAppState, routes};

@@ -75,15 +75,6 @@ pub struct RepositoryAccessRow {
     pub visibility: String,
 }
 
-/// Database row for project members table
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct ProjectMemberRow {
-    project_id: i64,
-    user_id: i64,
-    role: String,
-    created_at: String,
-}
-
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewChangeRow {
     pub id: i64,
@@ -99,30 +90,15 @@ pub struct ReviewChangeRow {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct ReviewPatchSetRow {
-    change_id: i64,
-    number: i32,
-    revision: String,
-    kind: String,
-    uploader_user_id: i64,
-    created_at: String,
-}
-
-#[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewApprovalRow {
-    change_id: i64,
     pub user_id: i64,
     pub label: String,
     pub value: i32,
-    updated_at: String,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewPolicyOverrideRow {
-    scope_type: String,
-    scope_id: i64,
     pub policy_json: String,
-    updated_at: String,
 }
 
 #[derive(Clone)]
@@ -501,25 +477,6 @@ impl Database {
         })
     }
 
-    async fn get_user_by_id(&self, id: i64) -> Result<UserRow> {
-        sqlx::query_as::<_, UserRow>(
-            r#"
-            SELECT id, username, email, created_at
-            FROM users
-            WHERE id = ?
-            "#,
-        )
-        .bind(id)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|e| match e {
-            sqlx::Error::RowNotFound => {
-                DatabaseError::NotFound(format!("User with id {} not found", id))
-            }
-            e => DatabaseError::Query(e),
-        })
-    }
-
     pub async fn list_users(&self) -> Result<Vec<UserRow>> {
         sqlx::query_as::<_, UserRow>(
             r#"
@@ -696,20 +653,6 @@ impl Database {
         Ok(())
     }
 
-    async fn list_project_members(&self, project_id: i64) -> Result<Vec<ProjectMemberRow>> {
-        sqlx::query_as::<_, ProjectMemberRow>(
-            r#"
-            SELECT project_id, user_id, role, created_at
-            FROM project_members
-            WHERE project_id = ?
-            "#,
-        )
-        .bind(project_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(DatabaseError::Query)
-    }
-
     // ========== Review Operations ==========
 
     pub async fn create_review_change(
@@ -847,21 +790,6 @@ impl Database {
         Ok(())
     }
 
-    async fn list_review_patch_sets(&self, change_id: i64) -> Result<Vec<ReviewPatchSetRow>> {
-        sqlx::query_as::<_, ReviewPatchSetRow>(
-            r#"
-            SELECT change_id, number, revision, kind, uploader_user_id, created_at
-            FROM review_patch_sets
-            WHERE change_id = ?
-            ORDER BY number
-            "#,
-        )
-        .bind(change_id)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(DatabaseError::Query)
-    }
-
     pub async fn upsert_review_approval(
         &self,
         change_id: i64,
@@ -892,7 +820,7 @@ impl Database {
     pub async fn list_review_approvals(&self, change_id: i64) -> Result<Vec<ReviewApprovalRow>> {
         sqlx::query_as::<_, ReviewApprovalRow>(
             r#"
-            SELECT change_id, user_id, label, value, updated_at
+            SELECT user_id, label, value
             FROM review_approvals
             WHERE change_id = ?
             ORDER BY label, user_id
@@ -904,31 +832,6 @@ impl Database {
         .map_err(DatabaseError::Query)
     }
 
-    async fn set_review_policy_override(
-        &self,
-        scope_type: &str,
-        scope_id: i64,
-        policy_json: &str,
-    ) -> Result<()> {
-        sqlx::query(
-            r#"
-            INSERT INTO review_policy_overrides (scope_type, scope_id, policy_json)
-            VALUES (?, ?, ?)
-            ON CONFLICT(scope_type, scope_id)
-            DO UPDATE SET
-                policy_json = excluded.policy_json,
-                updated_at = CURRENT_TIMESTAMP
-            "#,
-        )
-        .bind(scope_type)
-        .bind(scope_id)
-        .bind(policy_json)
-        .execute(&self.pool)
-        .await?;
-
-        Ok(())
-    }
-
     pub async fn get_review_policy_override(
         &self,
         scope_type: &str,
@@ -936,7 +839,7 @@ impl Database {
     ) -> Result<Option<ReviewPolicyOverrideRow>> {
         sqlx::query_as::<_, ReviewPolicyOverrideRow>(
             r#"
-            SELECT scope_type, scope_id, policy_json, updated_at
+            SELECT policy_json
             FROM review_policy_overrides
             WHERE scope_type = ? AND scope_id = ?
             "#,

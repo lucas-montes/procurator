@@ -4,4 +4,4 @@ mod narinfo;
 mod signing;
 
 pub use narinfo::{NarFile, Narinfo, NixError, StoreHash};
-pub use signing::{InvalidSigningKey, SigningKey};
+pub use signing::SigningKey;

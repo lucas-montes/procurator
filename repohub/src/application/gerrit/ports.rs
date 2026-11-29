@@ -6,7 +6,6 @@ pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[derive(Debug)]
 pub enum ReviewError {
     NotFound(String),
-    InvalidInput(String),
     PolicyViolation(String),
     Storage(String),
 }
@@ -29,7 +28,6 @@ impl std::fmt::Display for ReviewError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(message) => write!(f, "Not found: {message}"),
-            Self::InvalidInput(message) => write!(f, "Invalid input: {message}"),
             Self::PolicyViolation(message) => write!(f, "Policy violation: {message}"),
             Self::Storage(message) => write!(f, "Storage error: {message}"),
         }

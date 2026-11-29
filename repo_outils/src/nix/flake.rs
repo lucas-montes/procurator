@@ -11,7 +11,7 @@
 //! This is a foundation for future work to parse `procurator.*` flake outputs
 //! that describe CI jobs, deployments, and other configuration.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use std::collections::HashMap;
 use std::process::Command;
 use tracing::{error, info};
@@ -27,165 +27,21 @@ struct NixFlakeMetadataOutput {
 
 /// Output structure from `nix flake show --json`
 #[derive(Debug, Clone, Deserialize, Default)]
+#[expect(
+    clippy::zero_sized_map_values,
+    reason = "only the output names (the keys) are read; IgnoredAny skips the values"
+)]
 struct NixFlakeShowOutput {
     #[serde(default)]
-    packages: HashMap<String, HashMap<String, NixDerivationInfo>>,
+    packages: HashMap<String, HashMap<String, IgnoredAny>>,
     #[serde(default)]
-    checks: HashMap<String, HashMap<String, NixDerivationInfo>>,
+    checks: HashMap<String, HashMap<String, IgnoredAny>>,
     #[serde(default)]
-    apps: HashMap<String, HashMap<String, NixAppInfo>>,
+    apps: HashMap<String, HashMap<String, IgnoredAny>>,
     #[serde(default, rename = "devShells")]
-    dev_shells: HashMap<String, HashMap<String, NixDerivationInfo>>,
+    dev_shells: HashMap<String, HashMap<String, IgnoredAny>>,
     #[serde(default, rename = "nixosModules")]
-    nixos_modules: HashMap<String, NixModuleInfo>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-struct NixDerivationInfo {
-    #[serde(default)]
-    name: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default, rename = "type")]
-    derivation_type: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-struct NixAppInfo {
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default, rename = "type")]
-    app_type: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize, Default)]
-struct NixModuleInfo {
-    #[serde(default, rename = "type")]
-    module_type: Option<String>,
-}
-
-// ============================================================================
-// Infrastructure Types
-// ============================================================================
-
-/// Infrastructure configuration from the flake
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct Infrastructure {
-    #[serde(default)]
-    machines: HashMap<String, Machine>,
-    #[serde(default)]
-    services: HashMap<String, Service>,
-    #[serde(default)]
-    cd: ContinuousDelivery,
-    #[serde(default)]
-    rollback: RollbackConfig,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Machine {
-    cpu: f64,
-    memory: MemorySpec,
-    #[serde(default)]
-    roles: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct MemorySpec {
-    amount: f64,
-    #[serde(default = "default_unit")]
-    unit: String,
-}
-
-fn default_unit() -> String {
-    "GB".to_string()
-}
-
-/// Service definition - supports multiple source types
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Service {
-    #[serde(rename = "sourceInfo")]
-    source_info: ServiceSourceInfo,
-    #[serde(default)]
-    environments: HashMap<String, Environment>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct ServiceSourceInfo {
-    #[serde(rename = "type")]
-    source_type: String, // "package", "flake", or "url"
-    url: Option<String>,
-    rev: Option<String>,
-    output: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Environment {
-    cpu: f64,
-    memory: MemorySpec,
-    #[serde(default = "default_replicas")]
-    replicas: i32,
-    #[serde(rename = "healthCheck")]
-    health_check: Option<String>,
-}
-
-fn default_replicas() -> i32 {
-    1
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct ContinuousDelivery {
-    #[serde(default)]
-    tests: bool,
-    #[serde(default)]
-    build: bool,
-    #[serde(default)]
-    dst: bool,
-    #[serde(default)]
-    staging: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-struct RollbackConfig {
-    #[serde(default)]
-    enabled: bool,
-    threshold: Option<RollbackThreshold>,
-    notification: Option<NotificationConfig>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct RollbackThreshold {
-    cpu: Option<f64>,
-    memory: Option<MemorySpec>,
-    latency: Option<LatencyThreshold>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct LatencyThreshold {
-    p99: Option<String>,
-    p90: Option<String>,
-    p50: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct NotificationConfig {
-    enabled: bool,
-    email: Option<EmailConfig>,
-    slack: Option<SlackConfig>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct EmailConfig {
-    subject: String,
-    body: String,
-    recipients: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SlackConfig {
-    channel: String,
-    message: String,
-    #[serde(rename = "webhookUrl")]
-    webhook_url: String,
+    nixos_modules: HashMap<String, IgnoredAny>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,8 +68,8 @@ impl FlakeMetadata {
         &self.apps
     }
     pub fn dev_shells(&self) -> &Vec<String> {
-        &self.dev_shells}
-
+        &self.dev_shells
+    }
 }
 
 #[derive(Debug)]
@@ -266,24 +122,6 @@ fn get_head_rev(bare_repo_path: &std::path::Path) -> Result<String> {
     }
 
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-impl TryFrom<&RepoPath> for Infrastructure {
-    type Error = NixParserError;
-
-    fn try_from(repo_path: &RepoPath) -> Result<Self> {
-        let bare_path = repo_path.bare_repo_path();
-        let head_rev = get_head_rev(&bare_path)?;
-        let flake_url = repo_path.to_nix_url_with_rev(&head_rev);
-
-        let flake_url = format!("{}#infrastructure", flake_url);
-
-        info!(bare_path = %bare_path.display(), repo_path = %repo_path, flake_url = %flake_url, "Parsing infrastructure configuration");
-        run_nix_command(&["eval", "--json", &flake_url]).map_err(|e| {
-            error!(repo_path = %repo_path, error = %e, "Failed to get flake metadata");
-            NixParserError::NotAFlake
-        })
-    }
 }
 
 impl TryFrom<&RepoPath> for FlakeMetadata {

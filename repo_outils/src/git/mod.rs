@@ -1,5 +1,5 @@
 mod process;
 mod repo;
 
-pub use process::{RepoError, RepoPath, clone_into_bare, create_bare_repo, delete_repo};
-pub use repo::{GitRepo, RepoCache, SubmoduleInfo, filter_submodules};
+pub use process::{RepoPath, clone_into_bare, create_bare_repo};
+pub use repo::{GitRepo, filter_submodules};

@@ -161,12 +161,6 @@ impl GitRef {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// The branch name, when this ref is a branch.
-    #[must_use]
-    fn branch(&self) -> Option<&str> {
-        self.0.strip_prefix("refs/heads/")
-    }
 }
 
 /// Who pushed, as reported by the git server.
@@ -507,11 +501,9 @@ mod tests {
     }
 
     #[test]
-    fn git_ref_validation_and_branch() {
-        let main = GitRef::parse(String::from("refs/heads/feature/x")).unwrap();
-        assert_eq!(main.branch(), Some("feature/x"));
-        let tag = GitRef::parse(String::from("refs/tags/v1")).unwrap();
-        assert_eq!(tag.branch(), None);
+    fn git_ref_validation() {
+        assert!(GitRef::parse(String::from("refs/heads/feature/x")).is_ok());
+        assert!(GitRef::parse(String::from("refs/tags/v1")).is_ok());
         for bad in [
             "main",
             "refs/",

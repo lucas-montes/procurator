@@ -35,26 +35,9 @@ pub enum TaskFile {
     Taskfile,
 }
 
-/// Build system types that can be auto-detected
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BuildSystem {
-    Make,
-    CMake,
-    Meson,
-    Bazel,
-    Just,
-    Zig,
-    Rake,
-    Ant,
-    Task,
-}
-
 /// Parsed build file information
 #[derive(Debug, Clone, Default)]
 pub struct ParsedTaskFile {
-    /// Type of build system
-    build_system: Option<BuildSystem>,
-
     /// Build targets found (e.g., "all", "test", "clean")
     pub targets: Vec<String>,
 
@@ -69,20 +52,7 @@ impl Parseable for TaskFile {
     fn parse(&self, path: &Path) -> Result<Self::Output, ParseError> {
         let content = std::fs::read_to_string(path)?;
 
-        let build_system = match self {
-            Self::Makefile | Self::GNUmakefile => Some(BuildSystem::Make),
-            Self::CMakeLists => Some(BuildSystem::CMake),
-            Self::MesonBuild => Some(BuildSystem::Meson),
-            Self::BazelBuild | Self::BazelWorkspace => Some(BuildSystem::Bazel),
-            Self::Justfile => Some(BuildSystem::Just),
-            Self::BuildZig => Some(BuildSystem::Zig),
-            Self::Rakefile => Some(BuildSystem::Rake),
-            Self::AntBuildXml => Some(BuildSystem::Ant),
-            Self::Taskfile => Some(BuildSystem::Task),
-        };
-
         let mut result = ParsedTaskFile {
-            build_system,
             targets: Vec::new(),
             system_deps: Vec::new(),
         };

@@ -148,7 +148,7 @@ pub enum Error {
 }
 
 //NOTE: first let's just parse one version, then once the parser for versions works, we'll move on to parse multiple versions in the same like using operators like || and so on
-pub trait SemVerParser {
+trait SemVerParser {
     /// <valid semver> ::= <version core> | <version core> "-" <pre-release> | <version core> "+" <build> | <version core> "-" <pre-release> "+" <build>
     fn valid_semver(mut input: Peekable<std::str::Chars<'_>>) -> Result<SemVerVersion, Error>
     where

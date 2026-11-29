@@ -78,9 +78,6 @@ impl Repo {
     pub fn manifest_files(&self) -> &Vec<FilePath<ManifestFile>> {
         &self.files.manifest_files
     }
-    fn lockfiles(&self) -> &Vec<FilePath<LockFile>> {
-        &self.files.lockfiles
-    }
     pub fn task_files(&self) -> &Vec<FilePath<TaskFile>> {
         &self.files.task_files
     }
@@ -89,9 +86,6 @@ impl Repo {
     }
     pub fn container_files(&self) -> &Vec<FilePath<ContainerFile>> {
         &self.files.container_files
-    }
-    fn file_per_language(&self) -> &HashMap<Language, u16> {
-        &self.files.file_per_language
     }
 }
 
@@ -242,7 +236,6 @@ impl AddAssign<PathBuf> for DirectoryScan {
             FileType::Lockfile(l) => self.lockfiles.push(l),
             FileType::TaskFile(p) => self.task_files.push(p),
             FileType::CicdFile(p) => self.cicd_files.push(p),
-            FileType::ContainerFile(p) => self.container_files.push(p),
             FileType::Regular(lang) => {
                 *self.file_per_language.entry(lang).or_insert(0) += 1;
             }
@@ -280,7 +273,6 @@ enum FileType {
     Lockfile(FilePath<LockFile>),
     TaskFile(FilePath<TaskFile>),
     CicdFile(FilePath<CiCdFile>),
-    ContainerFile(FilePath<ContainerFile>),
     Regular(Language),
     Unknown,
 }

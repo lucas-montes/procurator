@@ -10,7 +10,6 @@ let
   configFile = tomlFormat.generate "procurator-ci.toml" ({
     database_url = cfg.databaseUrl;
     bind_address = cfg.addr;
-    domain = cfg.domain;
     repos_base_path = cfg.reposBasePath;
     max_reruns = cfg.maxReruns;
     max_check_timeout = cfg.maxCheckTimeout;
@@ -132,12 +131,6 @@ in {
       default = "sqlite:///var/lib/procurator-ci/ci.db";
       example = "postgresql://user:pass@localhost/ci";
       description = "Database connection URL for the CI service.";
-    };
-
-    domain = mkOption {
-      type = types.str;
-      default = "homelab";
-      description = "Domain used when rendering external links.";
     };
 
     reposBasePath = mkOption {

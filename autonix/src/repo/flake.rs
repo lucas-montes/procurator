@@ -479,15 +479,3 @@ fn infer_default_port(service_name: &str) -> Option<u16> {
         _ => None,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    fn fixtures_path() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests")
-            .join("fixtures")
-            .join("analysis")
-    }
-}

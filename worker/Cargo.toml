@@ -28,7 +28,6 @@ hyperlocal = "0.9"
 http-body-util = "0.1"
 bytes = "1"
 axum = { version = "0.7" }
-tower-http = { version = "0.5", features = ["trace"] }
 tokio-rustls = "0.26"
 rustls-pemfile = "2"
 serde.workspace = true

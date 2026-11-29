@@ -8,7 +8,7 @@ pub struct ProjectConfiguration {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DependencyEdge {
+struct DependencyEdge {
     from: String,
     to: String,
     connection_type: ConnectionType,
@@ -17,7 +17,7 @@ pub struct DependencyEdge {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ConnectionType {
+enum ConnectionType {
     Http,
     Database,
     Cache,
@@ -27,7 +27,7 @@ pub enum ConnectionType {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ConnectionConfig {
+struct ConnectionConfig {
     port: Option<u16>,
     protocol: Option<String>,
     endpoint: Option<String>,
@@ -53,7 +53,7 @@ pub struct ServiceConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ServiceType {
+enum ServiceType {
     Application,
     Database,
     Cache,
@@ -64,7 +64,7 @@ pub enum ServiceType {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EnvironmentConfig {
+struct EnvironmentConfig {
     enabled: bool,
     resources: ResourceRequirements,
     replicas: u32,
@@ -73,7 +73,7 @@ pub struct EnvironmentConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub enum ServiceSource {
+enum ServiceSource {
     ProjectRepo {
         repo_name: String,
         flake_output: Option<String>,
@@ -88,7 +88,7 @@ pub enum ServiceSource {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResourceRequirements {
+struct ResourceRequirements {
     cpu: f64,
     memory: MemorySpec,
     storage: Option<MemorySpec>,
