@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio::{
@@ -95,7 +96,7 @@ struct Cluster {
 
 /// Receiving ends handed to the HTTP layer.
 pub struct Channels {
-    snapshot: watch::Receiver<String>,
+    snapshot: watch::Receiver<Bytes>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
 }
@@ -104,7 +105,7 @@ impl Channels {
     pub fn into_parts(
         self,
     ) -> (
-        watch::Receiver<String>,
+        watch::Receiver<Bytes>,
         broadcast::Sender<String>,
         broadcast::Sender<String>,
     ) {
@@ -120,15 +121,24 @@ pub struct Model {
     stale_after_ms: i64,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
-    snapshot: watch::Sender<String>,
+    snapshot: watch::Sender<Bytes>,
     dirty: bool,
+}
+
+/// The worker's state, created on first sight. Why: the id is copied only
+/// for a new worker, not on every state line.
+fn worker_mut<'a>(workers: &'a mut BTreeMap<String, WorkerState>, id: &str) -> &'a mut WorkerState {
+    if !workers.contains_key(id) {
+        workers.insert(id.to_owned(), WorkerState::default());
+    }
+    workers.get_mut(id).expect("worker inserted just above")
 }
 
 impl Model {
     pub fn new(sources: &[SourceConfig], stale_after_ms: u64) -> (Self, Channels) {
         let (messages, _) = broadcast::channel(1024);
         let (logs, _) = broadcast::channel(1024);
-        let (snapshot, snapshot_rx) = watch::channel(String::from("{}"));
+        let (snapshot, snapshot_rx) = watch::channel(Bytes::from_static(b"{}"));
         let mut workers = BTreeMap::new();
         for source in sources {
             if let Some(id) = source.endpoint().strip_prefix("worker:") {
@@ -255,7 +265,7 @@ impl Model {
             }
             Some("desired") => {
                 let Some(id) = line.worker() else { return };
-                let worker = self.workers.entry(id.to_owned()).or_default();
+                let worker = worker_mut(&mut self.workers, id);
                 worker.desired.clear();
                 worker.desired.extend(
                     line.vms()
@@ -267,7 +277,7 @@ impl Model {
             }
             Some("worker") => {
                 let Some(id) = line.worker() else { return };
-                let worker = self.workers.entry(id.to_owned()).or_default();
+                let worker = worker_mut(&mut self.workers, id);
                 worker.generation = line.generation().unwrap_or(0);
                 worker.count = line.count().unwrap_or(0);
                 worker.host = Host {
@@ -289,36 +299,57 @@ impl Model {
                 let (Some(id), Some(key)) = (line.worker(), line.vm()) else {
                     return;
                 };
-                let worker = self.workers.entry(id.to_owned()).or_default();
+                let worker = worker_mut(&mut self.workers, id);
                 let tick = worker.tick;
                 let cpu_ms = line.cpu_ms().unwrap_or(0);
-                let cpu_pct = worker.vms.get(key).and_then(|previous| {
-                    let elapsed = (at - previous.sampled_at).num_milliseconds();
-                    let used = cpu_ms.checked_sub(previous.cpu_ms)?;
+                let status = line.status().unwrap_or("running");
+                let ip = line.ip().unwrap_or_default();
+                // Why: a known VM is updated in place, reusing its strings;
+                // only a new VM copies its key and text.
+                let Some(vm) = worker.vms.get_mut(key) else {
+                    worker.vms.insert(
+                        key.to_owned(),
+                        VmObserved {
+                            status: status.to_owned(),
+                            ip: ip.to_owned(),
+                            unit: line.unit().map(str::to_owned),
+                            uptime_s: line.uptime_s().unwrap_or(0),
+                            cpu_ms,
+                            cpu_pct: None,
+                            rss_bytes: line.rss_bytes().unwrap_or(0),
+                            net_rx: line.net_rx().unwrap_or(0),
+                            net_tx: line.net_tx().unwrap_or(0),
+                            disk_read: line.disk_read().unwrap_or(0),
+                            disk_write: line.disk_write().unwrap_or(0),
+                            sampled_at: at,
+                            tick,
+                        },
+                    );
+                    return;
+                };
+                let elapsed = (at - vm.sampled_at).num_milliseconds();
+                vm.cpu_pct = cpu_ms.checked_sub(vm.cpu_ms).and_then(|used| {
                     (elapsed > 0).then(|| {
                         #[allow(clippy::cast_precision_loss)]
                         let pct = used as f64 * 100.0 / elapsed as f64;
                         pct
                     })
                 });
-                worker.vms.insert(
-                    key.to_owned(),
-                    VmObserved {
-                        status: line.status().unwrap_or("running").to_owned(),
-                        ip: line.ip().unwrap_or_default().to_owned(),
-                        unit: line.unit().map(str::to_owned),
-                        uptime_s: line.uptime_s().unwrap_or(0),
-                        cpu_ms,
-                        cpu_pct,
-                        rss_bytes: line.rss_bytes().unwrap_or(0),
-                        net_rx: line.net_rx().unwrap_or(0),
-                        net_tx: line.net_tx().unwrap_or(0),
-                        disk_read: line.disk_read().unwrap_or(0),
-                        disk_write: line.disk_write().unwrap_or(0),
-                        sampled_at: at,
-                        tick,
-                    },
-                );
+                status.clone_into(&mut vm.status);
+                ip.clone_into(&mut vm.ip);
+                match (line.unit(), &mut vm.unit) {
+                    (Some(unit), Some(existing)) => unit.clone_into(existing),
+                    (unit, existing) => *existing = unit.map(str::to_owned),
+                }
+                vm.uptime_s = line.uptime_s().unwrap_or(0);
+                vm.cpu_ms = cpu_ms;
+                vm.rss_bytes = line.rss_bytes().unwrap_or(0);
+                vm.net_rx = line.net_rx().unwrap_or(0);
+                vm.net_tx = line.net_tx().unwrap_or(0);
+                vm.disk_read = line.disk_read().unwrap_or(0);
+                vm.disk_write = line.disk_write().unwrap_or(0);
+                vm.sampled_at = at;
+                vm.tick = tick;
             }
             _ => {}
         }
@@ -328,7 +359,7 @@ impl Model {
         let view = self.view(now);
         match serde_json::to_string(&view) {
             Ok(json) => {
-                self.snapshot.send_replace(json);
+                self.snapshot.send_replace(Bytes::from(json));
             }
             Err(err) => tracing::error!(%err, "cannot serialize snapshot"),
         }
@@ -593,7 +624,7 @@ mod tests {
 
     fn snapshot(model: &mut Model, now: chrono::DateTime<Utc>) -> serde_json::Value {
         model.publish(now);
-        serde_json::from_str(&model.snapshot.borrow()).expect("snapshot json")
+        serde_json::from_slice(&model.snapshot.borrow()).expect("snapshot json")
     }
 
     #[test]

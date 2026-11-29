@@ -16,6 +16,7 @@ use axum::{
     },
     routing::get,
 };
+use bytes::Bytes;
 use futures::{Stream, stream};
 use tokio::sync::{broadcast, watch};
 
@@ -25,7 +26,7 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 
 #[derive(Clone)]
 struct AppState {
-    snapshot: watch::Receiver<String>,
+    snapshot: watch::Receiver<Bytes>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
 }
@@ -37,7 +38,7 @@ struct AppState {
 /// Returns the bind or serve error.
 pub async fn serve(
     addr: SocketAddr,
-    snapshot: watch::Receiver<String>,
+    snapshot: watch::Receiver<Bytes>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
 ) -> std::io::Result<()> {
@@ -88,8 +89,14 @@ async fn live_stream(
     snapshot.mark_changed();
     let states = stream::unfold(snapshot, |mut receiver| async move {
         receiver.changed().await.ok()?;
-        let data = receiver.borrow_and_update().clone();
-        Some((Ok(Event::default().event("state").data(data)), receiver))
+        // Why: the event copies the text once; no second copy of the snapshot.
+        let event = {
+            let snapshot = receiver.borrow_and_update();
+            Event::default()
+                .event("state")
+                .data(std::str::from_utf8(&snapshot).unwrap_or("{}"))
+        };
+        Some((Ok(event), receiver))
     });
     let messages = broadcast_events(state.messages.subscribe(), "message");
     let logs = broadcast_events(state.logs.subscribe(), "log");
