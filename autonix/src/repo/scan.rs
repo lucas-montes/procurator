@@ -372,7 +372,7 @@ mod tests {
                     file_per_language: HashMap::new(),
                 },
                 children: vec![ScanNode {
-                    path: crates_path.clone(),
+                    path: crates_path,
                     files: DirectoryScan {
                         manifest_files: vec![],
                         lockfiles: vec![],
@@ -447,7 +447,7 @@ mod tests {
                     file_per_language: HashMap::new(),
                 },
                 children: vec![ScanNode {
-                    path: packages_path.clone(),
+                    path: packages_path,
                     files: DirectoryScan {
                         manifest_files: vec![],
                         lockfiles: vec![],
@@ -563,7 +563,7 @@ mod tests {
 
         let expected = Scan {
             root: ScanNode {
-                path: path.clone(),
+                path: path,
                 files: DirectoryScan {
                     manifest_files: vec![],
                     lockfiles: vec![],
@@ -656,7 +656,7 @@ mod tests {
 
         let expected = Scan {
             root: ScanNode {
-                path: path.clone(),
+                path: path,
                 files: DirectoryScan {
                     manifest_files: vec![],
                     lockfiles: vec![],
@@ -735,7 +735,7 @@ mod tests {
 
         let expected = Scan {
             root: ScanNode {
-                path: path.clone(),
+                path: path,
                 files: DirectoryScan {
                     manifest_files: vec![],
                     lockfiles: vec![],
@@ -759,7 +759,7 @@ mod tests {
                             file_per_language: HashMap::from([(Language::Go, 1)]),
                         },
                         children: vec![ScanNode {
-                            path: tools_path.clone(),
+                            path: tools_path,
                             files: DirectoryScan {
                                 manifest_files: vec![],
                                 lockfiles: vec![],

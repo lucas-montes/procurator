@@ -6,7 +6,7 @@ use crate::mapping::{Language, PackageManager, ParseError, Parseable};
 
 /// Manifest files declare dependencies and project metadata
 /// These are the primary files that tell us what a project needs
-#[derive(Debug, PartialEq, Eq, Hash, Clone)]
+#[derive(Debug, PartialEq, Eq, Hash, Clone, Copy)]
 pub enum ManifestFile {
     // Rust
     CargoToml,
@@ -276,14 +276,14 @@ impl Parseable for ManifestFile {
         let content = std::fs::read_to_string(path)?;
 
         match self {
-            Self::CargoToml => parse_cargo_toml(&content, self.clone()),
-            Self::PackageJson => parse_package_json(&content, self.clone()),
-            Self::PyprojectToml => parse_pyproject_toml(&content, self.clone()),
-            Self::GoMod => parse_go_mod(&content, self.clone()),
+            Self::CargoToml => parse_cargo_toml(&content, *self),
+            Self::PackageJson => parse_package_json(&content, *self),
+            Self::PyprojectToml => parse_pyproject_toml(&content, *self),
+            Self::GoMod => parse_go_mod(&content, *self),
 
             // Version files (simple single-line reads)
             Self::PythonVersion | Self::RuntimeTxt => Ok(ParsedManifest {
-                manifest_type: self.clone(),
+                manifest_type: *self,
                 names: vec![],
                 version: None,
                 workspace_members: vec![],
@@ -310,7 +310,7 @@ impl Parseable for ManifestFile {
             | Self::Sln
             | Self::BuildSbt => {
                 let mut result = ParsedManifest::default();
-                result.manifest_type = self.clone();
+                result.manifest_type = *self;
                 Ok(result)
             }
         }

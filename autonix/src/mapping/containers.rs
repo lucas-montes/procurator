@@ -477,7 +477,7 @@ fn parse_dockerfile(path: &Path) -> Result<ParsedContainerFile, ParseError> {
                 for label in label_inst.labels {
                     result
                         .labels
-                        .insert(label.name.content.clone(), label.value.content.clone());
+                        .insert(label.name.content.clone(), label.value.content);
                 }
             }
             Instruction::Misc(misc) => {
@@ -496,10 +496,10 @@ fn parse_dockerfile(path: &Path) -> Result<ParsedContainerFile, ParseError> {
                         }
                     }
                     "WORKDIR" => {
-                        result.working_dir = Some(misc.arguments.to_string().trim().to_string());
+                        result.working_dir = Some(trimmed(misc.arguments.to_string()));
                     }
                     "USER" => {
-                        result.user = Some(misc.arguments.to_string().trim().to_string());
+                        result.user = Some(trimmed(misc.arguments.to_string()));
                     }
                     "HEALTHCHECK" => {
                         // HEALTHCHECK parsing is complex, skip for now
@@ -783,6 +783,14 @@ fn parse_skaffold(_path: &Path) -> Result<ParsedContainerFile, ParseError> {
 fn parse_tiltfile(_path: &Path) -> Result<ParsedContainerFile, ParseError> {
     // TODO: Implement Tiltfile parsing if needed
     Ok(ParsedContainerFile::default())
+}
+
+/// The text without surrounding whitespace, trimmed in place.
+fn trimmed(mut text: String) -> String {
+    text.truncate(text.trim_end().len());
+    let leading = text.len() - text.trim_start().len();
+    text.drain(..leading);
+    text
 }
 
 #[cfg(test)]

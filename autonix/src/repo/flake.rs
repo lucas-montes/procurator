@@ -122,8 +122,8 @@ struct ToolchainConfig {
 impl From<&Toolchain> for ToolchainConfig {
     fn from(tc: &Toolchain) -> Self {
         Self {
-            language: tc.language().clone(),
-            package_manager: tc.package_manager().clone(),
+            language: *tc.language(),
+            package_manager: *tc.package_manager(),
             version: tc.version().clone(),
         }
     }
@@ -357,12 +357,12 @@ fn merge_dev_shells(repos: &[&RepoAnalysis]) -> DevShellOutput {
 
 fn collect_checks(repos: &[&RepoAnalysis]) -> HashMap<String, CheckOutput> {
     let mut checks = HashMap::new();
-    let mut name_counts: HashMap<String, usize> = HashMap::new();
+    let mut name_counts: HashMap<&str, usize> = HashMap::new();
 
     for repo in repos {
         for check in repo.checks().iter() {
             // Track duplicate names
-            let count = name_counts.entry(check.name().to_string()).or_insert(0);
+            let count = name_counts.entry(check.name()).or_insert(0);
             *count += 1;
 
             // Namespace if duplicate
@@ -413,24 +413,29 @@ fn extract_extensions(repos: &[&RepoAnalysis]) -> ProcuratorExtensions {
 
         // From checks
         for check in repo.checks().iter() {
+            // Why: a service already known is not copied again.
             for service in check.services().iter() {
-                services_map
-                    .entry(service.name().to_string())
-                    .or_insert_with(|| ServiceDefinition {
+                if services_map.contains_key(service.name()) {
+                    continue;
+                }
+                services_map.insert(
+                    service.name().to_string(),
+                    ServiceDefinition {
                         name: service.name().to_string(),
                         version: Some(service.version().to_nix()),
                         port: infer_default_port(service.name()),
                         health_check: None,
                         depends_on: Vec::new(),
                         env_vars: HashMap::new(),
-                    });
+                    },
+                );
             }
         }
 
         // Collect languages and package managers
         for package in repo.packages().iter() {
-            languages_set.insert(package.toolchain().language().clone());
-            package_managers_set.insert(package.toolchain().package_manager().clone());
+            languages_set.insert(*package.toolchain().language());
+            package_managers_set.insert(*package.toolchain().package_manager());
         }
     }
 

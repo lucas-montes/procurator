@@ -106,6 +106,7 @@ fn parse_makefile(content: &str, result: &mut ParsedTaskFile) {
         }
 
         // Extract common system dependencies from variable assignments or commands
+        let lowercase = trimmed.to_lowercase();
         for dep in [
             "pkg-config",
             "openssl",
@@ -114,8 +115,8 @@ fn parse_makefile(content: &str, result: &mut ParsedTaskFile) {
             "sqlite",
             "zlib",
         ] {
-            if trimmed.to_lowercase().contains(dep) {
-                if !result.system_deps.contains(&dep.to_string()) {
+            if lowercase.contains(dep) {
+                if !result.system_deps.iter().any(|known| known == dep) {
                     result.system_deps.push(dep.to_string());
                 }
             }

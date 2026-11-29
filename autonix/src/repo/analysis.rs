@@ -812,7 +812,7 @@ mod tests {
                             package_manager: PackageManager::Cargo,
                             version: Version::Unknown(None),
                         },
-                        dependencies: pkg_config_dep.clone(),
+                        dependencies: pkg_config_dep,
                         services: Services(vec![]),
                     },
                 ]),
@@ -897,7 +897,7 @@ mod tests {
                 },
                 Package {
                     name: "ml-service".to_string(),
-                    path: js_python_project.clone(),
+                    path: js_python_project,
                     toolchain: Toolchain {
                         language: Language::Python,
                         package_manager: PackageManager::Poetry,
@@ -1005,7 +1005,7 @@ mod tests {
                         package_manager: PackageManager::Npm,
                         version: Version::Unknown(Some(">=20.0.0".to_string())),
                     },
-                    dependencies: shared_deps.clone(),
+                    dependencies: shared_deps,
                     services: Services(vec![]),
                 },
             ]),
