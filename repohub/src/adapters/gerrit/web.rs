@@ -107,7 +107,7 @@ fn gen_change_key(owner_id: i64) -> String {
 }
 
 async fn load_change_dtos(
-    review_repo: &SqliteReviewRepository,
+    review_repo: &SqliteReviewRepository<'_>,
     repository_id: i64,
 ) -> Result<Vec<ChangeDto>, String> {
     review_repo
@@ -118,7 +118,7 @@ async fn load_change_dtos(
 }
 
 async fn compute_submit_readiness(
-    review_repo: &SqliteReviewRepository,
+    review_repo: &SqliteReviewRepository<'_>,
     change_id: i64,
 ) -> Result<SubmitReadiness, String> {
     let change = review_repo
@@ -140,7 +140,7 @@ async fn compute_submit_readiness(
 }
 
 async fn load_change_detail(
-    review_repo: &SqliteReviewRepository,
+    review_repo: &SqliteReviewRepository<'_>,
     repository_id: i64,
     change_id: i64,
 ) -> Result<ChangeDetailDto, String> {
@@ -198,7 +198,7 @@ async fn create_change(
         }
     };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     let use_case = CreateChange::new(&review_repo);
 
     let (subject, target_branch, revision, change_key, kind) = req.into_raw();
@@ -232,7 +232,7 @@ async fn list_changes(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     match load_change_dtos(&review_repo, repo.id()).await {
         Ok(changes) => (StatusCode::OK, Json(changes)).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
@@ -249,7 +249,7 @@ async fn changes_ui(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     let changes = match load_change_dtos(&review_repo, repo.id()).await {
         Ok(changes) => changes,
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
@@ -274,7 +274,7 @@ async fn change_detail_ui(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     let detail = match load_change_detail(&review_repo, repo.id(), change_id).await {
         Ok(detail) => detail,
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
@@ -313,7 +313,7 @@ async fn upload_patch_set(
         }
     };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     let use_case = UploadPatchSet::new(&review_repo, &review_repo);
 
     let input = UploadPatchSetInput::new(
@@ -360,7 +360,7 @@ async fn vote_change(
         }
     };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     let use_case = VoteOnChange::new(&review_repo, &review_repo);
 
     let input = VoteOnChangeInput::new(change_id, repo.id(), reviewer.id(), label, value);
@@ -383,7 +383,7 @@ async fn submit_readiness(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     match compute_submit_readiness(&review_repo, change_id).await {
         Ok(readiness) => (StatusCode::OK, Json(readiness)).into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
@@ -400,7 +400,7 @@ async fn submit_change(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     let readiness = match compute_submit_readiness(&review_repo, change_id).await {
         Ok(readiness) => readiness,
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
@@ -442,7 +442,7 @@ async fn abandon_change(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     match review_repo
         .update_change_status(change_id, "Abandoned")
         .await
@@ -470,7 +470,7 @@ async fn restore_change(
             Err(response) => return response,
         };
 
-    let review_repo = SqliteReviewRepository::new(state.db.clone());
+    let review_repo = SqliteReviewRepository::new(&state.db);
     match review_repo.update_change_status(change_id, "New").await {
         Ok(()) => (
             StatusCode::OK,

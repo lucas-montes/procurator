@@ -7,12 +7,12 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub struct SqliteReviewRepository {
-    db: Database,
+pub struct SqliteReviewRepository<'a> {
+    db: &'a Database,
 }
 
-impl SqliteReviewRepository {
-    pub fn new(db: Database) -> Self {
+impl<'a> SqliteReviewRepository<'a> {
+    pub fn new(db: &'a Database) -> Self {
         Self { db }
     }
 
@@ -33,7 +33,7 @@ impl SqliteReviewRepository {
     }
 }
 
-impl ChangeCommandPort for SqliteReviewRepository {
+impl ChangeCommandPort for SqliteReviewRepository<'_> {
     fn create_change<'a>(
         &'a self,
         change: Change,
@@ -119,7 +119,7 @@ impl ChangeCommandPort for SqliteReviewRepository {
     }
 }
 
-impl ChangeQueryPort for SqliteReviewRepository {
+impl ChangeQueryPort for SqliteReviewRepository<'_> {
     fn get_change<'a>(
         &'a self,
         change_id: i64,
@@ -166,7 +166,7 @@ impl ChangeQueryPort for SqliteReviewRepository {
     }
 }
 
-impl PolicyPort for SqliteReviewRepository {
+impl PolicyPort for SqliteReviewRepository<'_> {
     fn get_policy_for_repository<'a>(
         &'a self,
         repository_id: i64,

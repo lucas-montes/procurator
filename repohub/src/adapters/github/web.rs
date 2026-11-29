@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use askama::Template;
 use axum::{
     Json, Router,
@@ -66,9 +68,9 @@ struct RepositoryTemplate {
 #[derive(Template)]
 #[template(path = "not_implemented.html")]
 struct NotImplementedTemplate {
-    feature: String,
-    description: String,
-    back_url: String,
+    feature: &'static str,
+    description: Cow<'static, str>,
+    back_url: Cow<'static, str>,
 }
 
 #[derive(Template)]
@@ -130,76 +132,76 @@ struct MilestonesTemplate<'a> {
 
 #[derive(Clone)]
 struct AgentView {
-    name: String,
-    status: String,
-    description: String,
-    last_run: String,
-    next_run: String,
+    name: &'static str,
+    status: &'static str,
+    description: &'static str,
+    last_run: &'static str,
+    next_run: &'static str,
 }
 
 #[derive(Clone)]
 struct RunView {
-    name: String,
-    status: String,
-    duration: String,
-    started_at: String,
+    name: &'static str,
+    status: &'static str,
+    duration: &'static str,
+    started_at: &'static str,
 }
 
 #[derive(Clone)]
 struct DocSourceView {
-    name: String,
-    location: String,
-    updated_at: String,
-    status: String,
+    name: &'static str,
+    location: &'static str,
+    updated_at: &'static str,
+    status: &'static str,
 }
 
 #[derive(Clone)]
 struct DocumentView {
-    title: String,
-    repo: String,
-    updated_at: String,
-    status: String,
+    title: &'static str,
+    repo: &'static str,
+    updated_at: &'static str,
+    status: &'static str,
 }
 
 #[derive(Clone)]
 struct KpiView {
-    label: String,
-    value: String,
+    label: &'static str,
+    value: &'static str,
 }
 
 #[derive(Clone)]
 struct ChartPoint {
-    label: String,
+    label: &'static str,
     value: u32,
     width_pct: u8,
 }
 
 #[derive(Clone)]
 struct MonitorView {
-    name: String,
-    target: String,
-    status: String,
+    name: &'static str,
+    target: &'static str,
+    status: &'static str,
     latency_ms: u32,
-    uptime: String,
-    last_check: String,
-    ssl_expires: String,
-    regions: String,
-    alerting: String,
+    uptime: &'static str,
+    last_check: &'static str,
+    ssl_expires: &'static str,
+    regions: &'static str,
+    alerting: &'static str,
 }
 
 #[derive(Clone)]
 struct MonitorOptionView {
-    name: String,
-    description: String,
+    name: &'static str,
+    description: &'static str,
 }
 
 #[derive(Clone)]
 struct MilestoneView {
-    title: String,
-    due_date: String,
-    status: String,
+    title: &'static str,
+    due_date: &'static str,
+    status: &'static str,
     progress: u8,
-    description: String,
+    description: &'static str,
 }
 
 async fn index(State(state): State<GithubAppState>) -> impl IntoResponse {
@@ -211,9 +213,9 @@ async fn index(State(state): State<GithubAppState>) -> impl IntoResponse {
         Err(e) => {
             tracing::error!("Failed to list users: {}", e);
             HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Error".to_string(),
-                description: format!("Failed to list users: {}", e),
-                back_url: "/".to_string(),
+                feature: "Error",
+                description: format!("Failed to list users: {}", e).into(),
+                back_url: "/".into(),
             })
             .into_response()
         }
@@ -253,9 +255,9 @@ async fn user(
         Err(e) => {
             tracing::error!("Failed to get user '{}': {}", username, e);
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -269,9 +271,9 @@ async fn user(
         Err(e) => {
             tracing::error!("Failed to list projects for user '{}': {}", username, e);
             HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Error".to_string(),
-                description: format!("Failed to list projects: {}", e),
-                back_url: "/".to_string(),
+                feature: "Error",
+                description: format!("Failed to list projects: {}", e).into(),
+                back_url: "/".into(),
             })
             .into_response()
         }
@@ -324,9 +326,9 @@ async fn project(
         Err(error) => {
             tracing::error!(username, project_name, %error, "Failed to get user");
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -337,9 +339,9 @@ async fn project(
         Err(error) => {
             tracing::error!(username, project_name, %error, "Failed to get project");
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -358,9 +360,9 @@ async fn project(
         Err(error) => {
             tracing::error!(username, project_name, %error, "Failed to list repositories");
             HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Error".to_string(),
-                description: format!("Failed to list repositories: {}", error),
-                back_url: format!("/{}", username),
+                feature: "Error",
+                description: format!("Failed to list repositories: {}", error).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response()
         }
@@ -435,9 +437,9 @@ async fn configuration(
         Ok(user) => user,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -447,9 +449,9 @@ async fn configuration(
         Ok(project) => project,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -466,7 +468,7 @@ async fn configuration(
     HtmlTemplate::new(ConfigurationTemplate {
         username,
         project_name,
-        repositories: repositories.clone(),
+        repositories,
         repositories_json,
     })
     .into_response()
@@ -493,9 +495,9 @@ async fn testing(
     Path((username, project)): Path<(String, String)>,
 ) -> impl IntoResponse {
     HtmlTemplate::new(NotImplementedTemplate {
-		feature: "E2E Testing & Monitoring".to_string(),
-		description: "Define and run end-to-end tests across all services in this project. Monitor performance, measure service health, and validate integration points.".to_string(),
-		back_url: format!("/{}/{}", username, project),
+		feature: "E2E Testing & Monitoring",
+		description: "Define and run end-to-end tests across all services in this project. Monitor performance, measure service health, and validate integration points.".into(),
+		back_url: format!("/{}/{}", username, project).into(),
 	})
 }
 
@@ -507,9 +509,9 @@ async fn agents(
         Ok(user) => user,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -519,9 +521,9 @@ async fn agents(
         Ok(project) => project,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -529,46 +531,46 @@ async fn agents(
 
     let agents = vec![
         AgentView {
-            name: "Build Orchestrator".to_string(),
-            status: "Healthy".to_string(),
-            description: "Schedules CI builds and fan-out jobs".to_string(),
-            last_run: "5 min ago".to_string(),
-            next_run: "Every 10 min".to_string(),
+            name: "Build Orchestrator",
+            status: "Healthy",
+            description: "Schedules CI builds and fan-out jobs",
+            last_run: "5 min ago",
+            next_run: "Every 10 min",
         },
         AgentView {
-            name: "Dependency Watcher".to_string(),
-            status: "Paused".to_string(),
-            description: "Tracks upstream updates across repos".to_string(),
-            last_run: "Yesterday".to_string(),
-            next_run: "Manual".to_string(),
+            name: "Dependency Watcher",
+            status: "Paused",
+            description: "Tracks upstream updates across repos",
+            last_run: "Yesterday",
+            next_run: "Manual",
         },
         AgentView {
-            name: "Release Assistant".to_string(),
-            status: "Healthy".to_string(),
-            description: "Prepares release notes and changelog".to_string(),
-            last_run: "2 hours ago".to_string(),
-            next_run: "Daily".to_string(),
+            name: "Release Assistant",
+            status: "Healthy",
+            description: "Prepares release notes and changelog",
+            last_run: "2 hours ago",
+            next_run: "Daily",
         },
     ];
 
     let runs = vec![
         RunView {
-            name: "Build Orchestrator".to_string(),
-            status: "Success".to_string(),
-            duration: "2m 14s".to_string(),
-            started_at: "2026-05-05 09:12".to_string(),
+            name: "Build Orchestrator",
+            status: "Success",
+            duration: "2m 14s",
+            started_at: "2026-05-05 09:12",
         },
         RunView {
-            name: "Release Assistant".to_string(),
-            status: "Success".to_string(),
-            duration: "54s".to_string(),
-            started_at: "2026-05-05 07:02".to_string(),
+            name: "Release Assistant",
+            status: "Success",
+            duration: "54s",
+            started_at: "2026-05-05 07:02",
         },
         RunView {
-            name: "Dependency Watcher".to_string(),
-            status: "Skipped".to_string(),
-            duration: "--".to_string(),
-            started_at: "2026-05-04 20:20".to_string(),
+            name: "Dependency Watcher",
+            status: "Skipped",
+            duration: "--",
+            started_at: "2026-05-04 20:20",
         },
     ];
 
@@ -589,9 +591,9 @@ async fn documentation(
         Ok(user) => user,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -601,9 +603,9 @@ async fn documentation(
         Ok(project) => project,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -611,43 +613,43 @@ async fn documentation(
 
     let sources = vec![
         DocSourceView {
-            name: "Main Docs".to_string(),
-            location: "repo/docs".to_string(),
-            updated_at: "2026-05-05".to_string(),
-            status: "Healthy".to_string(),
+            name: "Main Docs",
+            location: "repo/docs",
+            updated_at: "2026-05-05",
+            status: "Healthy",
         },
         DocSourceView {
-            name: "API Reference".to_string(),
-            location: "repo/openapi".to_string(),
-            updated_at: "2026-05-04".to_string(),
-            status: "Syncing".to_string(),
+            name: "API Reference",
+            location: "repo/openapi",
+            updated_at: "2026-05-04",
+            status: "Syncing",
         },
         DocSourceView {
-            name: "Runbooks".to_string(),
-            location: "repo/runbooks".to_string(),
-            updated_at: "2026-05-01".to_string(),
-            status: "Healthy".to_string(),
+            name: "Runbooks",
+            location: "repo/runbooks",
+            updated_at: "2026-05-01",
+            status: "Healthy",
         },
     ];
 
     let documents = vec![
         DocumentView {
-            title: "Architecture Overview".to_string(),
-            repo: "core-services".to_string(),
-            updated_at: "2026-05-05".to_string(),
-            status: "Published".to_string(),
+            title: "Architecture Overview",
+            repo: "core-services",
+            updated_at: "2026-05-05",
+            status: "Published",
         },
         DocumentView {
-            title: "CI Workflow".to_string(),
-            repo: "ci-pipelines".to_string(),
-            updated_at: "2026-05-04".to_string(),
-            status: "Draft".to_string(),
+            title: "CI Workflow",
+            repo: "ci-pipelines",
+            updated_at: "2026-05-04",
+            status: "Draft",
         },
         DocumentView {
-            title: "Ops Runbook".to_string(),
-            repo: "runbooks".to_string(),
-            updated_at: "2026-05-01".to_string(),
-            status: "Published".to_string(),
+            title: "Ops Runbook",
+            repo: "runbooks",
+            updated_at: "2026-05-01",
+            status: "Published",
         },
     ];
 
@@ -668,9 +670,9 @@ async fn stats(
         Ok(user) => user,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -680,9 +682,9 @@ async fn stats(
         Ok(project) => project,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -690,46 +692,46 @@ async fn stats(
 
     let kpis = vec![
         KpiView {
-            label: "Build Success".to_string(),
-            value: "93%".to_string(),
+            label: "Build Success",
+            value: "93%",
         },
         KpiView {
-            label: "Avg Build Time".to_string(),
-            value: "6m 42s".to_string(),
+            label: "Avg Build Time",
+            value: "6m 42s",
         },
         KpiView {
-            label: "Queued Jobs".to_string(),
-            value: "4".to_string(),
+            label: "Queued Jobs",
+            value: "4",
         },
         KpiView {
-            label: "Active Repos".to_string(),
-            value: "12".to_string(),
+            label: "Active Repos",
+            value: "12",
         },
     ];
 
     let build_series = vec![
         ChartPoint {
-            label: "Mon".to_string(),
+            label: "Mon",
             value: 12,
             width_pct: 55,
         },
         ChartPoint {
-            label: "Tue".to_string(),
+            label: "Tue",
             value: 18,
             width_pct: 85,
         },
         ChartPoint {
-            label: "Wed".to_string(),
+            label: "Wed",
             value: 15,
             width_pct: 70,
         },
         ChartPoint {
-            label: "Thu".to_string(),
+            label: "Thu",
             value: 21,
             width_pct: 100,
         },
         ChartPoint {
-            label: "Fri".to_string(),
+            label: "Fri",
             value: 16,
             width_pct: 75,
         },
@@ -737,22 +739,22 @@ async fn stats(
 
     let failure_series = vec![
         ChartPoint {
-            label: "Infra".to_string(),
+            label: "Infra",
             value: 4,
             width_pct: 60,
         },
         ChartPoint {
-            label: "Tests".to_string(),
+            label: "Tests",
             value: 2,
             width_pct: 30,
         },
         ChartPoint {
-            label: "Deps".to_string(),
+            label: "Deps",
             value: 1,
             width_pct: 15,
         },
         ChartPoint {
-            label: "Timeout".to_string(),
+            label: "Timeout",
             value: 3,
             width_pct: 45,
         },
@@ -760,85 +762,85 @@ async fn stats(
 
     let recent_runs = vec![
         RunView {
-            name: "backend-service".to_string(),
-            status: "Success".to_string(),
-            duration: "5m 02s".to_string(),
-            started_at: "2026-05-05 08:50".to_string(),
+            name: "backend-service",
+            status: "Success",
+            duration: "5m 02s",
+            started_at: "2026-05-05 08:50",
         },
         RunView {
-            name: "worker".to_string(),
-            status: "Failed".to_string(),
-            duration: "7m 45s".to_string(),
-            started_at: "2026-05-05 07:30".to_string(),
+            name: "worker",
+            status: "Failed",
+            duration: "7m 45s",
+            started_at: "2026-05-05 07:30",
         },
         RunView {
-            name: "frontend".to_string(),
-            status: "Success".to_string(),
-            duration: "4m 18s".to_string(),
-            started_at: "2026-05-05 07:05".to_string(),
+            name: "frontend",
+            status: "Success",
+            duration: "4m 18s",
+            started_at: "2026-05-05 07:05",
         },
     ];
 
     let monitors = vec![
         MonitorView {
-            name: "Public API".to_string(),
-            target: "https://api.repohub.local/health".to_string(),
-            status: "Up".to_string(),
+            name: "Public API",
+            target: "https://api.repohub.local/health",
+            status: "Up",
             latency_ms: 182,
-            uptime: "99.98%".to_string(),
-            last_check: "45s ago".to_string(),
-            ssl_expires: "89 days".to_string(),
-            regions: "6 regions".to_string(),
-            alerting: "Slack + Email".to_string(),
+            uptime: "99.98%",
+            last_check: "45s ago",
+            ssl_expires: "89 days",
+            regions: "6 regions",
+            alerting: "Slack + Email",
         },
         MonitorView {
-            name: "Docs Site".to_string(),
-            target: "https://docs.repohub.local".to_string(),
-            status: "Degraded".to_string(),
+            name: "Docs Site",
+            target: "https://docs.repohub.local",
+            status: "Degraded",
             latency_ms: 840,
-            uptime: "99.62%".to_string(),
-            last_check: "2m ago".to_string(),
-            ssl_expires: "41 days".to_string(),
-            regions: "4 regions".to_string(),
-            alerting: "PagerDuty".to_string(),
+            uptime: "99.62%",
+            last_check: "2m ago",
+            ssl_expires: "41 days",
+            regions: "4 regions",
+            alerting: "PagerDuty",
         },
         MonitorView {
-            name: "Internal CI".to_string(),
-            target: "https://ci.repohub.local/".to_string(),
-            status: "Down".to_string(),
+            name: "Internal CI",
+            target: "https://ci.repohub.local/",
+            status: "Down",
             latency_ms: 0,
-            uptime: "98.01%".to_string(),
-            last_check: "now".to_string(),
-            ssl_expires: "15 days".to_string(),
-            regions: "3 regions".to_string(),
-            alerting: "Slack".to_string(),
+            uptime: "98.01%",
+            last_check: "now",
+            ssl_expires: "15 days",
+            regions: "3 regions",
+            alerting: "Slack",
         },
     ];
 
     let monitor_options = vec![
         MonitorOptionView {
-            name: "HTTP/HTTPS Checks".to_string(),
-            description: "Status code, response time, and content validation".to_string(),
+            name: "HTTP/HTTPS Checks",
+            description: "Status code, response time, and content validation",
         },
         MonitorOptionView {
-            name: "SSL Monitoring".to_string(),
-            description: "Certificate expiry and chain validation alerts".to_string(),
+            name: "SSL Monitoring",
+            description: "Certificate expiry and chain validation alerts",
         },
         MonitorOptionView {
-            name: "Multi-Region Probes".to_string(),
-            description: "Run checks from multiple regions for latency insights".to_string(),
+            name: "Multi-Region Probes",
+            description: "Run checks from multiple regions for latency insights",
         },
         MonitorOptionView {
-            name: "Alerting Policies".to_string(),
-            description: "Slack, email, PagerDuty, and webhook notifications".to_string(),
+            name: "Alerting Policies",
+            description: "Slack, email, PagerDuty, and webhook notifications",
         },
         MonitorOptionView {
-            name: "Status Pages".to_string(),
-            description: "Public or private status visibility for stakeholders".to_string(),
+            name: "Status Pages",
+            description: "Public or private status visibility for stakeholders",
         },
         MonitorOptionView {
-            name: "Latency & Uptime SLOs".to_string(),
-            description: "Targets and historical uptime reporting".to_string(),
+            name: "Latency & Uptime SLOs",
+            description: "Targets and historical uptime reporting",
         },
     ];
 
@@ -863,9 +865,9 @@ async fn milestones(
         Ok(user) => user,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -875,9 +877,9 @@ async fn milestones(
         Ok(project) => project,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -885,25 +887,25 @@ async fn milestones(
 
     let milestones = vec![
         MilestoneView {
-            title: "CI Stabilization".to_string(),
-            due_date: "2026-05-18".to_string(),
-            status: "In Progress".to_string(),
+            title: "CI Stabilization",
+            due_date: "2026-05-18",
+            status: "In Progress",
             progress: 65,
-            description: "Reduce flaky tests and improve build times".to_string(),
+            description: "Reduce flaky tests and improve build times",
         },
         MilestoneView {
-            title: "Docs Revamp".to_string(),
-            due_date: "2026-05-25".to_string(),
-            status: "Planned".to_string(),
+            title: "Docs Revamp",
+            due_date: "2026-05-25",
+            status: "Planned",
             progress: 20,
-            description: "Consolidate runbooks and API reference".to_string(),
+            description: "Consolidate runbooks and API reference",
         },
         MilestoneView {
-            title: "Release 2.3".to_string(),
-            due_date: "2026-06-05".to_string(),
-            status: "At Risk".to_string(),
+            title: "Release 2.3",
+            due_date: "2026-06-05",
+            status: "At Risk",
             progress: 45,
-            description: "Finalize features and prep release notes".to_string(),
+            description: "Finalize features and prep release notes",
         },
     ];
 
@@ -936,9 +938,9 @@ async fn builds(
     Path((username, project, repo, _id)): Path<(String, String, String, i64)>,
 ) -> impl IntoResponse {
     HtmlTemplate::new(NotImplementedTemplate {
-		feature: "Build Details".to_string(),
-		description: "View build logs, status, and artifacts. This will integrate with the CI service to display build information.".to_string(),
-		back_url: format!("/{}/{}/{}", username, project, repo),
+		feature: "Build Details",
+		description: "View build logs, status, and artifacts. This will integrate with the CI service to display build information.".into(),
+		back_url: format!("/{}/{}/{}", username, project, repo).into(),
 	})
 }
 
@@ -950,9 +952,9 @@ async fn repo(
         Ok(user) => user,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "User Not Found".to_string(),
-                description: format!("User '{}' not found", username),
-                back_url: "/".to_string(),
+                feature: "User Not Found",
+                description: format!("User '{}' not found", username).into(),
+                back_url: "/".into(),
             })
             .into_response();
         }
@@ -962,9 +964,9 @@ async fn repo(
         Ok(project) => project,
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Project Not Found".to_string(),
-                description: format!("Project '{}' not found", project_name),
-                back_url: format!("/{}", username),
+                feature: "Project Not Found",
+                description: format!("Project '{}' not found", project_name).into(),
+                back_url: format!("/{}", username).into(),
             })
             .into_response();
         }
@@ -983,9 +985,9 @@ async fn repo(
         Err(_error) => {
             tracing::error!("Failed to get repository: {}", repo_name);
             HtmlTemplate::new(NotImplementedTemplate {
-                feature: "Repository Not Found".to_string(),
-                description: format!("Repository '{}' not found", repo_name),
-                back_url: format!("/{}/{}", username, project_name),
+                feature: "Repository Not Found",
+                description: format!("Repository '{}' not found", repo_name).into(),
+                back_url: format!("/{}/{}", username, project_name).into(),
             })
             .into_response()
         }
