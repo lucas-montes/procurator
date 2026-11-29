@@ -67,7 +67,7 @@ pub struct Repo {
 }
 
 impl Repo {
-    pub fn new(path: PathBuf, files: DirectoryScan) -> Self {
+    fn new(path: PathBuf, files: DirectoryScan) -> Self {
         Self { path, files }
     }
 
@@ -78,7 +78,7 @@ impl Repo {
     pub fn manifest_files(&self) -> &Vec<FilePath<ManifestFile>> {
         &self.files.manifest_files
     }
-    pub fn lockfiles(&self) -> &Vec<FilePath<LockFile>> {
+    fn lockfiles(&self) -> &Vec<FilePath<LockFile>> {
         &self.files.lockfiles
     }
     pub fn task_files(&self) -> &Vec<FilePath<TaskFile>> {
@@ -90,7 +90,7 @@ impl Repo {
     pub fn container_files(&self) -> &Vec<FilePath<ContainerFile>> {
         &self.files.container_files
     }
-    pub fn file_per_language(&self) -> &HashMap<Language, u16> {
+    fn file_per_language(&self) -> &HashMap<Language, u16> {
         &self.files.file_per_language
     }
 }
@@ -140,7 +140,7 @@ impl From<PathBuf> for Scan {
 
 /// A node in the scan tree representing a directory
 #[derive(Debug, PartialEq)]
-pub struct ScanNode {
+struct ScanNode {
     //TODO: use the repo struct
     /// Path to this directory
     path: PathBuf,
@@ -218,7 +218,7 @@ impl ScanNode {
 }
 
 #[derive(Debug, Default, PartialEq)]
-pub struct DirectoryScan {
+struct DirectoryScan {
     /// All manifest files found in the repository that can tell us what dependencies are needed
     manifest_files: Vec<FilePath<ManifestFile>>,
     /// All lockfiles found in the repository that cann tell use what dependencies to use and what packages

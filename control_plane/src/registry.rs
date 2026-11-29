@@ -119,19 +119,19 @@ impl ObservedState {
 
     /// Returns the generation the worker had applied at heartbeat time.
     #[must_use]
-    pub fn last_seen_generation(&self) -> u64 {
+    fn last_seen_generation(&self) -> u64 {
         self.last_seen_generation
     }
 
     /// Returns whether the worker reported itself healthy.
     #[must_use]
-    pub fn is_healthy(&self) -> bool {
+    fn is_healthy(&self) -> bool {
         self.healthy
     }
 
     /// Returns the worker-reported running VM count.
     #[must_use]
-    pub fn running_vms(&self) -> u32 {
+    fn running_vms(&self) -> u32 {
         self.running_vms
     }
 }
@@ -152,7 +152,7 @@ impl WorkerSnapshot {
 
     /// Borrows the last observed state, if the worker ever sent a heartbeat.
     #[must_use]
-    pub fn observed(&self) -> Option<&ObservedState> {
+    fn observed(&self) -> Option<&ObservedState> {
         self.observed.as_ref()
     }
 }

@@ -101,14 +101,14 @@ pub struct CheckResult {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmMetadata {
-    pub name: String,
-    pub drv_path: String,
-    pub out_path: String,
-    pub content_hash: String,
-    pub cpu: f64,
-    pub memory_bytes: u64,
-    pub labels: Vec<String>,
-    pub replicas: u64,
+    name: String,
+    drv_path: String,
+    out_path: String,
+    content_hash: String,
+    cpu: f64,
+    memory_bytes: u64,
+    labels: Vec<String>,
+    replicas: u64,
 }
 
 /// Evaluate cluster metadata from flake output (JSON)

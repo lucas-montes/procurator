@@ -77,20 +77,20 @@ pub struct PollConfig {
 /// One desired VM: stable key plus opaque spec bytes materialized only for
 /// missing keys at reconcile time.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DesiredVm {
+struct DesiredVm {
     /// Stable identity (spec index until plan T09 adds real ids).
-    pub key: String,
+    key: String,
     /// Serialized `VmSpec` bytes, deserialized only when creating.
-    pub spec: Vec<u8>,
+    spec: Vec<u8>,
 }
 
 /// Owned assignment snapshot from one poll.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PulledAssignment {
+struct PulledAssignment {
     /// Control-plane generation this snapshot belongs to.
-    pub generation: u64,
+    generation: u64,
     /// Desired VMs for this worker.
-    pub desired: Vec<DesiredVm>,
+    desired: Vec<DesiredVm>,
 }
 
 /// Pull failures: broken transport (reconnect) vs server rejection (back off,
@@ -116,7 +116,7 @@ impl std::error::Error for PullError {}
 
 /// Assignment source polled by [`poll_loop`]. Mocked in tests; [`RpcPullClient`]
 /// serves production traffic.
-pub trait PullClient {
+trait PullClient {
     /// Fetches this worker's assignment snapshot.
     ///
     /// # Errors
@@ -293,16 +293,16 @@ fn serialize_spec<T: capnp::traits::Owned>(
 
 /// Reconcile outcome: ids created and deleted, in command order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct ReconcileOutcome {
+struct ReconcileOutcome {
     /// Keys a `Create` was enqueued for, in desired order.
-    pub created: Vec<String>,
+    created: Vec<String>,
     /// Ids a `Delete` was enqueued for, sorted.
-    pub deleted: Vec<String>,
+    deleted: Vec<String>,
 }
 
 /// Reconcile failures.
 #[derive(Debug)]
-pub enum ReconcileError {
+enum ReconcileError {
     /// Spec bytes failed to decode or convert.
     Spec(String),
     /// The backend factory failed to build a creation command.
@@ -346,7 +346,7 @@ impl<F: Factory> Reconciler<F> {
     ///
     /// Returns [`ReconcileError`] on spec decode failure, factory failure, or
     /// a dead supervisor channel. Partial progress may already be enqueued.
-    pub async fn reconcile(
+    async fn reconcile(
         &self,
         desired: &[DesiredVm],
         registry: &Registry<F, Reader>,
@@ -409,7 +409,7 @@ impl<F: Factory> Reconciler<F> {
 
 /// Capped exponential backoff: `base * 2^failures` up to 30 seconds. Pure and
 /// unit-tested; the loops only sleep on it.
-pub(crate) fn backoff_delay(failures: u32, base: Duration) -> Duration {
+pub fn backoff_delay(failures: u32, base: Duration) -> Duration {
     base.saturating_mul(1_u32 << failures.min(5))
         .min(MAX_BACKOFF)
 }
@@ -422,7 +422,7 @@ pub struct TransportLost;
 /// and backs off on rejections or reconcile failures. Silence on unchanged
 /// generations (no-op, still sleeps the poll interval). Applied generations
 /// land in the shared cell for the heartbeat task.
-pub async fn poll_loop<C, F>(
+async fn poll_loop<C, F>(
     client: &C,
     reconciler: &Reconciler<F>,
     registry: &Registry<F, Reader>,

@@ -10,7 +10,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct SqliteReviewRepository {
-    pub db: Database,
+    db: Database,
 }
 
 impl SqliteReviewRepository {

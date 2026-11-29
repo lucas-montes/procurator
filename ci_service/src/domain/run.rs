@@ -164,7 +164,7 @@ impl GitRef {
 
     /// The branch name, when this ref is a branch.
     #[must_use]
-    pub fn branch(&self) -> Option<&str> {
+    fn branch(&self) -> Option<&str> {
         self.0.strip_prefix("refs/heads/")
     }
 }

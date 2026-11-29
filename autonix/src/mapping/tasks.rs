@@ -53,7 +53,7 @@ pub enum BuildSystem {
 #[derive(Debug, Clone, Default)]
 pub struct ParsedTaskFile {
     /// Type of build system
-    pub build_system: Option<BuildSystem>,
+    build_system: Option<BuildSystem>,
 
     /// Build targets found (e.g., "all", "test", "clean")
     pub targets: Vec<String>,

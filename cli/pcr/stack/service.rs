@@ -70,18 +70,18 @@ impl From<config::ParserError> for Error {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-pub struct Parsed {
+struct Parsed {
     name: String,
     config: config::Service,
     working_dir: PathBuf,
 }
 
-pub struct Running {
+struct Running {
     handle: Child,
 }
 
 /// A service is a cmd to run, it can be either a one-shot or a long running one
-pub struct Service<State = Parsed>(State);
+struct Service<State = Parsed>(State);
 
 impl<State: Clone> Clone for Service<State> {
     fn clone(&self) -> Self {
@@ -90,7 +90,7 @@ impl<State: Clone> Clone for Service<State> {
 }
 
 impl Service<Running> {
-    pub async fn kill(mut self) -> Result<(), Error> {
+    async fn kill(mut self) -> Result<(), Error> {
         self.0
             .handle
             .kill()
@@ -111,21 +111,21 @@ impl Service<Running> {
 }
 
 impl Service {
-    pub fn new(metadata: Parsed) -> Self {
+    fn new(metadata: Parsed) -> Self {
         Self(metadata)
     }
 
     /// Access the parsed config (restart policy, cmd, etc.).
-    pub fn config(&self) -> &config::Service {
+    fn config(&self) -> &config::Service {
         &self.0.config
     }
 
     /// Working directory for this service (resolved from `src`).
-    pub fn working_dir(&self) -> &Path {
+    fn working_dir(&self) -> &Path {
         &self.0.working_dir
     }
 
-    pub fn start(self, logger: Sender<LogLine>) -> Result<Service<Running>, Error> {
+    fn start(self, logger: Sender<LogLine>) -> Result<Service<Running>, Error> {
         let (prog, args) = parse_cmd(self.0.config.cmd())?;
 
         let mut cmd = tokio::process::Command::new(&prog);
@@ -208,7 +208,7 @@ impl ServiceManifest {
 
     /// Diff this manifest against a newer one. Returns a map of service names
     /// to their change classification (Added / Removed / Changed / Unchanged).
-    pub fn diff(&self, other: &Self) -> HashMap<String, config::ServiceChange> {
+    fn diff(&self, other: &Self) -> HashMap<String, config::ServiceChange> {
         let mut result: HashMap<String, config::ServiceChange> = HashMap::new();
 
         for name in self.order.iter() {
@@ -242,7 +242,7 @@ impl ServiceManifest {
     /// (line ~501). This method does not support healthcheck blocking or the
     /// `is_alive()` false-positive guard. Keep for reference until the migration
     /// is confirmed stable, then remove.
-    pub fn start_all(mut self, logs_tx: Sender<LogLine>) -> Result<RunningManifest, Error> {
+    fn start_all(mut self, logs_tx: Sender<LogLine>) -> Result<RunningManifest, Error> {
         let mut services: HashMap<String, Service<Running>> = HashMap::new();
         for name in &self.order {
             let svc = self.services.remove(name).expect("service in manifest");
@@ -252,13 +252,13 @@ impl ServiceManifest {
         Ok(RunningManifest { services })
     }
 
-    pub fn order(&self) -> &[String] {
+    fn order(&self) -> &[String] {
         &self.order
     }
 
     /// Look up a parsed service by name.
     #[must_use]
-    pub fn get(&self, name: &str) -> Option<&Service<Parsed>> {
+    fn get(&self, name: &str) -> Option<&Service<Parsed>> {
         self.services.get(name)
     }
 }
@@ -267,21 +267,21 @@ impl ServiceManifest {
 // RunningManifest — set of running child processes
 // ---------------------------------------------------------------------------
 
-pub struct RunningManifest {
+struct RunningManifest {
     services: HashMap<String, Service<Running>>,
 }
 
 impl RunningManifest {
     /// Create an empty manifest.
     #[must_use]
-    pub fn new() -> Self {
+    fn new() -> Self {
         Self {
             services: HashMap::new(),
         }
     }
 
     /// Kill all services in reverse dependency order.
-    pub async fn kill_all(&mut self, order: &[String]) {
+    async fn kill_all(&mut self, order: &[String]) {
         for name in order.iter().rev() {
             if let Some(svc) = self.services.remove(name) {
                 tracing::info!(name = %name, "shutting down service");
@@ -293,7 +293,7 @@ impl RunningManifest {
     }
 
     /// Remove and kill a single service by name.
-    pub async fn remove(&mut self, name: &str) {
+    async fn remove(&mut self, name: &str) {
         if let Some(svc) = self.services.remove(name) {
             tracing::info!(name = %name, "stopping service");
             if let Err(e) = svc.kill().await {
@@ -309,7 +309,7 @@ impl RunningManifest {
 
     /// Check if a service is still running (process alive).
     /// Returns `false` if the service is not in the manifest or has exited.
-    pub fn is_alive(&mut self, name: &str) -> bool {
+    fn is_alive(&mut self, name: &str) -> bool {
         self.services
             .get_mut(name)
             .map_or(false, |svc| matches!(svc.0.handle.try_wait(), Ok(None)))
@@ -317,7 +317,7 @@ impl RunningManifest {
 
     /// Poll every running service. Returns the names and exit statuses of
     /// services that have exited. Removes them from the set.
-    pub fn check_health(&mut self) -> Vec<(String, ExitStatus)> {
+    fn check_health(&mut self) -> Vec<(String, ExitStatus)> {
         let mut dead = Vec::new();
         self.services.retain(|name, svc| {
             match svc.0.handle.try_wait() {

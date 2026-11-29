@@ -2,7 +2,7 @@ pub mod config;
 mod services;
 
 pub mod adapters;
-pub mod application;
+mod application;
 pub mod domain;
 
 pub use adapters::gerrit::web::{GerritAppState, routes as gerrit_routes};

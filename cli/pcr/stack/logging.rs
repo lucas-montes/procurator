@@ -41,20 +41,20 @@ const COLORS: &[&str] = &[
 ];
 const RESET: &str = "\x1b[0m";
 
-pub fn color_for(name: &str) -> &'static str {
+fn color_for(name: &str) -> &'static str {
     let mut hasher = DefaultHasher::new();
     name.hash(&mut hasher);
     let idx = hasher.finish() as usize % COLORS.len();
     COLORS[idx]
 }
 
-pub struct ColoredPrefix<'a> {
+struct ColoredPrefix<'a> {
     name: &'a str,
     color: &'static str,
 }
 
 impl<'a> ColoredPrefix<'a> {
-    pub fn new(name: &'a str) -> Self {
+    fn new(name: &'a str) -> Self {
         Self {
             name,
             color: color_for(name),
@@ -91,10 +91,10 @@ impl fmt::Display for LogStream {
 
 #[derive(Debug, Clone)]
 pub struct LogLine {
-    pub service: String,
-    pub stream: LogStream,
-    pub text: String,
-    pub timestamp: DateTime<Utc>,
+    service: String,
+    stream: LogStream,
+    text: String,
+    timestamp: DateTime<Utc>,
 }
 
 impl LogLine {
@@ -120,7 +120,7 @@ impl fmt::Display for LogLine {
 }
 
 /// File-formatted display: timestamped structured log.
-pub struct FileLogLine(LogLine);
+struct FileLogLine(LogLine);
 
 impl From<LogLine> for FileLogLine {
     fn from(line: LogLine) -> Self {

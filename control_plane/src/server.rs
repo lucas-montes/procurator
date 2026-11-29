@@ -70,7 +70,7 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
     /// live clients); pull-mode default is [`NoWorkerDirectory`].
     // Swappable seam: exercised by tests; a push transport injects clients.
     #[allow(dead_code)]
-    pub fn with_directory(mut self, directory: Arc<dyn WorkerDirectory>) -> Self {
+    fn with_directory(mut self, directory: Arc<dyn WorkerDirectory>) -> Self {
         self.directory = directory;
         self
     }

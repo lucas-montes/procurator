@@ -35,7 +35,7 @@ impl From<sqlx::Error> for DatabaseError {
     }
 }
 
-pub type Result<T> = std::result::Result<T, DatabaseError>;
+type Result<T> = std::result::Result<T, DatabaseError>;
 
 /// Database row for users table
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -77,11 +77,11 @@ pub struct RepositoryAccessRow {
 
 /// Database row for project members table
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub struct ProjectMemberRow {
-    pub project_id: i64,
-    pub user_id: i64,
-    pub role: String,
-    pub created_at: String,
+struct ProjectMemberRow {
+    project_id: i64,
+    user_id: i64,
+    role: String,
+    created_at: String,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -99,30 +99,30 @@ pub struct ReviewChangeRow {
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-pub struct ReviewPatchSetRow {
-    pub change_id: i64,
-    pub number: i32,
-    pub revision: String,
-    pub kind: String,
-    pub uploader_user_id: i64,
-    pub created_at: String,
+struct ReviewPatchSetRow {
+    change_id: i64,
+    number: i32,
+    revision: String,
+    kind: String,
+    uploader_user_id: i64,
+    created_at: String,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewApprovalRow {
-    pub change_id: i64,
+    change_id: i64,
     pub user_id: i64,
     pub label: String,
     pub value: i32,
-    pub updated_at: String,
+    updated_at: String,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewPolicyOverrideRow {
-    pub scope_type: String,
-    pub scope_id: i64,
+    scope_type: String,
+    scope_id: i64,
     pub policy_json: String,
-    pub updated_at: String,
+    updated_at: String,
 }
 
 #[derive(Clone)]
@@ -501,7 +501,7 @@ impl Database {
         })
     }
 
-    pub async fn get_user_by_id(&self, id: i64) -> Result<UserRow> {
+    async fn get_user_by_id(&self, id: i64) -> Result<UserRow> {
         sqlx::query_as::<_, UserRow>(
             r#"
             SELECT id, username, email, created_at
@@ -696,7 +696,7 @@ impl Database {
         Ok(())
     }
 
-    pub async fn list_project_members(&self, project_id: i64) -> Result<Vec<ProjectMemberRow>> {
+    async fn list_project_members(&self, project_id: i64) -> Result<Vec<ProjectMemberRow>> {
         sqlx::query_as::<_, ProjectMemberRow>(
             r#"
             SELECT project_id, user_id, role, created_at
@@ -847,7 +847,7 @@ impl Database {
         Ok(())
     }
 
-    pub async fn list_review_patch_sets(&self, change_id: i64) -> Result<Vec<ReviewPatchSetRow>> {
+    async fn list_review_patch_sets(&self, change_id: i64) -> Result<Vec<ReviewPatchSetRow>> {
         sqlx::query_as::<_, ReviewPatchSetRow>(
             r#"
             SELECT change_id, number, revision, kind, uploader_user_id, created_at
@@ -904,7 +904,7 @@ impl Database {
         .map_err(DatabaseError::Query)
     }
 
-    pub async fn set_review_policy_override(
+    async fn set_review_policy_override(
         &self,
         scope_type: &str,
         scope_id: i64,

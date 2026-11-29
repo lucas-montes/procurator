@@ -82,7 +82,7 @@ pub struct Infrastructure {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Machine {
+struct Machine {
     cpu: f64,
     memory: MemorySpec,
     #[serde(default)]
@@ -90,7 +90,7 @@ pub struct Machine {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemorySpec {
+struct MemorySpec {
     amount: f64,
     #[serde(default = "default_unit")]
     unit: String,
@@ -102,7 +102,7 @@ fn default_unit() -> String {
 
 /// Service definition - supports multiple source types
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Service {
+struct Service {
     #[serde(rename = "sourceInfo")]
     source_info: ServiceSourceInfo,
     #[serde(default)]
@@ -110,7 +110,7 @@ pub struct Service {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ServiceSourceInfo {
+struct ServiceSourceInfo {
     #[serde(rename = "type")]
     source_type: String, // "package", "flake", or "url"
     url: Option<String>,
@@ -119,7 +119,7 @@ pub struct ServiceSourceInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Environment {
+struct Environment {
     cpu: f64,
     memory: MemorySpec,
     #[serde(default = "default_replicas")]
@@ -133,7 +133,7 @@ fn default_replicas() -> i32 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct ContinuousDelivery {
+struct ContinuousDelivery {
     #[serde(default)]
     tests: bool,
     #[serde(default)]
@@ -145,7 +145,7 @@ pub struct ContinuousDelivery {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct RollbackConfig {
+struct RollbackConfig {
     #[serde(default)]
     enabled: bool,
     threshold: Option<RollbackThreshold>,
@@ -153,35 +153,35 @@ pub struct RollbackConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RollbackThreshold {
+struct RollbackThreshold {
     cpu: Option<f64>,
     memory: Option<MemorySpec>,
     latency: Option<LatencyThreshold>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LatencyThreshold {
+struct LatencyThreshold {
     p99: Option<String>,
     p90: Option<String>,
     p50: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NotificationConfig {
+struct NotificationConfig {
     enabled: bool,
     email: Option<EmailConfig>,
     slack: Option<SlackConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct EmailConfig {
+struct EmailConfig {
     subject: String,
     body: String,
     recipients: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SlackConfig {
+struct SlackConfig {
     channel: String,
     message: String,
     #[serde(rename = "webhookUrl")]

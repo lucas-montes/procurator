@@ -1,7 +1,7 @@
-pub mod access;
-pub mod configuration;
-pub mod github;
-pub mod review;
+mod access;
+mod configuration;
+mod github;
+mod review;
 
 pub use access::Visibility;
 

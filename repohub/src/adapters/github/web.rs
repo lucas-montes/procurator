@@ -21,8 +21,8 @@ use super::dto::{
 
 #[derive(Clone)]
 pub struct GithubAppState {
-    pub db: Database,
-    pub repo_service: RepositoryService,
+    db: Database,
+    repo_service: RepositoryService,
 }
 
 impl GithubAppState {

@@ -161,7 +161,7 @@ pub struct Dependency {
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Tool {
+struct Tool {
     name: String,
     version: Version,
 }

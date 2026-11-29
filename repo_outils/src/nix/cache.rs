@@ -64,7 +64,7 @@ impl From<serde_json::Error> for CacheError {
 }
 
 /// Result type for cache operations.
-pub type Result<T> = std::result::Result<T, CacheError>;
+type Result<T> = std::result::Result<T, CacheError>;
 
 /// Read the configured Nix cache URL from the flake at `repo_path`.
 ///

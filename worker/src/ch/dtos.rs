@@ -39,14 +39,14 @@ pub struct VmConfigRef<'a> {
 
 /// Maps to `CpusConfig` in ch.capnp.
 #[derive(Debug, Clone, Serialize)]
-pub struct CpusConfigRef {
+struct CpusConfigRef {
     boot_vcpus: u32,
     max_vcpus: u32,
 }
 
 /// Maps to `MemoryConfig` in ch.capnp. `size` is required by the CH API.
 #[derive(Debug, Clone, Serialize)]
-pub struct MemoryConfigRef {
+struct MemoryConfigRef {
     size: u64,
 }
 
@@ -57,7 +57,7 @@ pub struct MemoryConfigRef {
 /// CH would otherwise probe the disk by magic bytes, which has misidentified
 /// NixOS raw images as qcow on recent releases — explicit is safer.
 #[derive(Debug, Clone, Serialize)]
-pub struct DiskConfigRef<'a> {
+struct DiskConfigRef<'a> {
     path: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     image_type: Option<&'a str>,
@@ -88,7 +88,7 @@ impl<'a> NetConfigRef<'a> {
 /// Used for both `console` and `serial` in `VmConfigRef`.
 /// `mode` is required; `file` is only meaningful when `mode = "File"`.
 #[derive(Debug, Clone, Serialize)]
-pub struct ConsoleConfigRef<'a> {
+struct ConsoleConfigRef<'a> {
     mode: &'a str, //TODO: this could be an enum I think
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<&'a str>,
@@ -201,7 +201,7 @@ impl<'a> VmConfigRef<'a> {
 // These types deserialise from capnp messages coming from the control plane.
 
 #[derive(Debug, Clone, Serialize)]
-pub struct PayloadConfigRef<'a> {
+struct PayloadConfigRef<'a> {
     kernel: &'a str,
     // Image-specific base cmdline received over capnp (originally written by
     // the flake's `artifacts` derivation into `$out/cmdline`). The worker

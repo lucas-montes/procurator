@@ -256,7 +256,7 @@ impl From<std::io::Error> for ParserError {
 // slightly in iteration order (HashMap vs ordered). Consider refactoring
 // tests to use `ServiceManifest::diff()` directly and removing this.
 #[cfg(test)]
-pub fn diff_graphs(old: &ServiceGraph, new: &ServiceGraph) -> HashMap<String, ServiceChange> {
+fn diff_graphs(old: &ServiceGraph, new: &ServiceGraph) -> HashMap<String, ServiceChange> {
     let mut result = HashMap::new();
 
     for (name, svc) in &new.services {
@@ -278,7 +278,7 @@ pub fn diff_graphs(old: &ServiceGraph, new: &ServiceGraph) -> HashMap<String, Se
 }
 
 impl ServiceGraph {
-    pub fn validate(&self) -> Result<(), ParserError> {
+    fn validate(&self) -> Result<(), ParserError> {
         if has_cycle(&self.services) {
             return Err(ParserError::CycleDetected);
         }

@@ -144,7 +144,7 @@ impl AssignedVm {
     #[must_use]
     // Covered by unit tests; reserved for future producers.
     #[allow(dead_code)]
-    pub fn new(key: VmKey, spec: Vec<u8>) -> Self {
+    fn new(key: VmKey, spec: Vec<u8>) -> Self {
         Self { key, spec }
     }
 
@@ -172,7 +172,7 @@ impl WorkerAssignment {
     /// Builds an assignment slice for `generation` (or `None` when nothing
     /// was ever published).
     #[must_use]
-    pub fn new(generation: Option<Generation>, vms: Vec<AssignedVm>) -> Self {
+    fn new(generation: Option<Generation>, vms: Vec<AssignedVm>) -> Self {
         Self { generation, vms }
     }
 
@@ -249,7 +249,7 @@ pub trait AssignmentStore {
 // Transport seam with no pull-mode users by design; a future push transport
 // implements this trait directly without owning a store.
 #[allow(dead_code)]
-pub trait AssignmentSource {
+trait AssignmentSource {
     /// Returns the assignment slice for `worker` (see
     /// [`AssignmentStore::assignment_for`]).
     fn assignment_for(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment;

@@ -41,7 +41,7 @@ pub struct HeartbeatReport {
     /// Currently registered VMs, sorted by id for stable payloads.
     pub running: Vec<RunningVmView>,
     /// Conjunction of all VM health checks.
-    pub healthy: bool,
+    healthy: bool,
 }
 
 /// Push failures: broken transport (redial) vs server rejection (back off,
@@ -77,7 +77,7 @@ pub trait PushClient {
 }
 
 /// Builds a heartbeat report from current registry contents.
-pub async fn build_report<F: Factory>(
+async fn build_report<F: Factory>(
     worker_id: &str,
     applied: Option<u64>,
     registry: &Registry<F, Reader>,
@@ -105,7 +105,7 @@ pub async fn build_report<F: Factory>(
 /// Pushes heartbeats until the connection breaks: builds from the registry,
 /// sends, and backs off on rejections. A missed control plane never crashes
 /// anything — errors stay inside this loop.
-pub async fn heartbeat_loop<S, F>(
+async fn heartbeat_loop<S, F>(
     sink: &S,
     worker_id: &str,
     interval: Duration,

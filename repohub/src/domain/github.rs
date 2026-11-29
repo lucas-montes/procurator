@@ -25,7 +25,7 @@ impl From<UserRow> for User {
 pub struct Project {
     pub id: i64,
     pub name: String,
-    pub owner_id: i64,
+    owner_id: i64,
     pub description: Option<String>,
     pub created_at: String,
 }
@@ -44,8 +44,8 @@ impl From<ProjectRow> for Project {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Repository {
-    pub id: i64,
-    pub project_id: i64,
+    id: i64,
+    project_id: i64,
     pub name: String,
     pub git_url: String,
     pub created_at: String,

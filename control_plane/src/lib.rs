@@ -5,13 +5,13 @@ use tokio::{sync::mpsc::channel, task};
 use crate::{node::Node, registry::DeclaredWorker, server::Server};
 
 pub mod config;
-pub mod directory;
+mod directory;
 mod dto;
 mod embedded;
 pub mod logging;
 mod msglog;
 mod node;
-pub mod registry;
+mod registry;
 mod scheduler;
 mod server;
 mod store;

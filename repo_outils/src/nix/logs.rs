@@ -232,7 +232,7 @@ pub struct Summary {
 
 /// A step in the build timeline
 #[derive(Serialize, Debug, Clone)]
-pub struct TimelineStep {
+struct TimelineStep {
     text: String,
     duration: Duration,
     children: Vec<TimelineStep>,

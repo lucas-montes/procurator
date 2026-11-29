@@ -74,7 +74,7 @@ where
 
     /// Override the per-object size limit.
     #[must_use]
-    pub fn with_max_nar_bytes(mut self, max_nar_bytes: u64) -> Self {
+    fn with_max_nar_bytes(mut self, max_nar_bytes: u64) -> Self {
         self.max_nar_bytes = max_nar_bytes;
         self
     }

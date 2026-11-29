@@ -25,7 +25,7 @@ use super::persistence::SqliteReviewRepository;
 
 #[derive(Clone)]
 pub struct GerritAppState {
-    pub db: Database,
+    db: Database,
 }
 
 impl GerritAppState {

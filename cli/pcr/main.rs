@@ -14,7 +14,7 @@ use crate::{agents::AgentsArgs, stack::StackArgs, vcs::VcsArgs};
 #[derive(Debug, Parser)]
 #[command(name = "procurator", version = "0.0.1")]
 #[command(about = "Declarative reproducible developer platform powered by Nix")]
-pub struct Cli {
+struct Cli {
     #[command(subcommand)]
     command: Commands,
 }

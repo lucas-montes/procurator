@@ -153,7 +153,7 @@ impl Systems {
 
     /// Whether some machine builds `system`.
     #[must_use]
-    pub fn contains(&self, system: &str) -> bool {
+    fn contains(&self, system: &str) -> bool {
         self.0
             .binary_search_by(|known| known.as_str().cmp(system))
             .is_ok()

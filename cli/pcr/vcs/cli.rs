@@ -22,7 +22,7 @@ impl VcsArgs {
 
 /// VCS subcommands: single repo or multi-repo project.
 #[derive(Debug, Subcommand)]
-pub enum VcsSubCommands {
+enum VcsSubCommands {
     /// Single repository operations
     Repo(RepoArgs),
     /// Multi-repo project operations (with submodules)
@@ -37,14 +37,14 @@ pub enum VcsSubCommands {
 
 /// Arguments for single repository operations.
 #[derive(Debug, Args)]
-pub struct RepoArgs {
+struct RepoArgs {
     #[command(subcommand)]
     command: RepoCommands,
 }
 
 /// Available commands for single repositories.
 #[derive(Debug, Subcommand)]
-pub enum RepoCommands {
+enum RepoCommands {
     /// Clone a single repository
     Clone(RepoCloneArgs),
     /// Pull latest changes
@@ -57,7 +57,7 @@ pub enum RepoCommands {
 
 /// Clone arguments for single repository.
 #[derive(Debug, Args)]
-pub struct RepoCloneArgs {
+struct RepoCloneArgs {
     /// URL of the repository to clone
     url: String,
     /// Directory to clone into (defaults to repo name)
@@ -66,7 +66,7 @@ pub struct RepoCloneArgs {
 
 /// Pull arguments for single repository.
 #[derive(Debug, Args)]
-pub struct RepoPullArgs {
+struct RepoPullArgs {
     /// Path to the repository (defaults to current directory)
     #[arg(short, long)]
     path: Option<PathBuf>,
@@ -74,7 +74,7 @@ pub struct RepoPullArgs {
 
 /// Branch arguments for single repository.
 #[derive(Debug, Args)]
-pub struct RepoBranchArgs {
+struct RepoBranchArgs {
     /// Branch name to create
     name: String,
     /// Path to the repository (defaults to current directory)
@@ -83,7 +83,7 @@ pub struct RepoBranchArgs {
 }
 
 impl RepoArgs {
-    pub fn execute(self) {
+    fn execute(self) {
         match self.command {
             RepoCommands::Clone(args) => execute_repo_clone(args),
             RepoCommands::Pull(args) => execute_repo_pull(args),
@@ -224,14 +224,14 @@ fn execute_repo_branch(args: RepoBranchArgs) {
 
 /// Arguments for multi-repo project operations.
 #[derive(Debug, Args)]
-pub struct ProjectArgs {
+struct ProjectArgs {
     #[command(subcommand)]
     command: ProjectCommands,
 }
 
 /// Available commands for multi-repo projects.
 #[derive(Debug, Subcommand)]
-pub enum ProjectCommands {
+enum ProjectCommands {
     /// List available projects
     List,
     /// Clone a project with all its submodules
@@ -246,7 +246,7 @@ pub enum ProjectCommands {
 
 /// Clone arguments for multi-repo project.
 #[derive(Debug, Args)]
-pub struct ProjectCloneArgs {
+struct ProjectCloneArgs {
     /// URL of the project repository to clone
     url: String,
     /// Directory to clone into (defaults to project name)
@@ -258,7 +258,7 @@ pub struct ProjectCloneArgs {
 
 /// Pull arguments for multi-repo project.
 #[derive(Debug, Args)]
-pub struct ProjectPullArgs {
+struct ProjectPullArgs {
     /// Path to the project (defaults to current directory)
     #[arg(short, long)]
     path: Option<PathBuf>,
@@ -272,7 +272,7 @@ pub struct ProjectPullArgs {
 
 /// Push arguments for multi-repo project.
 #[derive(Debug, Args)]
-pub struct ProjectPushArgs {
+struct ProjectPushArgs {
     /// Path to the project (defaults to current directory)
     #[arg(short, long)]
     path: Option<PathBuf>,
@@ -286,7 +286,7 @@ pub struct ProjectPushArgs {
 
 /// Branch arguments for multi-repo project.
 #[derive(Debug, Args)]
-pub struct ProjectBranchArgs {
+struct ProjectBranchArgs {
     /// Branch name to create
     name: String,
     /// Path to the project (defaults to current directory)
@@ -295,7 +295,7 @@ pub struct ProjectBranchArgs {
 }
 
 impl ProjectArgs {
-    pub fn execute(self) {
+    fn execute(self) {
         match self.command {
             ProjectCommands::List => execute_project_list(),
             ProjectCommands::Clone(args) => execute_project_clone(args),
@@ -566,14 +566,14 @@ fn execute_project_branch(args: ProjectBranchArgs) {
 
 /// Arguments for agent workspace operations.
 #[derive(Debug, Args)]
-pub struct AgentArgs {
+struct AgentArgs {
     #[command(subcommand)]
     command: AgentCommands,
 }
 
 /// Available commands for agent workspaces.
 #[derive(Debug, Subcommand)]
-pub enum AgentCommands {
+enum AgentCommands {
     /// Prepare a workspace for an agent
     Prepare(AgentPrepareArgs),
     /// List active agent workspaces
@@ -582,7 +582,7 @@ pub enum AgentCommands {
 
 /// Arguments for preparing an agent workspace.
 #[derive(Debug, Args)]
-pub struct AgentPrepareArgs {
+struct AgentPrepareArgs {
     /// URL of the repository to prepare workspace from
     url: String,
     /// Branch name to create
@@ -596,7 +596,7 @@ pub struct AgentPrepareArgs {
 }
 
 impl AgentArgs {
-    pub fn execute(self) {
+    fn execute(self) {
         match self.command {
             AgentCommands::Prepare(args) => execute_agent_prepare(args),
             AgentCommands::List => execute_agent_list(),

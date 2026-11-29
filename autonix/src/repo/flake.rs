@@ -149,7 +149,7 @@ struct DevShellOutput {
 }
 
 impl DevShellOutput {
-    pub fn shell_hook_str(&self) -> &str {
+    fn shell_hook_str(&self) -> &str {
         self.shell_hook.as_deref().unwrap_or("")
     }
 }
@@ -166,7 +166,7 @@ struct CheckOutput {
 
 /// Service configuration
 #[derive(Debug, Clone, Serialize)]
-pub struct ServiceConfig {
+struct ServiceConfig {
     name: String,
     version: Option<String>,
     port: Option<u16>,
@@ -194,11 +194,11 @@ struct MetadataConfig {
 }
 
 impl MetadataConfig {
-    pub fn description_str(&self) -> &str {
+    fn description_str(&self) -> &str {
         self.description.as_deref().unwrap_or("")
     }
 
-    pub fn license_str(&self) -> &str {
+    fn license_str(&self) -> &str {
         self.license.as_deref().unwrap_or("")
     }
 }
@@ -237,19 +237,19 @@ struct ServiceDefinition {
 }
 
 impl ServiceDefinition {
-    pub fn version_str(&self) -> &str {
+    fn version_str(&self) -> &str {
         self.version.as_deref().unwrap_or("latest")
     }
 
-    pub fn health_check_str(&self) -> &str {
+    fn health_check_str(&self) -> &str {
         self.health_check.as_deref().unwrap_or("")
     }
 
-    pub fn has_port(&self) -> bool {
+    fn has_port(&self) -> bool {
         self.port.is_some()
     }
 
-    pub fn port_value(&self) -> u16 {
+    fn port_value(&self) -> u16 {
         self.port.unwrap_or(0)
     }
 }

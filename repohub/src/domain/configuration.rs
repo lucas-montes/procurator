@@ -3,16 +3,16 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProjectConfiguration {
-    pub services: HashMap<String, ServiceConfig>,
-    pub dependencies: Vec<DependencyEdge>,
+    services: HashMap<String, ServiceConfig>,
+    dependencies: Vec<DependencyEdge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DependencyEdge {
-    pub from: String,
-    pub to: String,
-    pub connection_type: ConnectionType,
-    pub config: ConnectionConfig,
+    from: String,
+    to: String,
+    connection_type: ConnectionType,
+    config: ConnectionConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,27 +28,27 @@ pub enum ConnectionType {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ConnectionConfig {
-    pub port: Option<u16>,
-    pub protocol: Option<String>,
-    pub endpoint: Option<String>,
-    pub env_var_name: Option<String>,
+    port: Option<u16>,
+    protocol: Option<String>,
+    endpoint: Option<String>,
+    env_var_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemorySpec {
-    pub amount: f64,
-    pub unit: String,
+    amount: f64,
+    unit: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceConfig {
-    pub name: String,
-    pub source: ServiceSource,
-    pub service_type: ServiceType,
-    pub environments: HashMap<String, EnvironmentConfig>,
-    pub ports: Vec<PortMapping>,
-    pub env_vars: HashMap<String, String>,
-    pub health_check: Option<String>,
+    name: String,
+    source: ServiceSource,
+    service_type: ServiceType,
+    environments: HashMap<String, EnvironmentConfig>,
+    ports: Vec<PortMapping>,
+    env_vars: HashMap<String, String>,
+    health_check: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,10 +65,10 @@ pub enum ServiceType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EnvironmentConfig {
-    pub enabled: bool,
-    pub resources: ResourceRequirements,
-    pub replicas: u32,
-    pub env_vars: HashMap<String, String>,
+    enabled: bool,
+    resources: ResourceRequirements,
+    replicas: u32,
+    env_vars: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,14 +89,14 @@ pub enum ServiceSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceRequirements {
-    pub cpu: f64,
-    pub memory: MemorySpec,
-    pub storage: Option<MemorySpec>,
+    cpu: f64,
+    memory: MemorySpec,
+    storage: Option<MemorySpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortMapping {
-    pub internal: u16,
-    pub external: Option<u16>,
-    pub protocol: String,
+    internal: u16,
+    external: Option<u16>,
+    protocol: String,
 }

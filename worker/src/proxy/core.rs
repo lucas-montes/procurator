@@ -25,7 +25,7 @@ use crate::vmm::{Factory, Reader, Registry};
 /// `opencode web --port 4096` (`opencode-server` in
 /// `examples/python-workload/vm.nix`). Changing this requires
 /// rebuilding the VM image, so it is not a runtime configuration knob.
-pub const OPENCODE_UPSTREAM_PORT: u16 = 4096;
+const OPENCODE_UPSTREAM_PORT: u16 = 4096;
 const SESSION_COOKIE_NAME: &str = "pcr_session";
 
 /// JWT claims the worker enforces on every proxied request.
@@ -48,7 +48,7 @@ struct ProxyJwtClaims {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct VmProxyRoute {
+struct VmProxyRoute {
     vm_id: String,
     upstream_path_and_query: String,
 }
@@ -86,7 +86,7 @@ pub struct AuthBootstrapQuery {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum ProxyRouteError {
+enum ProxyRouteError {
     MissingHost,
     InvalidHost,
     MissingVmSubdomain,
@@ -99,7 +99,7 @@ pub enum ProxyRouteError {
 /// [`ProxyRouteError::InvalidHost`] when the `Host` value is malformed,
 /// [`ProxyRouteError::MissingVmSubdomain`] when the host is exactly the base domain,
 /// or [`ProxyRouteError::BaseDomainMismatch`] when it does not end with the base domain.
-pub fn extract_vm_proxy_route(
+fn extract_vm_proxy_route(
     host_header: Option<&HeaderValue>,
     base_domain: &str,
     path_and_query: &str,
@@ -294,7 +294,7 @@ fn cookie_max_age_seconds(exp: u64) -> Option<u64> {
 }
 
 #[allow(clippy::too_many_lines)]
-pub async fn proxy_vm_request<F: Factory>(
+async fn proxy_vm_request<F: Factory>(
     registry: &Registry<F, Reader>,
     client: &Client<HttpConnector, Body>,
     jwt_hs256_secret: &str,

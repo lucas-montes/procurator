@@ -112,7 +112,7 @@ impl WorkerStatusView {
     #[must_use]
     // Pull-domain read API: covered by unit tests; reserved for CLI views.
     #[allow(dead_code)]
-    pub fn labels(&self) -> &[String] {
+    fn labels(&self) -> &[String] {
         &self.labels
     }
 
@@ -120,7 +120,7 @@ impl WorkerStatusView {
     #[must_use]
     // Pull-domain read API: covered by unit tests; reserved for CLI views.
     #[allow(dead_code)]
-    pub fn addr_hint(&self) -> Option<&str> {
+    fn addr_hint(&self) -> Option<&str> {
         self.addr_hint.as_deref()
     }
 
@@ -379,7 +379,7 @@ pub struct NodeMessage {
 impl NodeMessage {
     /// Creates a message and the receiver awaiting its reply.
     #[must_use]
-    pub fn new(event: NodeEvent) -> (NodeReceiver, Self) {
+    fn new(event: NodeEvent) -> (NodeReceiver, Self) {
         let (sender, rx) = oneshot::channel();
         let msg = Self { event, sender };
         (NodeReceiver(rx), msg)
@@ -399,7 +399,7 @@ impl NodeMessage {
 
 /// Receiver awaiting one node's reply.
 #[derive(Debug)]
-pub struct NodeReceiver(Receiver<NodeResult>);
+struct NodeReceiver(Receiver<NodeResult>);
 
 impl NodeReceiver {
     /// Awaits the node's reply.
@@ -408,7 +408,7 @@ impl NodeReceiver {
     ///
     /// Returns the underlying `RecvError` when the node dropped the reply
     /// without answering.
-    pub async fn recv(self) -> Result<NodeResult, oneshot::error::RecvError> {
+    async fn recv(self) -> Result<NodeResult, oneshot::error::RecvError> {
         self.0.await
     }
 }

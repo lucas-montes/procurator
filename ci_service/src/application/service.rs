@@ -206,7 +206,7 @@ where
     /// # Errors
     ///
     /// [`ServiceError::Internal`] when the store fails.
-    pub fn claim_next(
+    fn claim_next(
         &self,
     ) -> impl Future<Output = Result<Option<Run>, ServiceError>> + Send + '_ {
         async move { Ok(self.store.claim_next(self.clock.now()).await?) }
@@ -220,7 +220,7 @@ where
     /// [`ServiceError::NotFound`] for an unknown run,
     /// [`ServiceError::Conflict`] when the run is not running,
     /// [`ServiceError::Internal`] when the store fails.
-    pub fn finish(
+    fn finish(
         &self,
         id: RunId,
         status: RunStatus,

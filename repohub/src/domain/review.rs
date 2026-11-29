@@ -38,16 +38,16 @@ pub struct PatchSet {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabelDefinition {
-    pub name: String,
+    name: String,
     pub min: i32,
     pub max: i32,
-    pub default: i32,
+    default: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubmitRequirement {
-    pub label: String,
-    pub min_value: i32,
+    label: String,
+    min_value: i32,
     pub required: bool,
 }
 
@@ -61,9 +61,9 @@ pub enum GerritSubmitType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewPolicy {
-    pub labels: Vec<LabelDefinition>,
-    pub requirements: Vec<SubmitRequirement>,
-    pub submit_type: GerritSubmitType,
+    labels: Vec<LabelDefinition>,
+    requirements: Vec<SubmitRequirement>,
+    submit_type: GerritSubmitType,
 }
 
 impl ReviewPolicy {

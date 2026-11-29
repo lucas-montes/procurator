@@ -1,5 +1,5 @@
-pub mod ports;
-pub mod use_cases;
+mod ports;
+mod use_cases;
 
 pub use ports::{
     ChangeCommandPort, ChangeQueryPort, ChangeSummary, PolicyPort, PortFuture, ReviewError,

@@ -47,11 +47,11 @@ pub struct ParsedContainerFile {
     /// For single-stage builds, this is the only image.
     /// For multi-stage builds, this is the first FROM instruction.
     /// Example: "node:20-alpine", "rust:1.75", "python:3.11-slim"
-    pub base_image: Option<BaseImage>,
+    base_image: Option<BaseImage>,
 
     /// All build stages (for multi-stage Dockerfiles)
     /// Example: [BaseImage { name: "rust", stage_name: "builder" }, BaseImage { name: "alpine" }]
-    pub build_stages: Vec<BaseImage>,
+    build_stages: Vec<BaseImage>,
 
     /// System packages to install (from RUN commands)
     /// Example: ["postgresql-client", "libpq-dev", "openssl", "curl"]
@@ -59,7 +59,7 @@ pub struct ParsedContainerFile {
 
     /// Exposed ports
     /// Example: [3000, 8080, 9090]
-    pub ports: Vec<u16>,
+    ports: Vec<u16>,
 
     /// Environment variables defined in the container
     /// Example: {"DATABASE_URL": "postgres://localhost/db", "PORT": "3000"}
@@ -71,49 +71,49 @@ pub struct ParsedContainerFile {
 
     /// Command to run (CMD/ENTRYPOINT)
     /// Example: ["npm", "start"] or ["cargo", "run", "--release"]
-    pub command: Option<Vec<String>>,
+    command: Option<Vec<String>>,
 
     /// Working directory set in the container
     /// Example: "/app", "/usr/src/app"
-    pub working_dir: Option<String>,
+    working_dir: Option<String>,
 
     /// Build arguments (ARG in Dockerfile)
     /// Example: {"NODE_ENV": "production", "API_VERSION": "v2"}
-    pub build_args: HashMap<String, Option<String>>,
+    build_args: HashMap<String, Option<String>>,
 
     /// User to run as (USER in Dockerfile)
     /// Example: "node", "1000:1000"
-    pub user: Option<String>,
+    user: Option<String>,
 
     /// Health check configuration
-    pub healthcheck: Option<HealthCheck>,
+    healthcheck: Option<HealthCheck>,
 
     /// Labels/metadata
     /// Example: {"version": "1.0.0", "maintainer": "team@example.com"}
-    pub labels: HashMap<String, String>,
+    labels: HashMap<String, String>,
 }
 
 /// Parsed base image information
 #[derive(Debug, Clone, PartialEq)]
-pub struct BaseImage {
+struct BaseImage {
     /// Full image reference
     /// Example: "node:20-alpine"
-    pub full: String,
+    full: String,
 
     /// Image name without tag
     /// Example: "node"
-    pub name: String,
+    name: String,
 
     /// Image tag/version
     /// Example: "20-alpine", "1.75", "latest"
-    pub tag: Option<String>,
+    tag: Option<String>,
 
     /// Distribution hint (alpine, slim, debian, etc.)
-    pub distribution: Option<String>,
+    distribution: Option<String>,
 
     /// Stage name (for multi-stage builds)
     /// Example: "builder", "runtime", "production"
-    pub stage_name: Option<String>,
+    stage_name: Option<String>,
 }
 
 /// A service definition from docker-compose
@@ -121,111 +121,111 @@ pub struct BaseImage {
 pub struct ContainerService {
     /// Service name (as defined in docker-compose)
     /// Example: "api", "db", "redis", "worker"
-    pub name: String,
+    name: String,
 
     /// Image reference (if using pre-built image)
     /// Example: "postgres:15", "redis:7-alpine"
     pub image: Option<String>,
 
     /// Build context (if building from Dockerfile)
-    pub build: Option<BuildConfig>,
+    build: Option<BuildConfig>,
 
     /// Port mappings
     /// Example: host 8080 -> container 80
-    pub ports: Vec<PortMapping>,
+    ports: Vec<PortMapping>,
 
     /// Environment variables for this service
-    pub environment: HashMap<String, String>,
+    environment: HashMap<String, String>,
 
     /// Services this depends on
     /// Example: ["db", "redis"]
-    pub depends_on: Vec<String>,
+    depends_on: Vec<String>,
 
     /// Volume mounts
-    pub volumes: Vec<VolumeMount>,
+    volumes: Vec<VolumeMount>,
 
     /// Command override
-    pub command: Option<Vec<String>>,
+    command: Option<Vec<String>>,
 
     /// Container healthcheck
-    pub healthcheck: Option<HealthCheck>,
+    healthcheck: Option<HealthCheck>,
 
     /// Restart policy
     /// Example: "always", "on-failure", "unless-stopped"
-    pub restart: Option<String>,
+    restart: Option<String>,
 }
 
 /// Build configuration from docker-compose
 #[derive(Debug, Clone, PartialEq)]
-pub struct BuildConfig {
+struct BuildConfig {
     /// Build context path
     /// Example: ".", "./backend", "../"
-    pub context: String,
+    context: String,
 
     /// Dockerfile path (relative to context)
     /// Example: "Dockerfile", "docker/Dockerfile.prod"
-    pub dockerfile: Option<String>,
+    dockerfile: Option<String>,
 
     /// Build args
-    pub args: HashMap<String, String>,
+    args: HashMap<String, String>,
 
     /// Target stage (for multi-stage builds)
-    pub target: Option<String>,
+    target: Option<String>,
 }
 
 /// Port mapping between host and container
 #[derive(Debug, Clone, PartialEq)]
-pub struct PortMapping {
+struct PortMapping {
     /// Host port (None means random/published)
-    pub host: Option<u16>,
+    host: Option<u16>,
 
     /// Container port
-    pub container: u16,
+    container: u16,
 
     /// Protocol (tcp, udp)
-    pub protocol: Option<String>,
+    protocol: Option<String>,
 }
 
 /// Volume mount configuration
 #[derive(Debug, Clone, PartialEq)]
-pub struct VolumeMount {
+struct VolumeMount {
     /// Volume name or host path
     /// Example: "pgdata", "./data", "/var/lib/data"
-    pub source: String,
+    source: String,
 
     /// Container mount path
     /// Example: "/var/lib/postgresql/data"
-    pub target: String,
+    target: String,
 
     /// Mount type (volume, bind, tmpfs)
-    pub mount_type: Option<String>,
+    mount_type: Option<String>,
 
     /// Read-only flag
-    pub read_only: bool,
+    read_only: bool,
 }
 
 /// Health check configuration
 #[derive(Debug, Clone, PartialEq)]
-pub struct HealthCheck {
+struct HealthCheck {
     /// Test command
     /// Example: ["CMD", "curl", "-f", "http://localhost:3000/health"]
-    pub test: Vec<String>,
+    test: Vec<String>,
 
     /// Interval between checks
     /// Example: "30s"
-    pub interval: Option<String>,
+    interval: Option<String>,
 
     /// Timeout for each check
     /// Example: "3s"
-    pub timeout: Option<String>,
+    timeout: Option<String>,
 
     /// Number of retries before unhealthy
     /// Example: 3
-    pub retries: Option<u32>,
+    retries: Option<u32>,
 
     /// Start period before first check
     /// Example: "40s"
-    pub start_period: Option<String>,
+    start_period: Option<String>,
 }
 
 // Docker Compose YAML structures for deserialization

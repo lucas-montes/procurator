@@ -89,7 +89,7 @@ impl Client {
         Ok(())
     }
 
-    pub async fn delete(&self) -> Result<(), Error> {
+    async fn delete(&self) -> Result<(), Error> {
         let resp: serde_json::Value = self.call(Method::PUT, "vm.delete", Bytes::new()).await?;
 
         info!(?resp, "vm.delete succeeded");

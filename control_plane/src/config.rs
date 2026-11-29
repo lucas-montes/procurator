@@ -43,7 +43,7 @@ impl WorkerEntry {
     /// # Errors
     ///
     /// Returns `RegistryError::EmptyId` when `id` is empty or whitespace-only.
-    pub fn into_declared(self) -> Result<DeclaredWorker, RegistryError> {
+    fn into_declared(self) -> Result<DeclaredWorker, RegistryError> {
         let mut declared = DeclaredWorker::new(WorkerId::new(self.id)?);
         if let Some(addr) = self.addr {
             declared = declared.with_addr_hint(addr);

@@ -102,7 +102,7 @@ impl RepositoryService {
     }
 
     /// Parse infrastructure specification from a repository (best-effort)
-    pub fn parse_infrastructure(&self, username: &str, repo_name: &str) -> Option<Infrastructure> {
+    fn parse_infrastructure(&self, username: &str, repo_name: &str) -> Option<Infrastructure> {
         let repo_path = RepoPath::new(&self.repos_base_path, username, repo_name);
 
         match Infrastructure::try_from(&repo_path) {
@@ -118,7 +118,7 @@ impl RepositoryService {
     }
 
     /// Get the repository path for a given user and repo
-    pub fn get_repo_path(&self, username: &str, repo_name: &str) -> RepoPath {
+    fn get_repo_path(&self, username: &str, repo_name: &str) -> RepoPath {
         RepoPath::new(&self.repos_base_path, username, repo_name)
     }
 }

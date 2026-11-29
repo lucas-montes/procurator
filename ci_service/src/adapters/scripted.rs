@@ -297,7 +297,7 @@ impl TokenAccess {
 
     /// `repo` (`owner/name`) is public: anyone reads it, and it caches publicly.
     #[must_use]
-    pub fn with_public(mut self, repo: &str) -> Self {
+    fn with_public(mut self, repo: &str) -> Self {
         self.public.push(String::from(repo));
         self
     }

@@ -62,7 +62,7 @@ impl RepoPath {
     }
 
     /// Get the repository name (without .git extension)
-    pub fn repo_name(&self) -> &str {
+    fn repo_name(&self) -> &str {
         &self.repo_name
     }
 
@@ -82,7 +82,7 @@ impl RepoPath {
     }
 
     /// Build a Nix-compatible git+file:// URL (without revision)
-    pub fn to_nix_url(&self) -> String {
+    fn to_nix_url(&self) -> String {
         format!("git+file://{}", self.bare_repo_path().display())
     }
 

@@ -14,7 +14,7 @@ pub struct Config {
     /// Bind address, e.g. `0.0.0.0:8082`.
     pub bind_address: String,
     /// Domain used in rendered links (e.g. `homelab`).
-    pub domain: String,
+    domain: String,
     /// Where bare git repositories are served from (git-server root).
     pub repos_base_path: String,
     /// Most reruns a repo may ask for.

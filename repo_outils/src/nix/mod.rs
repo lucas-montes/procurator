@@ -5,6 +5,6 @@ mod logs;
 mod push;
 
 pub use cache::{CacheError, pull_from_cache, push_to_cache, read_cache_url};
-pub use commands::{Error, VmMetadata, build_cluster_images, eval_cluster_metadata, flake_check};
+use commands::{Error, VmMetadata, build_cluster_images, eval_cluster_metadata, flake_check};
 pub use flake::{FlakeMetadata, Infrastructure};
 pub use push::push_commit;

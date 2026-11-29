@@ -51,7 +51,7 @@ struct Deployed {
 
 /// Pure in-memory control-plane state: publish/assignment/heartbeat/status.
 #[derive(Debug)]
-pub struct NodeState {
+struct NodeState {
     registry: InMemoryWorkerRegistry,
     store: InMemoryAssignmentStore,
     active: Option<ActiveState>,
@@ -64,7 +64,7 @@ impl NodeState {
     /// (`Config::declared_workers`, T02). Duplicate ids cannot occur from
     /// that path; defensively, first declaration wins here.
     #[must_use]
-    pub fn new(declared: Vec<DeclaredWorker>) -> Self {
+    fn new(declared: Vec<DeclaredWorker>) -> Self {
         let mut registry = InMemoryWorkerRegistry::new();
         for worker in declared {
             let _ = registry.declare(worker);
@@ -87,7 +87,7 @@ impl NodeState {
     /// `NodeError::StaleGeneration` when `generation` is not newer than the
     /// active one, or `NodeError::Schedule` for undeclared targets. Nothing
     /// is stored on any error.
-    pub fn publish(
+    fn publish(
         &mut self,
         commit: &str,
         generation: Generation,
@@ -208,13 +208,13 @@ impl NodeState {
     /// Returns the assignment slice for `worker` (empty, never an error,
     /// when unknown, unpublished, or up-to-date).
     #[must_use]
-    pub fn assignment(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment {
+    fn assignment(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment {
         self.store.assignment_for(worker, last_seen_generation)
     }
 
     /// Merges one heartbeat report. Reports from undeclared workers are
     /// ignored: declaration is Nix-driven and deterministic.
-    pub fn observe(&mut self, report: &ObservedReport) {
+    fn observe(&mut self, report: &ObservedReport) {
         if !self.registry.is_known(report.worker_id()) {
             return;
         }
@@ -229,13 +229,13 @@ impl NodeState {
 
     /// Returns one worker's status view, or `None` when undeclared.
     #[must_use]
-    pub fn worker_snapshot(&self, worker: &WorkerId) -> Option<WorkerStatusView> {
+    fn worker_snapshot(&self, worker: &WorkerId) -> Option<WorkerStatusView> {
         self.view_for(worker)
     }
 
     /// Returns the cluster-wide status snapshot in declared (sorted) order.
     #[must_use]
-    pub fn cluster_snapshot(&self) -> ClusterSnapshot {
+    fn cluster_snapshot(&self) -> ClusterSnapshot {
         let mut workers: Vec<WorkerStatusView> = Vec::new();
         let mut up_to_date: u32 = 0;
         for id in self.registry.known_workers() {
@@ -262,7 +262,7 @@ impl NodeState {
 
     /// Writes the `cluster` and per-worker `desired` state lines (see
     /// `context/specs/log-events.md`).
-    pub fn log_state(&self) {
+    fn log_state(&self) {
         let known = self.registry.known_workers();
         let (generation, commit) = self.active.as_ref().map_or((0, ""), |active| {
             (active.generation.value(), active.commit.as_str())

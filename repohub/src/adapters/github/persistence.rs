@@ -4,12 +4,12 @@ use crate::{
 };
 
 #[derive(Clone)]
-pub struct SqliteGithubRepository {
-    pub db: Database,
+struct SqliteGithubRepository {
+    db: Database,
 }
 
 impl SqliteGithubRepository {
-    pub fn new(db: Database) -> Self {
+    fn new(db: Database) -> Self {
         Self { db }
     }
 

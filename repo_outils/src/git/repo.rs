@@ -298,7 +298,7 @@ impl GitRepo {
     }
 
     /// Return repository path (read-only access).
-    pub fn path(&self) -> &Path {
+    fn path(&self) -> &Path {
         &self.path
     }
 
@@ -365,7 +365,7 @@ pub struct RepoCache {
 
 impl RepoCache {
     /// Build cache under `~/.cache/procurator/repo-cache/`.
-    pub fn default() -> Result<Self> {
+    fn default() -> Result<Self> {
         let home = std::env::var("HOME")
             .map_err(|e| Git2Error::CommandError(format!("HOME is not set: {}", e)))?;
 
@@ -378,7 +378,7 @@ impl RepoCache {
     }
 
     /// Clone repository using local mirror as reference.
-    pub fn clone_with_reference(&self, url: &str, destination: &Path) -> Result<GitRepo> {
+    fn clone_with_reference(&self, url: &str, destination: &Path) -> Result<GitRepo> {
         std::fs::create_dir_all(&self.base_path)?;
         let mirror_path = self.ensure_mirror(url)?;
 
@@ -401,7 +401,7 @@ impl RepoCache {
         GitRepo::open(destination)
     }
 
-    pub fn sync_mirror(&self, url: &str) -> Result<PathBuf> {
+    fn sync_mirror(&self, url: &str) -> Result<PathBuf> {
         self.ensure_mirror(url)
     }
 

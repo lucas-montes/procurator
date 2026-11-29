@@ -111,9 +111,9 @@ pub struct ParsedManifest {
     pub manifest_type: ManifestFile,
     pub names: Vec<String>,
     pub version: Option<String>,
-    pub workspace_members: Vec<String>,
+    workspace_members: Vec<String>,
     pub metadata: ManifestMetadata,
-    pub entry_points: Vec<String>,
+    entry_points: Vec<String>,
     pub scripts: HashMap<String, String>,
     pub toolchain_version: Option<String>,
 }

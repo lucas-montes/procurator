@@ -1,1 +1,1 @@
-pub fn greet() -> &'static str { super::crate_a::hello() }
+fn greet() -> &'static str { super::crate_a::hello() }

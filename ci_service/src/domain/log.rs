@@ -28,7 +28,7 @@ impl<'a> LogOrigin<'a> {
 
     /// Read a stored key back.
     #[must_use]
-    pub fn from_key(key: &'a str) -> Self {
+    fn from_key(key: &'a str) -> Self {
         if key.is_empty() {
             Self::Run
         } else if key.starts_with('/') {

@@ -47,22 +47,22 @@ pub struct CiJob {
     pub name: String,
     pub steps: Vec<CiStep>,
     pub services: Vec<CiService>,
-    pub env: HashMap<String, String>,
+    env: HashMap<String, String>,
 }
 
 /// A single step in a CI job
 #[derive(Debug, Clone)]
 pub struct CiStep {
-    pub name: Option<String>,
+    name: Option<String>,
     pub run: Option<String>,
 }
 
 /// A service dependency (database, cache, etc.)
 #[derive(Debug, Clone)]
 pub struct CiService {
-    pub name: String,
+    name: String,
     pub image: String, // e.g., "postgres:15"
-    pub env: HashMap<String, String>,
+    env: HashMap<String, String>,
 }
 
 /// Parsed CI/CD file information
