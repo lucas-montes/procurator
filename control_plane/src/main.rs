@@ -21,19 +21,18 @@ async fn main() {
         std::process::exit(1);
     });
     tracing::info!(
-        hostname = %config.hostname,
-        addr = %config.addr,
-        workers = config.workers.len(),
+        hostname = %config.hostname(),
+        addr = %config.addr(),
+        workers = config.workers().len(),
         path = ?config_path,
         "Loaded control plane configuration",
     );
 
     control_plane::main::<capnp::any_pointer::Owned>(
-        config.hostname,
-        config.addr,
+        config.addr(),
         Vec::new(),
         declared,
-        std::time::Duration::from_millis(config.state_log_interval_millis.get()),
+        std::time::Duration::from_millis(config.state_log_interval_millis().get()),
     )
     .await;
 }

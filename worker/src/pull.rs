@@ -65,13 +65,42 @@ impl AppliedGeneration {
 #[derive(Debug, Clone)]
 pub struct PollConfig {
     /// This worker's id, polled as.
-    pub worker_id: String,
+    worker_id: String,
     /// Control-plane address dialed for assignments.
-    pub master_addr: SocketAddr,
+    master_addr: SocketAddr,
     /// Interval between assignment polls.
-    pub poll_interval: Duration,
+    poll_interval: Duration,
     /// Interval between heartbeat pushes.
-    pub heartbeat_interval: Duration,
+    heartbeat_interval: Duration,
+}
+
+impl PollConfig {
+    #[must_use]
+    pub fn new(
+        worker_id: String,
+        master_addr: SocketAddr,
+        poll_interval: Duration,
+        heartbeat_interval: Duration,
+    ) -> Self {
+        Self {
+            worker_id,
+            master_addr,
+            poll_interval,
+            heartbeat_interval,
+        }
+    }
+    #[must_use]
+    pub fn worker_id(&self) -> &str {
+        &self.worker_id
+    }
+    #[must_use]
+    pub fn master_addr(&self) -> SocketAddr {
+        self.master_addr
+    }
+    #[must_use]
+    pub fn heartbeat_interval(&self) -> Duration {
+        self.heartbeat_interval
+    }
 }
 
 /// One desired VM: stable key plus opaque spec bytes materialized only for
@@ -230,19 +259,19 @@ impl<T: capnp::traits::Owned + 'static + Unpin> PushClient for RpcPullClient<T> 
         let mut request = self.client.push_data_request();
         {
             let mut params = request.get();
-            params.set_worker_id(report.worker_id.as_str());
-            params.set_observed_generation(report.observed_generation);
+            params.set_worker_id(report.worker_id());
+            params.set_observed_generation(report.observed_generation());
             {
-                let count = u32::try_from(report.running.len()).unwrap_or(u32::MAX);
+                let count = u32::try_from(report.running().len()).unwrap_or(u32::MAX);
                 let mut running = params.reborrow().init_running_vms(count);
-                for (index, vm) in report.running.iter().enumerate() {
+                for (index, vm) in report.running().iter().enumerate() {
                     let index = u32::try_from(index).unwrap_or(u32::MAX);
                     let mut wire = running.reborrow().get(index);
-                    wire.set_id(vm.id.as_str());
+                    wire.set_id(vm.id());
                     // Untracked until later work (mirrors listVms/read
                     // zero-filling): no content hashes or uptimes anywhere.
                     wire.set_content_hash("");
-                    wire.set_status(if vm.healthy { "running" } else { "failed" });
+                    wire.set_status(if vm.healthy() { "running" } else { "failed" });
                     wire.set_uptime(0);
                     let mut metrics = wire.reborrow().init_metrics();
                     metrics.set_cpu_usage(0.0);

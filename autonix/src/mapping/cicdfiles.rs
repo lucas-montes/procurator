@@ -44,31 +44,71 @@ pub enum CiCdFile {
 /// A CI/CD job or workflow
 #[derive(Debug, Clone, Default)]
 pub struct CiJob {
-    pub name: String,
-    pub steps: Vec<CiStep>,
-    pub services: Vec<CiService>,
+    name: String,
+    steps: Vec<CiStep>,
+    services: Vec<CiService>,
+}
+
+impl CiJob {
+    #[must_use]
+    pub fn steps(&self) -> &[CiStep] {
+        &self.steps
+    }
+    #[must_use]
+    pub fn services(&self) -> &[CiService] {
+        &self.services
+    }
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
 }
 
 /// A single step in a CI job
 #[derive(Debug, Clone)]
 pub struct CiStep {
-    pub run: Option<String>,
+    run: Option<String>,
+}
+
+impl CiStep {
+    #[must_use]
+    pub fn run(&self) -> Option<&str> {
+        self.run.as_deref()
+    }
 }
 
 /// A service dependency (database, cache, etc.)
 #[derive(Debug, Clone)]
 pub struct CiService {
-    pub image: String, // e.g., "postgres:15"
+    image: String, // e.g., "postgres:15"
+}
+
+impl CiService {
+    #[must_use]
+    pub fn image(&self) -> &str {
+        &self.image
+    }
 }
 
 /// Parsed CI/CD file information
 #[derive(Debug, Clone, Default)]
 pub struct ParsedCiCdFile {
     /// Jobs/workflows defined
-    pub jobs: Vec<CiJob>,
+    jobs: Vec<CiJob>,
 
     /// Global environment variables
-    pub env: HashMap<String, String>,
+    env: HashMap<String, String>,
+}
+
+impl ParsedCiCdFile {
+    #[must_use]
+    pub fn jobs(&self) -> &[CiJob] {
+        &self.jobs
+    }
+    #[must_use]
+    pub fn env(&self) -> &HashMap<String, String> {
+        &self.env
+    }
 }
 
 // GitHub Actions YAML structures (minimal subset)

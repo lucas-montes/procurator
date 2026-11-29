@@ -108,21 +108,63 @@ impl TryFrom<&str> for ManifestFile {
 /// Common parsed manifest result
 #[derive(Debug)]
 pub struct ParsedManifest {
-    pub manifest_type: ManifestFile,
-    pub names: Vec<String>,
-    pub version: Option<String>,
+    manifest_type: ManifestFile,
+    names: Vec<String>,
+    version: Option<String>,
     workspace_members: Vec<String>,
-    pub metadata: ManifestMetadata,
+    metadata: ManifestMetadata,
     entry_points: Vec<String>,
-    pub scripts: HashMap<String, String>,
-    pub toolchain_version: Option<String>,
+    scripts: HashMap<String, String>,
+    toolchain_version: Option<String>,
+}
+
+impl ParsedManifest {
+    #[must_use]
+    pub fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+    #[must_use]
+    pub fn toolchain_version(&self) -> Option<&str> {
+        self.toolchain_version.as_deref()
+    }
+    #[must_use]
+    pub fn scripts(&self) -> &HashMap<String, String> {
+        &self.scripts
+    }
+    #[must_use]
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+    #[must_use]
+    pub fn metadata(&self) -> &ManifestMetadata {
+        &self.metadata
+    }
+    #[must_use]
+    pub fn manifest_type(&self) -> &ManifestFile {
+        &self.manifest_type
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct ManifestMetadata {
-    pub description: Option<String>,
-    pub authors: Vec<String>,
-    pub license: Option<String>,
+    description: Option<String>,
+    authors: Vec<String>,
+    license: Option<String>,
+}
+
+impl ManifestMetadata {
+    #[must_use]
+    pub fn license(&self) -> Option<&str> {
+        self.license.as_deref()
+    }
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+    #[must_use]
+    pub fn authors(&self) -> &[String] {
+        &self.authors
+    }
 }
 
 // Cargo.toml structures

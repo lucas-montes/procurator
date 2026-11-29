@@ -59,7 +59,7 @@ impl std::error::Error for StartError {}
 #[derive(Debug)]
 pub struct Runtime {
     router: Router,
-    bind_address: String,
+    config: Config,
     /// Why: dropping the set aborts the tasks; a run cut off this way is
     /// requeued at the next start.
     #[expect(
@@ -93,30 +93,30 @@ impl Runtime {
                 tracing::warn!("no hook_token_sha256: anyone can queue runs");
                 None
             };
-            let store = SqliteRunStore::open(&config.database_url)
+            let store = SqliteRunStore::open(config.database_url())
                 .await
                 .map_err(StartError::Store)?;
-            let repos = PathBuf::from(config.repos_base_path);
+            let repos = PathBuf::from(config.repos_base_path());
             let mut builder =
-                NixBuilder::new(repos.clone(), config.eval_workers, &config.allowed_uris);
-            let secrets = FileSecretStore::new(config.secrets_file.map(PathBuf::from));
+                NixBuilder::new(repos.clone(), config.eval_workers(), config.allowed_uris());
+            let secrets = FileSecretStore::new(config.secrets_file().map(PathBuf::from));
             let webhooks = WebhookNotifier::new(secrets).map_err(StartError::Notifier)?;
             let notifier = Routed::new(webhooks, deploys);
             let limits = Limits::new(
-                config.max_reruns,
-                config.max_check_timeout,
-                config.max_run_timeout,
+                config.max_reruns(),
+                config.max_check_timeout(),
+                config.max_run_timeout(),
             );
             let retention = Retention::new(
-                config.default_log_retention_days,
-                config.max_log_retention_days,
+                config.default_log_retention_days(),
+                config.max_log_retention_days(),
             );
             let mut cache = None;
-            if let Some(base) = &config.cache_base_url {
-                builder = builder.with_cache(base, config.netrc_file.map(PathBuf::from));
+            if let Some(base) = config.cache_base_url() {
+                builder = builder.with_cache(base, config.netrc_file().map(PathBuf::from));
                 cache = Some(CachePolicy::new(
-                    config.public_cache,
-                    config.private_cache_prefix,
+                    config.public_cache().to_owned(),
+                    config.private_cache_prefix().to_owned(),
                 ));
             }
             let mut service = Service::new(
@@ -148,8 +148,8 @@ impl Runtime {
             }
 
             let mut tasks = JoinSet::new();
-            let poll = Duration::from_millis(config.worker_poll_interval_ms);
-            for _ in 0..config.max_concurrent_runs {
+            let poll = Duration::from_millis(config.worker_poll_interval_ms());
+            for _ in 0..config.max_concurrent_runs() {
                 let service = Arc::clone(&service);
                 tasks.spawn(async move { service.work(poll).await });
             }
@@ -158,10 +158,10 @@ impl Runtime {
             tasks.spawn(async move { dispatcher.dispatch(poll).await });
             let retention = Arc::clone(&service);
             tasks.spawn(async move { retention.expire_logs(RETENTION_SWEEP).await });
-            tracing::info!(workers = config.max_concurrent_runs, "CI service started");
+            tracing::info!(workers = config.max_concurrent_runs(), "CI service started");
             Ok(Self {
                 router: router(service),
-                bind_address: config.bind_address,
+                config,
                 tasks,
             })
         }
@@ -175,6 +175,6 @@ impl Runtime {
     /// Where the config says to serve the API.
     #[must_use]
     pub fn bind_address(&self) -> &str {
-        &self.bind_address
+        self.config.bind_address()
     }
 }

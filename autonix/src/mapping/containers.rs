@@ -55,7 +55,7 @@ pub struct ParsedContainerFile {
 
     /// System packages to install (from RUN commands)
     /// Example: ["postgresql-client", "libpq-dev", "openssl", "curl"]
-    pub system_packages: Vec<String>,
+    system_packages: Vec<String>,
 
     /// Exposed ports
     /// Example: [3000, 8080, 9090]
@@ -63,11 +63,11 @@ pub struct ParsedContainerFile {
 
     /// Environment variables defined in the container
     /// Example: {"DATABASE_URL": "postgres://localhost/db", "PORT": "3000"}
-    pub environment: HashMap<String, String>,
+    environment: HashMap<String, String>,
 
     /// Services defined (for docker-compose)
     /// Example: postgres:15, redis:7, rabbitmq:3
-    pub services: Vec<ContainerService>,
+    services: Vec<ContainerService>,
 
     /// Command to run (CMD/ENTRYPOINT)
     /// Example: ["npm", "start"] or ["cargo", "run", "--release"]
@@ -91,6 +91,21 @@ pub struct ParsedContainerFile {
     /// Labels/metadata
     /// Example: {"version": "1.0.0", "maintainer": "team@example.com"}
     labels: HashMap<String, String>,
+}
+
+impl ParsedContainerFile {
+    #[must_use]
+    pub fn system_packages(&self) -> &[String] {
+        &self.system_packages
+    }
+    #[must_use]
+    pub fn services(&self) -> &[ContainerService] {
+        &self.services
+    }
+    #[must_use]
+    pub fn environment(&self) -> &HashMap<String, String> {
+        &self.environment
+    }
 }
 
 /// Parsed base image information
@@ -125,7 +140,7 @@ pub struct ContainerService {
 
     /// Image reference (if using pre-built image)
     /// Example: "postgres:15", "redis:7-alpine"
-    pub image: Option<String>,
+    image: Option<String>,
 
     /// Build context (if building from Dockerfile)
     build: Option<BuildConfig>,
@@ -153,6 +168,13 @@ pub struct ContainerService {
     /// Restart policy
     /// Example: "always", "on-failure", "unless-stopped"
     restart: Option<String>,
+}
+
+impl ContainerService {
+    #[must_use]
+    pub fn image(&self) -> Option<&str> {
+        self.image.as_deref()
+    }
 }
 
 /// Build configuration from docker-compose

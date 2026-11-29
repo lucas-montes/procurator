@@ -41,13 +41,15 @@ pub async fn serve_tls_proxy<F: Factory>(
     let client: Client<HttpConnector, Body> =
         Client::builder(TokioExecutor::new()).build(HttpConnector::new());
     let runtime_settings = ProxyRuntimeSettings::from_timeout_millis(
-        proxy_config.upstream_request_timeout_millis.get(),
+        proxy_config.upstream_request_timeout_millis().get(),
     );
+    let public_listen_addr = proxy_config.public_listen_addr();
+    let (jwt_hs256_secret, base_domain) = proxy_config.into_jwt_secret_and_base_domain();
     let state = Arc::new(ProxyState::new(
         registry,
         client,
-        proxy_config.jwt_hs256_secret,
-        proxy_config.base_domain,
+        jwt_hs256_secret,
+        base_domain,
         runtime_settings,
     ));
     let app = Router::new()
@@ -56,18 +58,18 @@ pub async fn serve_tls_proxy<F: Factory>(
         .fallback(any(proxy_handler::<F>))
         .with_state(state);
 
-    let listener = TcpListener::bind(proxy_config.public_listen_addr)
+    let listener = TcpListener::bind(public_listen_addr)
         .await
         .inspect_err(|err| {
             error!(
-                addr = %proxy_config.public_listen_addr,
+                addr = %public_listen_addr,
                 ?err,
                 "Failed to bind proxy TLS listener"
             );
         })?;
 
     info!(
-        addr = %proxy_config.public_listen_addr,
+        addr = %public_listen_addr,
         "Starting worker's proxy TLS server"
     );
 
@@ -95,8 +97,8 @@ pub async fn serve_tls_proxy<F: Factory>(
 }
 
 fn load_tls_config(proxy_config: &ProxyConfig) -> Result<rustls::ServerConfig, io::Error> {
-    let cert_chain = load_certificates(&proxy_config.tls_cert_path)?;
-    let private_key = load_private_key(&proxy_config.tls_key_path)?;
+    let cert_chain = load_certificates(proxy_config.tls_cert_path())?;
+    let private_key = load_private_key(proxy_config.tls_key_path())?;
 
     rustls::ServerConfig::builder()
         .with_no_client_auth()
@@ -145,7 +147,6 @@ fn load_private_key(path: &Path) -> Result<rustls::pki_types::PrivateKeyDer<'sta
 mod tests {
     use std::{
         io::Write,
-        net::SocketAddr,
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -159,16 +160,24 @@ mod tests {
         std::env::temp_dir().join(format!("{prefix}-{nanos}.pem"))
     }
 
+    fn proxy_config(cert: &std::path::Path, key: &std::path::Path) -> ProxyConfig {
+        serde_json::from_value(serde_json::json!({
+            "public_listen_addr": "127.0.0.1:8443",
+            "tls_cert_path": cert,
+            "tls_key_path": key,
+            "base_domain": "vm.example.test",
+            "jwt_hs256_secret": "secret",
+            "upstream_request_timeout_millis": 30_000,
+        }))
+        .expect("test proxy config must parse")
+    }
+
     #[test]
     fn rejects_missing_cert_file() {
-        let config = ProxyConfig {
-            public_listen_addr: SocketAddr::from(([127, 0, 0, 1], 8443)),
-            tls_cert_path: std::path::PathBuf::from("/tmp/procurator2-missing-cert-file.pem"),
-            tls_key_path: std::path::PathBuf::from("/tmp/procurator2-missing-key-file.pem"),
-            base_domain: "vm.example.test".to_string(),
-            jwt_hs256_secret: "secret".to_string(),
-            upstream_request_timeout_millis: std::num::NonZeroU64::new(30_000).expect("non-zero"),
-        };
+        let config = proxy_config(
+            std::path::Path::new("/tmp/procurator2-missing-cert-file.pem"),
+            std::path::Path::new("/tmp/procurator2-missing-key-file.pem"),
+        );
 
         let result = load_tls_config(&config);
         assert!(result.is_err());
@@ -185,14 +194,7 @@ mod tests {
         let mut key_file = std::fs::File::create(&key_path).expect("create key file");
         writeln!(key_file, "not a key").expect("write key file");
 
-        let config = ProxyConfig {
-            public_listen_addr: SocketAddr::from(([127, 0, 0, 1], 8443)),
-            tls_cert_path: cert_path.clone(),
-            tls_key_path: key_path.clone(),
-            base_domain: "vm.example.test".to_string(),
-            jwt_hs256_secret: "secret".to_string(),
-            upstream_request_timeout_millis: std::num::NonZeroU64::new(30_000).expect("non-zero"),
-        };
+        let config = proxy_config(&cert_path, &key_path);
 
         let result = load_tls_config(&config);
         assert!(result.is_err());

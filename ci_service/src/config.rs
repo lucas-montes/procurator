@@ -10,43 +10,114 @@ use crate::domain::access::HookToken;
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Database connection URL (e.g. `sqlite:///var/lib/procurator-ci/ci.db`).
-    pub database_url: String,
+    database_url: String,
     /// Bind address, e.g. `0.0.0.0:8082`.
-    pub bind_address: String,
+    bind_address: String,
     /// Where bare git repositories are served from (git-server root).
-    pub repos_base_path: String,
+    repos_base_path: String,
     /// Most reruns a repo may ask for.
-    pub max_reruns: u32,
+    max_reruns: u32,
     /// Most seconds a repo may let one derivation build.
-    pub max_check_timeout: u64,
+    max_check_timeout: u64,
     /// Most seconds a repo may let one run take.
-    pub max_run_timeout: u64,
+    max_run_timeout: u64,
     /// Delay between build-queue polls, in milliseconds.
-    pub worker_poll_interval_ms: u64,
+    worker_poll_interval_ms: u64,
     /// Runs carried out at the same time.
-    pub max_concurrent_runs: u32,
+    max_concurrent_runs: u32,
     /// `nix-eval-jobs` worker processes per run.
-    pub eval_workers: u32,
+    eval_workers: u32,
     /// URI prefixes evaluation may fetch from (Nix `allowed-uris`).
-    pub allowed_uris: Vec<String>,
+    allowed_uris: Vec<String>,
     /// Base URL of the Procurator cache (`<base>/<cache name>`); `None`
     /// means built outputs are not pushed.
-    pub cache_base_url: Option<String>,
+    cache_base_url: Option<String>,
     /// Name of the public cache.
-    pub public_cache: String,
+    public_cache: String,
     /// Prefix of each owner's private cache (`<prefix><owner>`).
-    pub private_cache_prefix: String,
+    private_cache_prefix: String,
     /// Nix netrc file holding the CI's cache token.
-    pub netrc_file: Option<String>,
+    netrc_file: Option<String>,
     /// TOML file of `name = "value"` secrets (webhook URLs).
-    pub secrets_file: Option<String>,
+    secrets_file: Option<String>,
     /// Days run logs are kept when a repo does not say.
-    pub default_log_retention_days: u32,
+    default_log_retention_days: u32,
     /// Most days a repo may keep run logs (`ci.logRetentionDays`).
-    pub max_log_retention_days: u32,
+    max_log_retention_days: u32,
     /// Hex SHA-256 of the token the post-receive hook sends; `None` = anyone
     /// may queue runs.
     hook_token_sha256: Option<String>,
+}
+
+impl Config {
+    #[must_use]
+    pub fn worker_poll_interval_ms(&self) -> u64 {
+        self.worker_poll_interval_ms
+    }
+    #[must_use]
+    pub fn secrets_file(&self) -> Option<&str> {
+        self.secrets_file.as_deref()
+    }
+    #[must_use]
+    pub fn repos_base_path(&self) -> &str {
+        &self.repos_base_path
+    }
+    #[must_use]
+    pub fn public_cache(&self) -> &str {
+        &self.public_cache
+    }
+    #[must_use]
+    pub fn private_cache_prefix(&self) -> &str {
+        &self.private_cache_prefix
+    }
+    #[must_use]
+    pub fn netrc_file(&self) -> Option<&str> {
+        self.netrc_file.as_deref()
+    }
+    #[must_use]
+    pub fn max_run_timeout(&self) -> u64 {
+        self.max_run_timeout
+    }
+    #[must_use]
+    pub fn max_reruns(&self) -> u32 {
+        self.max_reruns
+    }
+    #[must_use]
+    pub fn max_log_retention_days(&self) -> u32 {
+        self.max_log_retention_days
+    }
+    #[must_use]
+    pub fn max_concurrent_runs(&self) -> u32 {
+        self.max_concurrent_runs
+    }
+    #[must_use]
+    pub fn max_check_timeout(&self) -> u64 {
+        self.max_check_timeout
+    }
+    #[must_use]
+    pub fn eval_workers(&self) -> u32 {
+        self.eval_workers
+    }
+    #[must_use]
+    pub fn default_log_retention_days(&self) -> u32 {
+        self.default_log_retention_days
+    }
+    #[must_use]
+    pub fn database_url(&self) -> &str {
+        &self.database_url
+    }
+    #[must_use]
+    pub fn cache_base_url(&self) -> Option<&str> {
+        self.cache_base_url.as_deref()
+    }
+    #[must_use]
+    pub fn bind_address(&self) -> &str {
+        &self.bind_address
+    }
+    #[must_use]
+    pub fn allowed_uris(&self) -> &[String] {
+        &self.allowed_uris
+    }
 }
 
 /// Concrete config errors. Why: no `anyhow`, callers match on variants.

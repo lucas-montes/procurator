@@ -19,7 +19,6 @@ mod store;
 pub use embedded::{DesiredVm, Publisher, VmImage, start};
 
 pub async fn main<T: capnp::traits::Owned + 'static>(
-    _hostname: String,
     addr: SocketAddr,
     peers_addr: Vec<SocketAddr>,
     declared: Vec<DeclaredWorker>,

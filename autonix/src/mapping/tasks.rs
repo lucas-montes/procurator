@@ -39,10 +39,21 @@ pub enum TaskFile {
 #[derive(Debug, Clone, Default)]
 pub struct ParsedTaskFile {
     /// Build targets found (e.g., "all", "test", "clean")
-    pub targets: Vec<String>,
+    targets: Vec<String>,
 
     /// System dependencies mentioned (e.g., "pkg-config", "openssl")
-    pub system_deps: Vec<String>,
+    system_deps: Vec<String>,
+}
+
+impl ParsedTaskFile {
+    #[must_use]
+    pub fn targets(&self) -> &[String] {
+        &self.targets
+    }
+    #[must_use]
+    pub fn system_deps(&self) -> &[String] {
+        &self.system_deps
+    }
 }
 
 //TODO: use the extractors from autonix <https://github.com/davidabram/autonix/blob/main/src/detection/task_runner.rs>

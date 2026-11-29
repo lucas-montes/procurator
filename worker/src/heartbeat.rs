@@ -26,22 +26,48 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningVmView {
     /// Registry id.
-    pub id: String,
+    id: String,
     /// Whether its last health check passed.
-    pub healthy: bool,
+    healthy: bool,
+}
+
+impl RunningVmView {
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    #[must_use]
+    pub fn healthy(&self) -> bool {
+        self.healthy
+    }
 }
 
 /// Heartbeat payload pushed to the control plane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatReport {
     /// This worker's id.
-    pub worker_id: String,
+    worker_id: String,
     /// Last generation the poll loop applied (0 when none yet).
-    pub observed_generation: u64,
+    observed_generation: u64,
     /// Currently registered VMs, sorted by id for stable payloads.
-    pub running: Vec<RunningVmView>,
+    running: Vec<RunningVmView>,
     /// Conjunction of all VM health checks.
     healthy: bool,
+}
+
+impl HeartbeatReport {
+    #[must_use]
+    pub fn worker_id(&self) -> &str {
+        &self.worker_id
+    }
+    #[must_use]
+    pub fn running(&self) -> &[RunningVmView] {
+        &self.running
+    }
+    #[must_use]
+    pub fn observed_generation(&self) -> u64 {
+        self.observed_generation
+    }
 }
 
 /// Push failures: broken transport (redial) vs server rejection (back off,
@@ -229,18 +255,18 @@ pub async fn run_heartbeat_loop<F>(
 {
     let mut failures: u32 = 0;
     loop {
-        match RpcPullClient::<F::BackendConfig>::connect(config.master_addr).await {
+        match RpcPullClient::<F::BackendConfig>::connect(config.master_addr()).await {
             Ok(client) => {
                 failures = 0;
                 heartbeat_loop(
                     &client,
-                    &config.worker_id,
-                    config.heartbeat_interval,
+                    config.worker_id(),
+                    config.heartbeat_interval(),
                     &applied,
                     &registry,
                 )
                 .await;
-                sleep(config.heartbeat_interval).await;
+                sleep(config.heartbeat_interval()).await;
             }
             Err(err) => {
                 Msg::start(
@@ -249,16 +275,16 @@ pub async fn run_heartbeat_loop<F>(
                     Endpoint::Myself,
                     Endpoint::ControlPlane,
                 )
-                .worker(&config.worker_id)
+                .worker(config.worker_id())
                 .error(&err);
                 failures += 1;
                 tracing::warn!(
-                    master = %config.master_addr,
+                    master = %config.master_addr(),
                     %err,
                     failures,
                     "Master unreachable"
                 );
-                sleep(backoff_delay(failures, config.heartbeat_interval)).await;
+                sleep(backoff_delay(failures, config.heartbeat_interval())).await;
             }
         }
     }
@@ -558,12 +584,12 @@ mod tests {
         let outcome = tokio::time::timeout(
             Duration::from_millis(200),
             super::run_heartbeat_loop::<FakeFactory>(
-                crate::pull::PollConfig {
-                    worker_id: "w1".to_string(),
-                    master_addr: "127.0.0.1:1".parse().expect("addr"),
-                    poll_interval: Duration::from_millis(5),
-                    heartbeat_interval: Duration::from_millis(5),
-                },
+                crate::pull::PollConfig::new(
+                    "w1".to_string(),
+                    "127.0.0.1:1".parse().expect("addr"),
+                    Duration::from_millis(5),
+                    Duration::from_millis(5),
+                ),
                 reader,
                 applied,
             ),

@@ -10,22 +10,55 @@ use crate::vmm::Factory;
 
 #[derive(Debug, Deserialize)]
 pub struct Config<F: Factory> {
-    pub rpc_listen_addr: SocketAddr,
-    pub health_tick_millis: NonZeroU64,
+    rpc_listen_addr: SocketAddr,
+    health_tick_millis: NonZeroU64,
     /// This worker's id, matching the control-plane declared inventory.
     /// Required: blank ids fail startup (T07 sources it from Nix).
-    pub worker_id: String,
+    worker_id: String,
     /// Control-plane address polled for assignments and heartbeats.
     /// Required: already emitted by `nix/lib/worker.nix` as `master_addr`.
-    pub master_addr: SocketAddr,
+    master_addr: SocketAddr,
     /// Interval between assignment polls.
     #[serde(default = "default_poll_interval_millis")]
-    pub poll_interval_millis: NonZeroU64,
+    poll_interval_millis: NonZeroU64,
     /// Interval between heartbeat pushes.
     #[serde(default = "default_heartbeat_interval_millis")]
-    pub heartbeat_interval_millis: NonZeroU64,
-    pub proxy: ProxyConfig,
-    pub vmm: F::Config,
+    heartbeat_interval_millis: NonZeroU64,
+    proxy: ProxyConfig,
+    vmm: F::Config,
+}
+
+impl<F: Factory> Config<F> {
+    #[must_use]
+    pub fn vmm(&self) -> &F::Config {
+        &self.vmm
+    }
+    #[must_use]
+    pub fn rpc_listen_addr(&self) -> SocketAddr {
+        self.rpc_listen_addr
+    }
+    #[must_use]
+    pub fn poll_interval_millis(&self) -> NonZeroU64 {
+        self.poll_interval_millis
+    }
+    #[must_use]
+    pub fn master_addr(&self) -> SocketAddr {
+        self.master_addr
+    }
+    #[must_use]
+    pub fn heartbeat_interval_millis(&self) -> NonZeroU64 {
+        self.heartbeat_interval_millis
+    }
+    #[must_use]
+    pub fn health_tick_millis(&self) -> NonZeroU64 {
+        self.health_tick_millis
+    }
+    /// Moves out the parts the worker's tasks own: the proxy settings, the
+    /// VMM settings and the worker id.
+    #[must_use]
+    pub fn into_owned_parts(self) -> (ProxyConfig, F::Config, String) {
+        (self.proxy, self.vmm, self.worker_id)
+    }
 }
 
 fn default_poll_interval_millis() -> NonZeroU64 {
@@ -66,15 +99,37 @@ impl<F: Factory> Config<F> {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ProxyConfig {
-    pub public_listen_addr: SocketAddr,
-    pub tls_cert_path: PathBuf,
-    pub tls_key_path: PathBuf,
-    pub base_domain: String,
-    pub jwt_hs256_secret: String,
-    pub upstream_request_timeout_millis: NonZeroU64,
+    public_listen_addr: SocketAddr,
+    tls_cert_path: PathBuf,
+    tls_key_path: PathBuf,
+    base_domain: String,
+    jwt_hs256_secret: String,
+    upstream_request_timeout_millis: NonZeroU64,
 }
 
 impl ProxyConfig {
+    #[must_use]
+    pub fn tls_key_path(&self) -> &std::path::Path {
+        &self.tls_key_path
+    }
+    #[must_use]
+    pub fn tls_cert_path(&self) -> &std::path::Path {
+        &self.tls_cert_path
+    }
+    #[must_use]
+    pub fn public_listen_addr(&self) -> SocketAddr {
+        self.public_listen_addr
+    }
+    #[must_use]
+    pub fn upstream_request_timeout_millis(&self) -> NonZeroU64 {
+        self.upstream_request_timeout_millis
+    }
+    /// Moves out the JWT secret and the base domain, which the proxy state
+    /// owns for its lifetime.
+    #[must_use]
+    pub fn into_jwt_secret_and_base_domain(self) -> (String, String) {
+        (self.jwt_hs256_secret, self.base_domain)
+    }
     fn validate(&self, rpc_listen_addr: SocketAddr) -> Result<(), ConfigError> {
         if self.public_listen_addr == rpc_listen_addr {
             return Err(ConfigError::ListenerConflict {

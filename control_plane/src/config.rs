@@ -28,13 +28,13 @@ use super::registry::{DeclaredWorker, RegistryError, WorkerId};
 #[derive(Debug, Clone, Deserialize)]
 pub struct WorkerEntry {
     /// Worker id, matching the Nix `cluster.vms` name.
-    pub id: String,
+    id: String,
     /// Informational deployment address hint from Nix, if any.
     #[serde(default)]
-    pub addr: Option<String>,
+    addr: Option<String>,
     /// Scheduling labels from Nix (reserved for a later scheduler plan).
     #[serde(default)]
-    pub labels: Vec<String>,
+    labels: Vec<String>,
 }
 
 impl WorkerEntry {
@@ -59,15 +59,34 @@ impl WorkerEntry {
 #[derive(Debug, Deserialize)]
 pub struct Config {
     /// Human-readable name for this control-plane node.
-    pub hostname: String,
+    hostname: String,
     /// Address the Cap'n Proto `Master` listener binds to.
-    pub addr: SocketAddr,
+    addr: SocketAddr,
     /// Deterministic worker inventory; empty when unconfigured.
     #[serde(default)]
-    pub workers: Vec<WorkerEntry>,
+    workers: Vec<WorkerEntry>,
     /// Period of the state log lines (see `context/specs/log-events.md`).
     #[serde(default = "default_state_log_interval_millis")]
-    pub state_log_interval_millis: std::num::NonZeroU64,
+    state_log_interval_millis: std::num::NonZeroU64,
+}
+
+impl Config {
+    #[must_use]
+    pub fn workers(&self) -> &[WorkerEntry] {
+        &self.workers
+    }
+    #[must_use]
+    pub fn hostname(&self) -> &str {
+        &self.hostname
+    }
+    #[must_use]
+    pub fn state_log_interval_millis(&self) -> std::num::NonZeroU64 {
+        self.state_log_interval_millis
+    }
+    #[must_use]
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
 }
 
 fn default_state_log_interval_millis() -> std::num::NonZeroU64 {

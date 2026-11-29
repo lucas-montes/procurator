@@ -29,25 +29,25 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let config: config::Config<ch::Factory> = config::Config::from_file(&path);
     debug!(?config, "Loaded worker configuration");
 
-    let db_url = format!("{}{}", "sqlite:", config.vmm.state_db_path().display());
+    let db_url = format!("{}{}", "sqlite:", config.vmm().state_db_path().display());
 
     tracing::debug!(db_url=%db_url, "Constructed database URL");
     let db: database::Database = database::Database::new(&db_url).await;
 
-    let factory = ch::Factory::new(config.vmm, db.clone());
+    let rpc_listen_addr = config.rpc_listen_addr();
+    let health_tick_millis = config.health_tick_millis();
+    let master_addr = config.master_addr();
+    let poll_interval = std::time::Duration::from_millis(config.poll_interval_millis().get());
+    let heartbeat_interval =
+        std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
+    let (proxy, vmm, worker_id) = config.into_owned_parts();
+    let factory = ch::Factory::new(vmm, db.clone());
 
     run(
-        config.rpc_listen_addr,
-        config.proxy,
-        config.health_tick_millis,
-        pull::PollConfig {
-            worker_id: config.worker_id,
-            master_addr: config.master_addr,
-            poll_interval: std::time::Duration::from_millis(config.poll_interval_millis.get()),
-            heartbeat_interval: std::time::Duration::from_millis(
-                config.heartbeat_interval_millis.get(),
-            ),
-        },
+        rpc_listen_addr,
+        proxy,
+        health_tick_millis,
+        pull::PollConfig::new(worker_id, master_addr, poll_interval, heartbeat_interval),
         factory,
         db,
     )
@@ -90,8 +90,8 @@ async fn run<F>(
         applied.clone(),
     ));
     let state_log_handle = local_set.spawn_local(heartbeat::run_state_log_loop(
-        poll_config.worker_id.clone(),
-        poll_config.heartbeat_interval,
+        poll_config.worker_id().to_owned(),
+        poll_config.heartbeat_interval(),
         applied.clone(),
         reader_registry.clone(),
     ));

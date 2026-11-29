@@ -183,11 +183,11 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
     let declared = config
         .declared_workers()
         .map_err(|e| PublishError(format!("worker inventory: {e}")))?;
-    let addr = config.addr;
+    let addr = config.addr();
     let listener = std::net::TcpListener::bind(addr)
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|e| PublishError(format!("bind {addr}: {e}")))?;
-    let interval = Duration::from_millis(config.state_log_interval_millis.get());
+    let interval = Duration::from_millis(config.state_log_interval_millis().get());
     let (sender, receiver) = channel(CHANNEL);
     let messenger = NodeMessenger::from(sender);
     let for_server = messenger.clone();
@@ -227,7 +227,7 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
 #[cfg(test)]
 mod tests {
     use super::{DesiredVm, VmImage, encode, start};
-    use crate::config::{Config, WorkerEntry};
+    use crate::config::Config;
 
     fn image() -> VmImage<'static> {
         VmImage::new(
@@ -274,16 +274,10 @@ mod tests {
 
     #[tokio::test]
     async fn deployments_reach_the_embedded_node() {
-        let config = Config {
-            hostname: String::from("cp"),
-            addr: "127.0.0.1:0".parse().unwrap(),
-            workers: vec![WorkerEntry {
-                id: String::from("w1"),
-                addr: None,
-                labels: Vec::new(),
-            }],
-            state_log_interval_millis: std::num::NonZeroU64::new(60_000).unwrap(),
-        };
+        let config: Config = serde_json::from_str(
+            r#"{"hostname": "cp", "addr": "127.0.0.1:0", "workers": [{ "id": "w1" }]}"#,
+        )
+        .expect("test config must parse");
         let publisher = start(&config).unwrap();
         let vms = || vec![DesiredVm::new("web", "w1", &image()).unwrap()];
         assert_eq!(

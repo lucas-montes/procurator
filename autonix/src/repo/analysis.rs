@@ -84,26 +84,26 @@ impl From<&ExtractionContext<'_>> for Packages {
 
         // Create one package per manifest
         for manifest in &ctx.manifests {
-            let language = Language::from(&manifest.manifest_type);
-            let package_manager = PackageManager::from(&manifest.manifest_type);
+            let language = Language::from(manifest.manifest_type());
+            let package_manager = PackageManager::from(manifest.manifest_type());
 
             // Each name in the manifest becomes a package
             // (for workspaces with members, we skip them per requirement)
-            for name in &manifest.names {
+            for name in manifest.names() {
                 let package = Package {
                     name: name.clone(),
                     path: ctx.repo.path().to_path_buf(), // Relative path from repo root
                     toolchain: Toolchain {
                         language,
                         package_manager,
-                        version: manifest.toolchain_version.as_deref().into(),
+                        version: manifest.toolchain_version().into(),
                     },
                     dependencies: dependencies.clone(),
                     metadata: Metadata {
-                        version: manifest.version.as_deref().into(),
-                        description: manifest.metadata.description.clone(),
-                        authors: manifest.metadata.authors.clone(),
-                        license: manifest.metadata.license.clone(),
+                        version: manifest.version().into(),
+                        description: manifest.metadata().description().map(str::to_owned),
+                        authors: manifest.metadata().authors().to_vec(),
+                        license: manifest.metadata().license().map(str::to_owned),
                     },
                 };
 
@@ -223,10 +223,10 @@ impl From<&ExtractionContext<'_>> for Checks {
 
         // From CI/CD jobs - each job with steps becomes a check
         for cicd_file in &ctx.cicd {
-            for job in &cicd_file.jobs {
+            for job in cicd_file.jobs() {
                 // If job has multiple unrelated steps, create separate checks
                 // For now, combine steps with the same context (test, lint, build, etc.)
-                let job_name = &job.name;
+                let job_name = job.name();
 
                 // Group steps by inferred check type
                 let mut test_commands = Vec::new();
@@ -234,23 +234,23 @@ impl From<&ExtractionContext<'_>> for Checks {
                 let mut build_commands = Vec::new();
                 let mut other_commands = Vec::new();
 
-                for step in &job.steps {
-                    if let Some(run_cmd) = &step.run {
+                for step in job.steps() {
+                    if let Some(run_cmd) = step.run() {
                         let lower = run_cmd.to_lowercase();
                         if lower.contains("test")
                             || lower.contains("jest")
                             || lower.contains("pytest")
                         {
-                            test_commands.push(run_cmd.clone());
+                            test_commands.push(run_cmd);
                         } else if lower.contains("lint")
                             || lower.contains("eslint")
                             || lower.contains("clippy")
                         {
-                            lint_commands.push(run_cmd.clone());
+                            lint_commands.push(run_cmd);
                         } else if lower.contains("build") || lower.contains("compile") {
-                            build_commands.push(run_cmd.clone());
+                            build_commands.push(run_cmd);
                         } else {
-                            other_commands.push(run_cmd.clone());
+                            other_commands.push(run_cmd);
                         }
                     }
                 }
@@ -285,7 +285,7 @@ impl From<&ExtractionContext<'_>> for Checks {
                 }
                 if !other_commands.is_empty() {
                     checks.push(create_check(
-                        job_name.clone(),
+                        job_name.to_owned(),
                         other_commands.join(" && "),
                         ctx,
                         &dependencies,
@@ -297,7 +297,7 @@ impl From<&ExtractionContext<'_>> for Checks {
 
         // From task file targets (Makefile, etc.)
         for task_file in &ctx.task_files {
-            for target in &task_file.targets {
+            for target in task_file.targets() {
                 // Common check targets
                 if matches!(
                     target.as_str(),
@@ -318,7 +318,7 @@ impl From<&ExtractionContext<'_>> for Checks {
         for manifest in &ctx.manifests {
             // Collect and sort script names for deterministic order
             let mut script_checks: Vec<(String, String)> = manifest
-                .scripts
+                .scripts()
                 .iter()
                 .filter(|(script_name, _)| {
                     matches!(
@@ -356,9 +356,9 @@ fn create_check(
     // Infer toolchain from the first manifest (primary language)
     let toolchain = if let Some(manifest) = ctx.manifests.first() {
         Toolchain {
-            language: Language::from(&manifest.manifest_type),
-            package_manager: PackageManager::from(&manifest.manifest_type),
-            version: manifest.toolchain_version.as_deref().into(),
+            language: Language::from(manifest.manifest_type()),
+            package_manager: PackageManager::from(manifest.manifest_type()),
+            version: manifest.toolchain_version().into(),
         }
     } else {
         // Default toolchain
@@ -485,14 +485,14 @@ fn extract_dependencies(ctx: &ExtractionContext<'_>) -> Dependencies {
 
     // From task files (Makefile, CMake, etc.)
     for task_file in &ctx.task_files {
-        for dep in &task_file.system_deps {
+        for dep in task_file.system_deps() {
             deps.insert(dep.clone());
         }
     }
 
     // From container files (Dockerfile RUN commands, docker-compose)
     for container in &ctx.containers {
-        for pkg in &container.system_packages {
+        for pkg in container.system_packages() {
             deps.insert(pkg.clone());
         }
     }
@@ -513,9 +513,9 @@ fn extract_services(ctx: &ExtractionContext<'_>) -> Services {
 
     // From CI/CD service definitions
     for cicd_file in &ctx.cicd {
-        for job in &cicd_file.jobs {
-            for ci_service in &job.services {
-                let (name, version) = parse_image_tag(&ci_service.image);
+        for job in cicd_file.jobs() {
+            for ci_service in job.services() {
+                let (name, version) = parse_image_tag(ci_service.image());
                 services_map.entry(name.clone()).or_insert(Service {
                     name,
                     version,
@@ -527,8 +527,8 @@ fn extract_services(ctx: &ExtractionContext<'_>) -> Services {
 
     // From container service definitions (docker-compose)
     for container in &ctx.containers {
-        for container_service in &container.services {
-            if let Some(image) = &container_service.image {
+        for container_service in container.services() {
+            if let Some(image) = container_service.image() {
                 let (name, version) = parse_image_tag(image);
                 services_map.entry(name.clone()).or_insert(Service {
                     name,
@@ -567,12 +567,12 @@ fn extract_environment(ctx: &ExtractionContext<'_>) -> HashMap<String, String> {
 
     // From CI/CD global environment
     for cicd_file in &ctx.cicd {
-        env.extend(cicd_file.env.clone());
+        env.extend(cicd_file.env().clone());
     }
 
     // From container environment
     for container in &ctx.containers {
-        env.extend(container.environment.clone());
+        env.extend(container.environment().clone());
     }
 
     env
