@@ -42,8 +42,8 @@ pub struct RepositoryService {
 impl RepositoryService {
     pub fn new(config: &Config) -> Self {
         Self {
-            repos_base_path: PathBuf::from(&config.repos_base_path),
-            domain: config.domain.clone(),
+            repos_base_path: PathBuf::from(config.repos_base_path()),
+            domain: config.domain().to_owned(),
         }
     }
 

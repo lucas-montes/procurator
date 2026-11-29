@@ -9,13 +9,32 @@ use std::path::Path;
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Database connection URL (e.g. `sqlite:///var/lib/procurator-repohub/repohub.db`).
-    pub database_url: String,
+    database_url: String,
     /// Bind address, e.g. `0.0.0.0:8083`.
-    pub bind_address: String,
+    bind_address: String,
     /// Domain used to render SSH/repo URLs (see `services/repository_service.rs`).
-    pub domain: String,
+    domain: String,
     /// Where bare git repositories are served from (git-server root).
-    pub repos_base_path: String,
+    repos_base_path: String,
+}
+
+impl Config {
+    #[must_use]
+    pub fn database_url(&self) -> &str {
+        &self.database_url
+    }
+    #[must_use]
+    pub fn bind_address(&self) -> &str {
+        &self.bind_address
+    }
+    #[must_use]
+    pub fn repos_base_path(&self) -> &str {
+        &self.repos_base_path
+    }
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
 }
 
 /// Concrete config errors. Why: no `anyhow`, callers match on variants.

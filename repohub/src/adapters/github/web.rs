@@ -91,27 +91,27 @@ struct ConfigurationTemplate {
 
 #[derive(Template)]
 #[template(path = "agents.html")]
-struct AgentsTemplate {
+struct AgentsTemplate<'a> {
     username: String,
-    project_name: String,
+    project_name: &'a str,
     agents: Vec<AgentView>,
     runs: Vec<RunView>,
 }
 
 #[derive(Template)]
 #[template(path = "documentation.html")]
-struct DocumentationTemplate {
+struct DocumentationTemplate<'a> {
     username: String,
-    project_name: String,
+    project_name: &'a str,
     sources: Vec<DocSourceView>,
     documents: Vec<DocumentView>,
 }
 
 #[derive(Template)]
 #[template(path = "stats.html")]
-struct StatsTemplate {
+struct StatsTemplate<'a> {
     username: String,
-    project_name: String,
+    project_name: &'a str,
     kpis: Vec<KpiView>,
     build_series: Vec<ChartPoint>,
     failure_series: Vec<ChartPoint>,
@@ -122,9 +122,9 @@ struct StatsTemplate {
 
 #[derive(Template)]
 #[template(path = "milestones.html")]
-struct MilestonesTemplate {
+struct MilestonesTemplate<'a> {
     username: String,
-    project_name: String,
+    project_name: &'a str,
     milestones: Vec<MilestoneView>,
 }
 
@@ -206,11 +206,11 @@ async fn index(State(state): State<GithubAppState>) -> impl IntoResponse {
     match state.db.list_users().await {
         Ok(users) => {
             let users: Vec<User> = users.into_iter().map(User::from).collect();
-            HtmlTemplate(IndexTemplate { users }).into_response()
+            HtmlTemplate::new(IndexTemplate { users }).into_response()
         }
         Err(e) => {
             tracing::error!("Failed to list users: {}", e);
-            HtmlTemplate(NotImplementedTemplate {
+            HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Error".to_string(),
                 description: format!("Failed to list users: {}", e),
                 back_url: "/".to_string(),
@@ -226,11 +226,11 @@ async fn create_user(
 ) -> impl IntoResponse {
     match state
         .db
-        .create_user(&req.username, req.email.as_deref())
+        .create_user(&req.username(), req.email().as_deref())
         .await
     {
         Ok(id) => {
-            tracing::info!(user_id = id, username = req.username, "User created");
+            tracing::info!(user_id = id, username = req.username(), "User created");
             (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
         }
         Err(e) => {
@@ -252,7 +252,7 @@ async fn user(
         Ok(user) => User::from(user),
         Err(e) => {
             tracing::error!("Failed to get user '{}': {}", username, e);
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -261,14 +261,14 @@ async fn user(
         }
     };
 
-    match state.db.list_projects_by_owner(user.id).await {
+    match state.db.list_projects_by_owner(user.id()).await {
         Ok(projects) => {
             let projects: Vec<Project> = projects.into_iter().map(Project::from).collect();
-            HtmlTemplate(UserTemplate { user, projects }).into_response()
+            HtmlTemplate::new(UserTemplate { user, projects }).into_response()
         }
         Err(e) => {
             tracing::error!("Failed to list projects for user '{}': {}", username, e);
-            HtmlTemplate(NotImplementedTemplate {
+            HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Error".to_string(),
                 description: format!("Failed to list projects: {}", e),
                 back_url: "/".to_string(),
@@ -292,14 +292,14 @@ async fn create_project(
 
     match state
         .db
-        .create_project(&req.name, user.id, req.description.as_deref())
+        .create_project(&req.name(), user.id(), req.description().as_deref())
         .await
     {
         Ok(id) => {
             tracing::info!(
                 project_id = id,
                 owner = username,
-                project_name = req.name,
+                project_name = req.name(),
                 "Project created"
             );
             (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
@@ -323,7 +323,7 @@ async fn project(
         Ok(user) => user,
         Err(error) => {
             tracing::error!(username, project_name, %error, "Failed to get user");
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -332,11 +332,11 @@ async fn project(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => Project::from(project),
         Err(error) => {
             tracing::error!(username, project_name, %error, "Failed to get project");
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -345,10 +345,10 @@ async fn project(
         }
     };
 
-    match state.db.list_repositories_by_project(project.id).await {
+    match state.db.list_repositories_by_project(project.id()).await {
         Ok(repos) => {
             let repositories: Vec<Repository> = repos.into_iter().map(Repository::from).collect();
-            HtmlTemplate(ProjectTemplate {
+            HtmlTemplate::new(ProjectTemplate {
                 username,
                 project,
                 repositories,
@@ -357,7 +357,7 @@ async fn project(
         }
         Err(error) => {
             tracing::error!(username, project_name, %error, "Failed to list repositories");
-            HtmlTemplate(NotImplementedTemplate {
+            HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Error".to_string(),
                 description: format!("Failed to list repositories: {}", error),
                 back_url: format!("/{}", username),
@@ -379,7 +379,7 @@ async fn create_repository(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(e) => {
             return (StatusCode::NOT_FOUND, format!("Project not found: {}", e)).into_response();
@@ -388,8 +388,8 @@ async fn create_repository(
 
     let git_url = match state.repo_service.create_or_clone_repository(
         &username,
-        &req.name,
-        req.git_url.as_deref(),
+        &req.name(),
+        req.git_url().as_deref(),
     ) {
         Ok(url) => url,
         Err(e) => {
@@ -404,14 +404,14 @@ async fn create_repository(
 
     match state
         .db
-        .create_repository(project.id, &req.name, &git_url)
+        .create_repository(project.id(), &req.name(), &git_url)
         .await
     {
         Ok(id) => {
             tracing::info!(
                 repo_id = id,
                 project = project_name,
-                repo_name = req.name,
+                repo_name = req.name(),
                 "Repository created"
             );
             (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
@@ -434,7 +434,7 @@ async fn configuration(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -443,10 +443,10 @@ async fn configuration(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -455,7 +455,7 @@ async fn configuration(
         }
     };
 
-    let repositories = match state.db.list_repositories_by_project(project.id).await {
+    let repositories = match state.db.list_repositories_by_project(project.id()).await {
         Ok(repos) => repos.into_iter().map(Repository::from).collect::<Vec<_>>(),
         Err(_error) => Vec::new(),
     };
@@ -463,7 +463,7 @@ async fn configuration(
     let repositories_json =
         serde_json::to_string(&repositories).unwrap_or_else(|_| "[]".to_string());
 
-    HtmlTemplate(ConfigurationTemplate {
+    HtmlTemplate::new(ConfigurationTemplate {
         username,
         project_name,
         repositories: repositories.clone(),
@@ -483,7 +483,7 @@ async fn save_configuration(
         "Saving project configuration"
     );
 
-    tracing::debug!(config = ?req.configuration, "Received configuration");
+    tracing::debug!(config = ?req.configuration(), "Received configuration");
 
     (StatusCode::OK, Json(serde_json::json!({ "success": true }))).into_response()
 }
@@ -492,7 +492,7 @@ async fn testing(
     State(_state): State<GithubAppState>,
     Path((username, project)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    HtmlTemplate(NotImplementedTemplate {
+    HtmlTemplate::new(NotImplementedTemplate {
 		feature: "E2E Testing & Monitoring".to_string(),
 		description: "Define and run end-to-end tests across all services in this project. Monitor performance, measure service health, and validate integration points.".to_string(),
 		back_url: format!("/{}/{}", username, project),
@@ -506,7 +506,7 @@ async fn agents(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -515,10 +515,10 @@ async fn agents(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -572,9 +572,9 @@ async fn agents(
         },
     ];
 
-    HtmlTemplate(AgentsTemplate {
+    HtmlTemplate::new(AgentsTemplate {
         username,
-        project_name: project.name,
+        project_name: project.name(),
         agents,
         runs,
     })
@@ -588,7 +588,7 @@ async fn documentation(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -597,10 +597,10 @@ async fn documentation(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -651,9 +651,9 @@ async fn documentation(
         },
     ];
 
-    HtmlTemplate(DocumentationTemplate {
+    HtmlTemplate::new(DocumentationTemplate {
         username,
-        project_name: project.name,
+        project_name: project.name(),
         sources,
         documents,
     })
@@ -667,7 +667,7 @@ async fn stats(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -676,10 +676,10 @@ async fn stats(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -842,9 +842,9 @@ async fn stats(
         },
     ];
 
-    HtmlTemplate(StatsTemplate {
+    HtmlTemplate::new(StatsTemplate {
         username,
-        project_name: project.name,
+        project_name: project.name(),
         kpis,
         build_series,
         failure_series,
@@ -862,7 +862,7 @@ async fn milestones(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -871,10 +871,10 @@ async fn milestones(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -907,9 +907,9 @@ async fn milestones(
         },
     ];
 
-    HtmlTemplate(MilestonesTemplate {
+    HtmlTemplate::new(MilestonesTemplate {
         username,
-        project_name: project.name,
+        project_name: project.name(),
         milestones,
     })
     .into_response()
@@ -923,7 +923,7 @@ async fn repo_flake(
         .repo_service
         .parse_flake_metadata(&username, &repo_name);
 
-    HtmlTemplate(FlakeTemplate {
+    HtmlTemplate::new(FlakeTemplate {
         username,
         project_name,
         repo_name,
@@ -935,7 +935,7 @@ async fn builds(
     State(_state): State<GithubAppState>,
     Path((username, project, repo, _id)): Path<(String, String, String, i64)>,
 ) -> impl IntoResponse {
-    HtmlTemplate(NotImplementedTemplate {
+    HtmlTemplate::new(NotImplementedTemplate {
 		feature: "Build Details".to_string(),
 		description: "View build logs, status, and artifacts. This will integrate with the CI service to display build information.".to_string(),
 		back_url: format!("/{}/{}/{}", username, project, repo),
@@ -949,7 +949,7 @@ async fn repo(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found".to_string(),
                 description: format!("User '{}' not found", username),
                 back_url: "/".to_string(),
@@ -958,10 +958,10 @@ async fn repo(
         }
     };
 
-    let project = match state.db.get_project(user.id, &project_name).await {
+    let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(_error) => {
-            return HtmlTemplate(NotImplementedTemplate {
+            return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found".to_string(),
                 description: format!("Project '{}' not found", project_name),
                 back_url: format!("/{}", username),
@@ -970,10 +970,10 @@ async fn repo(
         }
     };
 
-    match state.db.get_repository(project.id, &repo_name).await {
+    match state.db.get_repository(project.id(), &repo_name).await {
         Ok(repo) => {
             let repo = Repository::from(repo);
-            HtmlTemplate(RepositoryTemplate {
+            HtmlTemplate::new(RepositoryTemplate {
                 username,
                 project_name,
                 repo,
@@ -982,7 +982,7 @@ async fn repo(
         }
         Err(_error) => {
             tracing::error!("Failed to get repository: {}", repo_name);
-            HtmlTemplate(NotImplementedTemplate {
+            HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Repository Not Found".to_string(),
                 description: format!("Repository '{}' not found", repo_name),
                 back_url: format!("/{}/{}", username, project_name),

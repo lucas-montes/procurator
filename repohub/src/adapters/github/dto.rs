@@ -4,23 +4,63 @@ use crate::domain::ProjectConfiguration;
 
 #[derive(Debug, Deserialize)]
 pub struct CreateUserRequest {
-    pub username: String,
-    pub email: Option<String>,
+    username: String,
+    email: Option<String>,
+}
+
+impl CreateUserRequest {
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+    #[must_use]
+    pub fn email(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct CreateProjectRequest {
-    pub name: String,
-    pub description: Option<String>,
+    name: String,
+    description: Option<String>,
+}
+
+impl CreateProjectRequest {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
 }
 
 #[derive(Debug, Deserialize)]
 pub struct CreateRepositoryRequest {
-    pub name: String,
-    pub git_url: Option<String>,
+    name: String,
+    git_url: Option<String>,
+}
+
+impl CreateRepositoryRequest {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn git_url(&self) -> Option<&str> {
+        self.git_url.as_deref()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SaveConfigurationRequest {
-    pub configuration: ProjectConfiguration,
+    configuration: ProjectConfiguration,
+}
+
+impl SaveConfigurationRequest {
+    #[must_use]
+    pub fn configuration(&self) -> &ProjectConfiguration {
+        &self.configuration
+    }
 }

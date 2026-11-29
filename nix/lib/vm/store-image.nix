@@ -48,6 +48,7 @@
           -U 5c1e6a0e-0b5a-4d1c-9a5e-70c0a7a70e01 \
           -T 0 \
           --hard-dereference \
+          ${lib.optionalString (cfg.compression != null) "-z${cfg.compression}"} \
           --tar=f \
           "$out"
     '';
@@ -57,6 +58,16 @@ in {
       booting from a shared read-only store image (system.build.storeImage)
       with `/` on tmpfs, instead of a per-VM copy of a full root disk
     '';
+
+    compression = lib.mkOption {
+      type = lib.types.nullOr (lib.types.enum ["lz4" "lz4hc" "zstd"]);
+      default = "lz4hc";
+      description = ''
+        erofs compression of the store image, or null for none. lz4hc
+        reads fastest; zstd is a few percent smaller. Both shrink the image
+        by about a third.
+      '';
+    };
 
     writable = lib.mkOption {
       type = lib.types.bool;
@@ -70,6 +81,9 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    # A read-only store never runs Nix: leaving it out saves ~90 MiB.
+    nix.enable = lib.mkDefault cfg.writable;
+
     fileSystems = {
       "/" = {
         device = "tmpfs";

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{{ project.name }} - {{ username }} - Repohub{% endblock %}
+{% block title %}{{ project.name() }} - {{ username }} - Repohub{% endblock %}
 
 {% block content %}
 <div class="breadcrumb">
@@ -8,12 +8,12 @@
     <span>/</span>
     <a href="/{{ username }}">{{ username }}</a>
     <span>/</span>
-    <span>{{ project.name }}</span>
+    <span>{{ project.name() }}</span>
 </div>
 
 <div class="card" style="padding: 1.75rem;">
     <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1.5rem; flex-wrap: wrap;">
-        <h2>📦 {{ project.name }}</h2>
+        <h2>📦 {{ project.name() }}</h2>
         <div style="display: flex; flex-direction: column; gap: 0.5rem; min-width: 360px; flex: 1; max-width: 520px;">
             <label for="clone-url" class="meta" style="font-weight: 600;">Clone URL</label>
             <div style="display: flex; gap: 0.75rem; align-items: center;">
@@ -22,43 +22,43 @@
             </div>
         </div>
     </div>
-    {% match project.description %}
+    {% match project.description() %}
         {% when Some with (desc) %}
             <p>{{ desc }}</p>
         {% when None %}
     {% endmatch %}
     <p class="meta">
-        <span class="meta-item">Created {{ project.created_at }}</span>
+        <span class="meta-item">Created {{ project.created_at() }}</span>
     </p>
 </div>
 
 <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; margin-bottom: 1.75rem;">
-    <a href="/{{ username }}/{{ project.name }}/configuration" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
+    <a href="/{{ username }}/{{ project.name() }}/configuration" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
         <h3>⚙️ Configuration</h3>
         <p class="meta">Manage infrastructure and settings</p>
     </a>
 
-    <a href="/{{ username }}/{{ project.name }}/testing" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
+    <a href="/{{ username }}/{{ project.name() }}/testing" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
         <h3>🧪 Testing</h3>
         <p class="meta">E2E testing and monitoring</p>
     </a>
 
-    <a href="/{{ username }}/{{ project.name }}/agents" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
+    <a href="/{{ username }}/{{ project.name() }}/agents" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
         <h3>🤖 Agents</h3>
         <p class="meta">Automation, bots, and workflows</p>
     </a>
 
-    <a href="/{{ username }}/{{ project.name }}/documentation" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
+    <a href="/{{ username }}/{{ project.name() }}/documentation" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
         <h3>📖 Documentation</h3>
         <p class="meta">Specs, guides, and reference</p>
     </a>
 
-    <a href="/{{ username }}/{{ project.name }}/stats" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
+    <a href="/{{ username }}/{{ project.name() }}/stats" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
         <h3>📊 Stats</h3>
         <p class="meta">Usage, builds, and activity</p>
     </a>
 
-    <a href="/{{ username }}/{{ project.name }}/milestones" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
+    <a href="/{{ username }}/{{ project.name() }}/milestones" class="card" style="text-decoration: none; color: inherit; min-height: 140px; display: flex; flex-direction: column; justify-content: center; padding: 1.5rem;">
         <h3>🏁 Milestones</h3>
         <p class="meta">Roadmap and delivery targets</p>
     </a>
@@ -92,12 +92,12 @@
         {% for repo in repositories %}
         <div class="list-item">
             <h3>
-                <a href="/{{ username }}/{{ project.name }}/{{ repo.name }}">{{ repo.name }}</a>
+                <a href="/{{ username }}/{{ project.name() }}/{{ repo.name() }}">{{ repo.name() }}</a>
             </h3>
-            <p><code>{{ repo.git_url }}</code></p>
+            <p><code>{{ repo.git_url() }}</code></p>
             <p class="meta">
-                <span class="meta-item">Added {{ repo.created_at }}</span>
-                <a href="/{{ username }}/{{ project.name }}/{{ repo.name }}/flake" style="margin-left: 1rem;">View Flake</a>
+                <span class="meta-item">Added {{ repo.created_at() }}</span>
+                <a href="/{{ username }}/{{ project.name() }}/{{ repo.name() }}/flake" style="margin-left: 1rem;">View Flake</a>
             </p>
         </div>
         {% endfor %}
@@ -166,7 +166,7 @@ git@gitlab.com:user/worker-service.git" style="font-family: monospace;"></textar
 
 <script>
     const username = "{{ username }}";
-    const projectName = "{{ project.name }}";
+    const projectName = "{{ project.name() }}";
     const cloneUrlInput = document.getElementById('clone-url');
     if (cloneUrlInput) {
         const host = window.location.hostname || 'localhost';

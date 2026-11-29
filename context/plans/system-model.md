@@ -226,10 +226,19 @@ dependencies.
   - Verify: by hand; `pcr cp status` against the inner control plane shows its worker.
   - Context synchronization: pending
 
+- [ ] T16: `mkVm: smaller images` (status:in-review, waiting for user approval)
+  - Task ID: T16
+  - Scope: In — `nix/lib/vm/base.nix`: the `profiles/minimal.nix` settings, no nixpkgs source in the VM (`nixpkgs.flake.setNixPath`/`setFlakeRegistry`), no installer tools (`nixos-rebuild-ng` pulls Python); all `mkDefault`. `nix/lib/vm/store-image.nix`: `storeImage.compression` (default `lz4hc`) passed to `mkfs.erofs`; `nix.enable` defaults to false for a read-only store image. `vm-eval` asserts these. Out — trimmed kernel modules, the perlless profile, full-disk padding.
+  - Dependencies: T01
+  - Done when: hello-python boots and answers `/health` in all three root modes (full disk, store image, writable store image) and the store image is at most half its previous size (1.07 GiB).
+  - Verify: `nix build .#checks.x86_64-linux.vm-eval`; by hand, boot hello-python through its generated runner per mode with a probe unit that curls `/health` and writes to the serial log.
+  - Evidence (2026-11-29): `vm-eval` and `deployment-fast` pass. hello-python booted through its generated runner (cloud-hypervisor 52, user in `kvm`, no network) with a probe unit: full disk (ext4, `nix-store --add` ok), store image (erofs, Nix off), writable store image (overlay, `nix-store --add` ok); `/health` answered in each, guest uptime 3.3–3.9 s. Sizes before → after: empty-VM closure 1.1 GiB → 718 MiB; hello-python store image 1.07 GiB → 443 MiB; full disk 3.05 GiB → 1.8 GiB apparent (447 → 366 MiB zstd). One image build with dependencies cached: store ~14 s, full disk ~29 s (runs a QEMU VM). Not run: `sudo nix run .#runVm` (root, `br0`).
+  - Context synchronization: synced (`nix/README.md` modules/options/size table, `context/specs/system-model.md` store-image row)
+
 - [ ] T15: `Validation and cleanup` (status:todo)
   - Task ID: T15
   - Scope: In — run the full validation, remove format 1 if every user moved to `procuratorRelease` (else record why it stays), apply the context sync list, promote the final schema to current-state context and delete this plan. Out — new features.
-  - Dependencies: T01–T14
+  - Dependencies: T01–T14, T16
   - Done when: every acceptance criterion is checked with evidence and context matches the code.
   - Verify: the commands under "Full validation".
   - Context synchronization: pending

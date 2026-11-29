@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}{{ repo.name }} - {{ project_name }} - {{ username }} - Repohub{% endblock %}
+{% block title %}{{ repo.name() }} - {{ project_name }} - {{ username }} - Repohub{% endblock %}
 
 {% block content %}
 <div class="breadcrumb">
@@ -10,19 +10,19 @@
     <span>/</span>
     <a href="/{{ username }}/{{ project_name }}">{{ project_name }}</a>
     <span>/</span>
-    <span>{{ repo.name }}</span>
+    <span>{{ repo.name() }}</span>
 </div>
 
 <div class="card">
-    <h2>📘 {{ repo.name }}</h2>
-    <p><code>{{ repo.git_url }}</code></p>
+    <h2>📘 {{ repo.name() }}</h2>
+    <p><code>{{ repo.git_url() }}</code></p>
     <p class="meta">
-        <span class="meta-item">Added {{ repo.created_at }}</span>
+        <span class="meta-item">Added {{ repo.created_at() }}</span>
     </p>
 </div>
 
 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
-    <a href="/{{ username }}/{{ project_name }}/{{ repo.name }}/flake" class="card" style="text-decoration: none; color: inherit;">
+    <a href="/{{ username }}/{{ project_name }}/{{ repo.name() }}/flake" class="card" style="text-decoration: none; color: inherit;">
         <h3>❄️ Nix Flake</h3>
         <p class="meta">View flake configuration and dependencies</p>
     </a>
@@ -36,7 +36,7 @@
 <div class="card" style="margin-top: 1rem;">
     <h3>🧪 Gerrit</h3>
     <p class="meta">Open the Gerrit workflow for this repository.</p>
-    <a href="/gerrit/{{ username }}/{{ project_name }}/{{ repo.name }}/changes/ui">
+    <a href="/gerrit/{{ username }}/{{ project_name }}/{{ repo.name() }}/changes/ui">
         <button type="button">Open Gerrit Changes</button>
     </a>
 </div>

@@ -3,9 +3,7 @@ use crate::{
     application::gerrit::{
         ChangeCommandPort, ChangeQueryPort, ChangeSummary, PolicyPort, ReviewError,
     },
-    domain::{
-        Approval, ApprovalRecord, Change, ChangeStatus, PatchSet, PatchSetKind, ReviewPolicy,
-    },
+    domain::{Approval, ApprovalRecord, Change, PatchSet, PatchSetKind, ReviewPolicy},
 };
 
 #[derive(Clone)]
@@ -27,18 +25,6 @@ impl SqliteReviewRepository {
         }
     }
 
-    fn parse_change_status(value: &str) -> Result<ChangeStatus, ReviewError> {
-        match value {
-            "New" => Ok(ChangeStatus::New),
-            "Merged" => Ok(ChangeStatus::Merged),
-            "Abandoned" => Ok(ChangeStatus::Abandoned),
-            _ => Err(ReviewError::Storage(format!(
-                "Unknown review change status '{}'",
-                value
-            ))),
-        }
-    }
-
     fn patch_set_kind_as_str(kind: &PatchSetKind) -> &'static str {
         match kind {
             PatchSetKind::RefUpload => "RefUpload",
@@ -54,22 +40,16 @@ impl ChangeCommandPort for SqliteReviewRepository {
         patch_set: PatchSet,
     ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a {
         async move {
-            let status = match change.status {
-                ChangeStatus::New => "New",
-                ChangeStatus::Merged => "Merged",
-                ChangeStatus::Abandoned => "Abandoned",
-            };
-
             let change_id = self
                 .db
                 .create_review_change(
-                    change.repository_id,
-                    &change.change_key,
-                    &change.target_branch,
-                    &change.subject,
-                    change.owner_user_id,
-                    status,
-                    change.current_patch_set,
+                    change.repository_id(),
+                    change.change_key(),
+                    change.target_branch(),
+                    change.subject(),
+                    change.owner_user_id(),
+                    change.status().as_str(),
+                    change.current_patch_set(),
                 )
                 .await
                 .map_err(Self::map_db_error)?;
@@ -77,18 +57,15 @@ impl ChangeCommandPort for SqliteReviewRepository {
             self.db
                 .append_review_patch_set(
                     change_id,
-                    patch_set.number,
-                    &patch_set.revision,
-                    Self::patch_set_kind_as_str(&patch_set.kind),
-                    patch_set.uploader_user_id,
+                    patch_set.number(),
+                    patch_set.revision(),
+                    Self::patch_set_kind_as_str(patch_set.kind()),
+                    patch_set.uploader_user_id(),
                 )
                 .await
                 .map_err(Self::map_db_error)?;
 
-            Ok(Change {
-                id: change_id,
-                ..change
-            })
+            Ok(change.with_id(change_id))
         }
     }
 
@@ -99,11 +76,11 @@ impl ChangeCommandPort for SqliteReviewRepository {
         async move {
             self.db
                 .append_review_patch_set(
-                    patch_set.change_id,
-                    patch_set.number,
-                    &patch_set.revision,
-                    Self::patch_set_kind_as_str(&patch_set.kind),
-                    patch_set.uploader_user_id,
+                    patch_set.change_id(),
+                    patch_set.number(),
+                    patch_set.revision(),
+                    Self::patch_set_kind_as_str(patch_set.kind()),
+                    patch_set.uploader_user_id(),
                 )
                 .await
                 .map_err(Self::map_db_error)
@@ -119,9 +96,9 @@ impl ChangeCommandPort for SqliteReviewRepository {
             self.db
                 .upsert_review_approval(
                     change_id,
-                    vote.user_id,
-                    &vote.approval.label,
-                    vote.approval.value,
+                    vote.user_id(),
+                    vote.approval().label(),
+                    vote.approval().value(),
                 )
                 .await
                 .map_err(Self::map_db_error)
@@ -154,16 +131,7 @@ impl ChangeQueryPort for SqliteReviewRepository {
                 .await
                 .map_err(Self::map_db_error)?;
 
-            Ok(Change {
-                id: row.id,
-                repository_id: row.repository_id,
-                change_key: row.change_key,
-                target_branch: row.target_branch,
-                subject: row.subject,
-                owner_user_id: row.owner_user_id,
-                status: Self::parse_change_status(&row.status)?,
-                current_patch_set: row.current_patch_set,
-            })
+            Change::try_from(row).map_err(|error| ReviewError::Storage(error.to_string()))
         }
     }
 
@@ -178,21 +146,7 @@ impl ChangeQueryPort for SqliteReviewRepository {
                 .await
                 .map_err(Self::map_db_error)?;
 
-            Ok(rows
-                .into_iter()
-                .map(|row| ChangeSummary {
-                    id: row.id,
-                    repository_id: row.repository_id,
-                    change_key: row.change_key,
-                    target_branch: row.target_branch,
-                    subject: row.subject,
-                    owner_user_id: row.owner_user_id,
-                    status: row.status,
-                    current_patch_set: row.current_patch_set,
-                    created_at: row.created_at,
-                    updated_at: row.updated_at,
-                })
-                .collect())
+            Ok(rows.into_iter().map(ChangeSummary::from).collect())
         }
     }
 
@@ -207,18 +161,7 @@ impl ChangeQueryPort for SqliteReviewRepository {
                 .await
                 .map_err(Self::map_db_error)?;
 
-            let approvals = rows
-                .into_iter()
-                .map(|row| ApprovalRecord {
-                    user_id: row.user_id,
-                    approval: Approval {
-                        label: row.label,
-                        value: row.value,
-                    },
-                })
-                .collect();
-
-            Ok(approvals)
+            Ok(rows.into_iter().map(ApprovalRecord::from).collect())
         }
     }
 }
@@ -241,17 +184,17 @@ impl PolicyPort for SqliteReviewRepository {
                 .await
                 .map_err(Self::map_db_error)?
             {
-                return serde_json::from_str::<ReviewPolicy>(&repository_policy.policy_json)
+                return serde_json::from_str::<ReviewPolicy>(&repository_policy.policy_json())
                     .map_err(|error| ReviewError::Storage(error.to_string()));
             }
 
             if let Some(project_policy) = self
                 .db
-                .get_review_policy_override("project", repo.project_id)
+                .get_review_policy_override("project", repo.project_id())
                 .await
                 .map_err(Self::map_db_error)?
             {
-                return serde_json::from_str::<ReviewPolicy>(&project_policy.policy_json)
+                return serde_json::from_str::<ReviewPolicy>(&project_policy.policy_json())
                     .map_err(|error| ReviewError::Storage(error.to_string()));
             }
 
@@ -261,7 +204,7 @@ impl PolicyPort for SqliteReviewRepository {
                 .await
                 .map_err(Self::map_db_error)?
             {
-                return serde_json::from_str::<ReviewPolicy>(&global_policy.policy_json)
+                return serde_json::from_str::<ReviewPolicy>(&global_policy.policy_json())
                     .map_err(|error| ReviewError::Storage(error.to_string()));
             }
 
@@ -275,14 +218,17 @@ impl PolicyPort for SqliteReviewRepository {
         approval: &'a Approval,
     ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a {
         async move {
-            let definition = policy.label_definition(&approval.label).ok_or_else(|| {
-                ReviewError::PolicyViolation(format!("Unknown label: {}", approval.label))
+            let definition = policy.label_definition(&approval.label()).ok_or_else(|| {
+                ReviewError::PolicyViolation(format!("Unknown label: {}", approval.label()))
             })?;
 
-            if approval.value < definition.min || approval.value > definition.max {
+            if approval.value() < definition.min() || approval.value() > definition.max() {
                 return Err(ReviewError::PolicyViolation(format!(
                     "Vote {} for label {} is out of range [{}..{}]",
-                    approval.value, approval.label, definition.min, definition.max
+                    approval.value(),
+                    approval.label(),
+                    definition.min(),
+                    definition.max()
                 )));
             }
 

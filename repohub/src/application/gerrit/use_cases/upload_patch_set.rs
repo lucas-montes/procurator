@@ -5,10 +5,27 @@ use crate::{
 
 #[derive(Debug, Clone)]
 pub struct UploadPatchSetInput {
-    pub change_id: i64,
-    pub revision: String,
-    pub uploader_user_id: i64,
-    pub kind: crate::domain::PatchSetKind,
+    change_id: i64,
+    revision: String,
+    uploader_user_id: i64,
+    kind: crate::domain::PatchSetKind,
+}
+
+impl UploadPatchSetInput {
+    #[must_use]
+    pub fn new(
+        change_id: i64,
+        revision: String,
+        uploader_user_id: i64,
+        kind: crate::domain::PatchSetKind,
+    ) -> Self {
+        Self {
+            change_id,
+            revision,
+            uploader_user_id,
+            kind,
+        }
+    }
 }
 
 pub struct UploadPatchSet<'handler, C, Q>
@@ -35,13 +52,13 @@ where
     pub async fn execute(&self, input: UploadPatchSetInput) -> Result<(), ReviewError> {
         let change = self.query_port.get_change(input.change_id).await?;
 
-        let patch_set = PatchSet {
-            change_id: input.change_id,
-            number: change.current_patch_set + 1,
-            revision: input.revision,
-            kind: input.kind,
-            uploader_user_id: input.uploader_user_id,
-        };
+        let patch_set = PatchSet::new(
+            input.change_id,
+            change.current_patch_set() + 1,
+            input.revision,
+            input.kind,
+            input.uploader_user_id,
+        );
 
         self.command_port.append_patch_set(patch_set).await
     }

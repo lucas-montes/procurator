@@ -14,7 +14,7 @@ use crate::{
         ChangeCommandPort, ChangeQueryPort, CreateChange, CreateChangeInput, PolicyPort,
         UploadPatchSet, UploadPatchSetInput, VoteOnChange, VoteOnChangeInput,
     },
-    domain::{ChangeStatus, PatchSetKind, SubmitReadiness},
+    domain::{PatchSetKind, SubmitReadiness},
 };
 
 use super::dto::{
@@ -68,7 +68,7 @@ async fn resolve_repo_for_user_project(
 
     let project = state
         .db
-        .get_project(user.id, project_name)
+        .get_project(user.id(), project_name)
         .await
         .map_err(|_| {
             (
@@ -80,7 +80,7 @@ async fn resolve_repo_for_user_project(
 
     state
         .db
-        .get_repository(project.id, repo_name)
+        .get_repository(project.id(), repo_name)
         .await
         .map_err(|_| {
             (
@@ -113,32 +113,8 @@ async fn load_change_dtos(
     review_repo
         .list_changes_by_repository(repository_id)
         .await
-        .map(|changes| {
-            changes
-                .into_iter()
-                .map(|change| ChangeDto {
-                    id: change.id,
-                    repository_id: change.repository_id,
-                    change_key: change.change_key,
-                    target_branch: change.target_branch,
-                    subject: change.subject,
-                    owner_user_id: change.owner_user_id,
-                    status: change.status,
-                    current_patch_set: change.current_patch_set,
-                    created_at: change.created_at,
-                    updated_at: change.updated_at,
-                })
-                .collect()
-        })
+        .map(|changes| changes.into_iter().map(ChangeDto::from).collect())
         .map_err(|error| format!("Failed to list changes: {}", error))
-}
-
-fn map_change_status(status: ChangeStatus) -> String {
-    match status {
-        ChangeStatus::New => "New".to_string(),
-        ChangeStatus::Merged => "Merged".to_string(),
-        ChangeStatus::Abandoned => "Abandoned".to_string(),
-    }
 }
 
 async fn compute_submit_readiness(
@@ -151,7 +127,7 @@ async fn compute_submit_readiness(
         .map_err(|error| format!("Change not found: {}", error))?;
 
     let policy = review_repo
-        .get_policy_for_repository(change.repository_id)
+        .get_policy_for_repository(change.repository_id())
         .await
         .map_err(|error| format!("Failed to resolve policy: {}", error))?;
 
@@ -173,7 +149,7 @@ async fn load_change_detail(
         .await
         .map_err(|error| format!("Change not found: {}", error))?;
 
-    if change.repository_id != repository_id {
+    if change.repository_id() != repository_id {
         return Err("Change does not belong to repository".to_string());
     }
 
@@ -184,38 +160,20 @@ async fn load_change_detail(
 
     let readiness = compute_submit_readiness(review_repo, change_id).await?;
 
-    let approval_dtos = approvals
-        .into_iter()
-        .map(|record| ApprovalDto {
-            user_id: record.user_id,
-            label: record.approval.label,
-            value: record.approval.value,
-        })
-        .collect::<Vec<_>>();
+    let approval_dtos = approvals.into_iter().map(ApprovalDto::from).collect();
 
-    let readiness_checks = readiness
-        .checks
+    let (readiness_ready, checks) = readiness.into_raw();
+    let readiness_checks = checks
         .into_iter()
-        .map(|(name, passed)| ReadinessCheckDto { name, passed })
-        .collect::<Vec<_>>();
+        .map(|(name, passed)| ReadinessCheckDto::new(name, passed))
+        .collect();
 
-    Ok(ChangeDetailDto {
-        change: ChangeDto {
-            id: change.id,
-            repository_id: change.repository_id,
-            change_key: change.change_key,
-            target_branch: change.target_branch,
-            subject: change.subject,
-            owner_user_id: change.owner_user_id,
-            status: map_change_status(change.status),
-            current_patch_set: change.current_patch_set,
-            created_at: "-".to_string(),
-            updated_at: "-".to_string(),
-        },
-        approvals: approval_dtos,
-        readiness_ready: readiness.ready,
+    Ok(ChangeDetailDto::new(
+        ChangeDto::from(change),
+        approval_dtos,
+        readiness_ready,
         readiness_checks,
-    })
+    ))
 }
 
 async fn create_change(
@@ -243,15 +201,16 @@ async fn create_change(
     let review_repo = SqliteReviewRepository::new(state.db.clone());
     let use_case = CreateChange::new(&review_repo);
 
-    let input = CreateChangeInput {
-        repository_id: repo.id,
-        change_key: req.change_key.unwrap_or_else(|| gen_change_key(owner.id)),
-        target_branch: req.target_branch,
-        subject: req.subject,
-        owner_user_id: owner.id,
-        revision: req.revision,
-        kind: parse_patch_kind(req.kind.as_deref()),
-    };
+    let (subject, target_branch, revision, change_key, kind) = req.into_raw();
+    let input = CreateChangeInput::new(
+        repo.id(),
+        change_key.unwrap_or_else(|| gen_change_key(owner.id())),
+        target_branch,
+        subject,
+        owner.id(),
+        revision,
+        parse_patch_kind(kind.as_deref()),
+    );
 
     match use_case.execute(input).await {
         Ok(change) => (StatusCode::CREATED, Json(change)).into_response(),
@@ -274,7 +233,7 @@ async fn list_changes(
         };
 
     let review_repo = SqliteReviewRepository::new(state.db.clone());
-    match load_change_dtos(&review_repo, repo.id).await {
+    match load_change_dtos(&review_repo, repo.id()).await {
         Ok(changes) => (StatusCode::OK, Json(changes)).into_response(),
         Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     }
@@ -291,12 +250,12 @@ async fn changes_ui(
         };
 
     let review_repo = SqliteReviewRepository::new(state.db.clone());
-    let changes = match load_change_dtos(&review_repo, repo.id).await {
+    let changes = match load_change_dtos(&review_repo, repo.id()).await {
         Ok(changes) => changes,
         Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
     };
 
-    HtmlTemplate(GerritChangesTemplate {
+    HtmlTemplate::new(GerritChangesTemplate {
         username,
         project_name,
         repo_name,
@@ -316,12 +275,12 @@ async fn change_detail_ui(
         };
 
     let review_repo = SqliteReviewRepository::new(state.db.clone());
-    let detail = match load_change_detail(&review_repo, repo.id, change_id).await {
+    let detail = match load_change_detail(&review_repo, repo.id(), change_id).await {
         Ok(detail) => detail,
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
     };
 
-    HtmlTemplate(GerritChangeDetailTemplate {
+    HtmlTemplate::new(GerritChangeDetailTemplate {
         username,
         project_name,
         repo_name,
@@ -341,7 +300,8 @@ async fn upload_patch_set(
             Err(response) => return response,
         };
 
-    let uploader_username = req.uploader_username.unwrap_or(username);
+    let (revision, uploader_username, kind) = req.into_raw();
+    let uploader_username = uploader_username.unwrap_or(username);
     let uploader = match state.db.get_user_by_username(&uploader_username).await {
         Ok(user) => user,
         Err(error) => {
@@ -356,17 +316,17 @@ async fn upload_patch_set(
     let review_repo = SqliteReviewRepository::new(state.db.clone());
     let use_case = UploadPatchSet::new(&review_repo, &review_repo);
 
-    let input = UploadPatchSetInput {
+    let input = UploadPatchSetInput::new(
         change_id,
-        revision: req.revision,
-        uploader_user_id: uploader.id,
-        kind: parse_patch_kind(req.kind.as_deref()),
-    };
+        revision,
+        uploader.id(),
+        parse_patch_kind(kind.as_deref()),
+    );
 
     match use_case.execute(input).await {
         Ok(()) => (
             StatusCode::CREATED,
-            Json(serde_json::json!({ "ok": true, "repository_id": repo.id })),
+            Json(serde_json::json!({ "ok": true, "repository_id": repo.id() })),
         )
             .into_response(),
         Err(error) => (
@@ -388,7 +348,8 @@ async fn vote_change(
             Err(response) => return response,
         };
 
-    let reviewer = match state.db.get_user_by_username(&req.reviewer_username).await {
+    let (reviewer_username, label, value) = req.into_raw();
+    let reviewer = match state.db.get_user_by_username(&reviewer_username).await {
         Ok(user) => user,
         Err(error) => {
             return (
@@ -402,13 +363,7 @@ async fn vote_change(
     let review_repo = SqliteReviewRepository::new(state.db.clone());
     let use_case = VoteOnChange::new(&review_repo, &review_repo);
 
-    let input = VoteOnChangeInput {
-        change_id,
-        repository_id: repo.id,
-        user_id: reviewer.id,
-        label: req.label,
-        value: req.value,
-    };
+    let input = VoteOnChangeInput::new(change_id, repo.id(), reviewer.id(), label, value);
 
     match use_case.execute(input).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
@@ -450,13 +405,14 @@ async fn submit_change(
         Ok(readiness) => readiness,
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
     };
-    if !readiness.ready {
+    let (ready, checks) = readiness.into_raw();
+    if !ready {
         return (
             StatusCode::CONFLICT,
             Json(serde_json::json!({
                 "ok": false,
                 "reason": "submit requirements not met",
-                "checks": readiness.checks,
+                "checks": checks,
             })),
         )
             .into_response();

@@ -49,13 +49,13 @@
         <tbody>
             {% for change in changes %}
             <tr>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.id }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.id() }}</td>
                 <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">
-                    <a href="/gerrit/{{ username }}/{{ project_name }}/{{ repo_name }}/changes/{{ change.id }}/ui">{{ change.subject }}</a>
+                    <a href="/gerrit/{{ username }}/{{ project_name }}/{{ repo_name }}/changes/{{ change.id() }}/ui">{{ change.subject() }}</a>
                 </td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.target_branch }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.status }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.current_patch_set }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.target_branch() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.status() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.current_patch_set() }}</td>
             </tr>
             {% endfor %}
         </tbody>

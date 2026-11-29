@@ -264,9 +264,9 @@
         <div class="palette-section">
             <h3>📦 Project Services</h3>
             {% for repo in repositories %}
-            <div class="palette-item" data-type="service" data-subtype="repo" data-repo="{{ repo.name }}">
+            <div class="palette-item" data-type="service" data-subtype="repo" data-repo="{{ repo.name() }}">
                 <span class="icon">📦</span>
-                <span class="label">{{ repo.name }}</span>
+                <span class="label">{{ repo.name() }}</span>
                 <span class="badge">repo</span>
             </div>
             {% endfor %}

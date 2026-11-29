@@ -4,7 +4,13 @@ use axum::{
     response::{Html, IntoResponse, Response},
 };
 
-pub struct HtmlTemplate<T>(pub T);
+pub struct HtmlTemplate<T>(T);
+
+impl<T> HtmlTemplate<T> {
+    pub fn new(template: T) -> Self {
+        Self(template)
+    }
+}
 
 impl<T: Template> IntoResponse for HtmlTemplate<T> {
     fn into_response(self) -> Response {

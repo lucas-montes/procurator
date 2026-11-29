@@ -2,11 +2,50 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use crate::adapters::shared::database::{ReviewApprovalRow, ReviewChangeRow};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ChangeStatus {
     New,
     Merged,
     Abandoned,
+}
+
+impl ChangeStatus {
+    /// The name stored in the database and shown in the API.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::New => "New",
+            Self::Merged => "Merged",
+            Self::Abandoned => "Abandoned",
+        }
+    }
+}
+
+/// A stored change status that is none of [`ChangeStatus`].
+#[derive(Debug)]
+pub struct UnknownChangeStatus(String);
+
+impl std::fmt::Display for UnknownChangeStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Unknown review change status '{}'", self.0)
+    }
+}
+
+impl std::error::Error for UnknownChangeStatus {}
+
+impl std::str::FromStr for ChangeStatus {
+    type Err = UnknownChangeStatus;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "New" => Ok(Self::New),
+            "Merged" => Ok(Self::Merged),
+            "Abandoned" => Ok(Self::Abandoned),
+            other => Err(UnknownChangeStatus(other.to_owned())),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,31 +56,188 @@ pub enum PatchSetKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Change {
-    pub id: i64,
-    pub repository_id: i64,
-    pub change_key: String,
-    pub target_branch: String,
-    pub subject: String,
-    pub owner_user_id: i64,
-    pub status: ChangeStatus,
-    pub current_patch_set: i32,
+    id: i64,
+    repository_id: i64,
+    change_key: String,
+    target_branch: String,
+    subject: String,
+    owner_user_id: i64,
+    status: ChangeStatus,
+    current_patch_set: i32,
+}
+
+impl Change {
+    /// A new change, not stored yet (id 0), at its first patch set.
+    #[must_use]
+    pub fn open(
+        repository_id: i64,
+        change_key: String,
+        target_branch: String,
+        subject: String,
+        owner_user_id: i64,
+    ) -> Self {
+        Self {
+            id: 0,
+            repository_id,
+            change_key,
+            target_branch,
+            subject,
+            owner_user_id,
+            status: ChangeStatus::New,
+            current_patch_set: 1,
+        }
+    }
+
+    /// The same change, as stored under `id`.
+    #[must_use]
+    pub fn with_id(self, id: i64) -> Self {
+        Self { id, ..self }
+    }
+
+    /// Every field, moved out, for the conversion into its API type.
+    #[must_use]
+    pub fn into_raw(self) -> (i64, i64, String, String, String, i64, ChangeStatus, i32) {
+        (
+            self.id,
+            self.repository_id,
+            self.change_key,
+            self.target_branch,
+            self.subject,
+            self.owner_user_id,
+            self.status,
+            self.current_patch_set,
+        )
+    }
+
+    #[must_use]
+    pub fn target_branch(&self) -> &str {
+        &self.target_branch
+    }
+    #[must_use]
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+    #[must_use]
+    pub fn status(&self) -> &ChangeStatus {
+        &self.status
+    }
+    #[must_use]
+    pub fn repository_id(&self) -> i64 {
+        self.repository_id
+    }
+    #[must_use]
+    pub fn owner_user_id(&self) -> i64 {
+        self.owner_user_id
+    }
+    #[must_use]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    #[must_use]
+    pub fn current_patch_set(&self) -> i32 {
+        self.current_patch_set
+    }
+    #[must_use]
+    pub fn change_key(&self) -> &str {
+        &self.change_key
+    }
+}
+
+impl TryFrom<ReviewChangeRow> for Change {
+    type Error = UnknownChangeStatus;
+
+    fn try_from(row: ReviewChangeRow) -> Result<Self, Self::Error> {
+        let (
+            id,
+            repository_id,
+            change_key,
+            target_branch,
+            subject,
+            owner_user_id,
+            status,
+            current_patch_set,
+            _created_at,
+            _updated_at,
+        ) = row.into_raw();
+        Ok(Self {
+            id,
+            repository_id,
+            change_key,
+            target_branch,
+            subject,
+            owner_user_id,
+            status: status.parse()?,
+            current_patch_set,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PatchSet {
-    pub change_id: i64,
-    pub number: i32,
-    pub revision: String,
-    pub kind: PatchSetKind,
-    pub uploader_user_id: i64,
+    change_id: i64,
+    number: i32,
+    revision: String,
+    kind: PatchSetKind,
+    uploader_user_id: i64,
+}
+
+impl PatchSet {
+    #[must_use]
+    pub fn new(
+        change_id: i64,
+        number: i32,
+        revision: String,
+        kind: PatchSetKind,
+        uploader_user_id: i64,
+    ) -> Self {
+        Self {
+            change_id,
+            number,
+            revision,
+            kind,
+            uploader_user_id,
+        }
+    }
+
+    #[must_use]
+    pub fn uploader_user_id(&self) -> i64 {
+        self.uploader_user_id
+    }
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+    #[must_use]
+    pub fn number(&self) -> i32 {
+        self.number
+    }
+    #[must_use]
+    pub fn kind(&self) -> &PatchSetKind {
+        &self.kind
+    }
+    #[must_use]
+    pub fn change_id(&self) -> i64 {
+        self.change_id
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabelDefinition {
     name: String,
-    pub min: i32,
-    pub max: i32,
+    min: i32,
+    max: i32,
     default: i32,
+}
+
+impl LabelDefinition {
+    #[must_use]
+    pub fn min(&self) -> i32 {
+        self.min
+    }
+    #[must_use]
+    pub fn max(&self) -> i32 {
+        self.max
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,23 +304,78 @@ impl ReviewPolicy {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Approval {
-    pub label: String,
-    pub value: i32,
+    label: String,
+    value: i32,
+}
+
+impl Approval {
+    #[must_use]
+    pub fn new(label: String, value: i32) -> Self {
+        Self { label, value }
+    }
+
+    #[must_use]
+    pub fn value(&self) -> i32 {
+        self.value
+    }
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovalRecord {
-    pub user_id: i64,
-    pub approval: Approval,
+    user_id: i64,
+    approval: Approval,
+}
+
+impl ApprovalRecord {
+    #[must_use]
+    pub fn new(user_id: i64, approval: Approval) -> Self {
+        Self { user_id, approval }
+    }
+
+    /// Every field, moved out: user id, label and value.
+    #[must_use]
+    pub fn into_raw(self) -> (i64, String, i32) {
+        (self.user_id, self.approval.label, self.approval.value)
+    }
+
+    #[must_use]
+    pub fn user_id(&self) -> i64 {
+        self.user_id
+    }
+    #[must_use]
+    pub fn approval(&self) -> &Approval {
+        &self.approval
+    }
+}
+
+impl From<ReviewApprovalRow> for ApprovalRecord {
+    fn from(row: ReviewApprovalRow) -> Self {
+        let (user_id, label, value) = row.into_raw();
+        Self::new(user_id, Approval::new(label, value))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubmitReadiness {
-    pub ready: bool,
-    pub checks: BTreeMap<String, bool>,
+    ready: bool,
+    checks: BTreeMap<String, bool>,
 }
 
 impl SubmitReadiness {
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+    /// Every field, moved out: whether the change can be submitted, and
+    /// each requirement with whether it passed.
+    #[must_use]
+    pub fn into_raw(self) -> (bool, BTreeMap<String, bool>) {
+        (self.ready, self.checks)
+    }
     pub fn evaluate(
         policy: &ReviewPolicy,
         approvals: &[ApprovalRecord],

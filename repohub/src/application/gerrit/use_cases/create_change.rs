@@ -1,17 +1,40 @@
 use crate::{
     application::gerrit::{ChangeCommandPort, ReviewError},
-    domain::{Change, ChangeStatus, PatchSet, PatchSetKind},
+    domain::{Change, PatchSet, PatchSetKind},
 };
 
 #[derive(Debug, Clone)]
 pub struct CreateChangeInput {
-    pub repository_id: i64,
-    pub change_key: String,
-    pub target_branch: String,
-    pub subject: String,
-    pub owner_user_id: i64,
-    pub revision: String,
-    pub kind: PatchSetKind,
+    repository_id: i64,
+    change_key: String,
+    target_branch: String,
+    subject: String,
+    owner_user_id: i64,
+    revision: String,
+    kind: PatchSetKind,
+}
+
+impl CreateChangeInput {
+    #[must_use]
+    pub fn new(
+        repository_id: i64,
+        change_key: String,
+        target_branch: String,
+        subject: String,
+        owner_user_id: i64,
+        revision: String,
+        kind: PatchSetKind,
+    ) -> Self {
+        Self {
+            repository_id,
+            change_key,
+            target_branch,
+            subject,
+            owner_user_id,
+            revision,
+            kind,
+        }
+    }
 }
 
 pub struct CreateChange<'handler, C>
@@ -30,24 +53,21 @@ where
     }
 
     pub async fn execute(&self, input: CreateChangeInput) -> Result<Change, ReviewError> {
-        let change = Change {
-            id: 0,
-            repository_id: input.repository_id,
-            change_key: input.change_key,
-            target_branch: input.target_branch,
-            subject: input.subject,
-            owner_user_id: input.owner_user_id,
-            status: ChangeStatus::New,
-            current_patch_set: 1,
-        };
+        let change = Change::open(
+            input.repository_id,
+            input.change_key,
+            input.target_branch,
+            input.subject,
+            input.owner_user_id,
+        );
 
-        let patch_set = PatchSet {
-            change_id: change.id,
-            number: 1,
-            revision: input.revision,
-            kind: input.kind,
-            uploader_user_id: change.owner_user_id,
-        };
+        let patch_set = PatchSet::new(
+            change.id(),
+            1,
+            input.revision,
+            input.kind,
+            change.owner_user_id(),
+        );
 
         self.command_port.create_change(change, patch_set).await
     }

@@ -172,7 +172,7 @@ fn start_repohub(config: &repohub::Config, db: repohub::Database) -> Started {
     Started {
         name: "repohub",
         router,
-        address: config.bind_address.clone(),
+        address: config.bind_address().to_owned(),
     }
 }
 
@@ -223,7 +223,7 @@ async fn run(config: Config) -> Result<(), MainError> {
     // Why: repohub owns users, tokens and visibility; CI asks it directly.
     let repohub_config =
         repohub::Config::from_file(config.repohub()).map_err(MainError::RepohubConfig)?;
-    let repohub_db = repohub::Database::new(&repohub_config.database_url)
+    let repohub_db = repohub::Database::new(&repohub_config.database_url())
         .await
         .map_err(MainError::RepohubDatabase)?;
     let access = RepohubAccess::new(AccessService::new(repohub_db.clone()));

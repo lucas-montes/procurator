@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 
-{% block title %}Change {{ detail.change.id }} - Gerrit - {{ repo_name }}{% endblock %}
+{% block title %}Change {{ detail.change().id() }} - Gerrit - {{ repo_name }}{% endblock %}
 
 {% block content %}
 <div class="breadcrumb">
@@ -14,28 +14,28 @@
     <span>/</span>
     <a href="/gerrit/{{ username }}/{{ project_name }}/{{ repo_name }}/changes/ui">Gerrit</a>
     <span>/</span>
-    <span>Change {{ detail.change.id }}</span>
+    <span>Change {{ detail.change().id() }}</span>
 </div>
 
 <div class="card">
-    <h2>🧾 Change {{ detail.change.id }}</h2>
-    <p><strong>{{ detail.change.subject }}</strong></p>
-    <p class="meta">Status: {{ detail.change.status }} | Branch: {{ detail.change.target_branch }} | Patchset: {{ detail.change.current_patch_set }}</p>
+    <h2>🧾 Change {{ detail.change().id() }}</h2>
+    <p><strong>{{ detail.change().subject() }}</strong></p>
+    <p class="meta">Status: {{ detail.change().status() }} | Branch: {{ detail.change().target_branch() }} | Patchset: {{ detail.change().current_patch_set() }}</p>
 </div>
 
 <div class="card">
     <h3>Submit Readiness</h3>
-    <p class="meta">Ready: {% if detail.readiness_ready %}✅ yes{% else %}❌ no{% endif %}</p>
+    <p class="meta">Ready: {% if detail.readiness_ready() %}✅ yes{% else %}❌ no{% endif %}</p>
     <ul>
-        {% for check in detail.readiness_checks %}
-        <li>{{ check.name }}: {% if check.passed %}✅{% else %}❌{% endif %}</li>
+        {% for check in detail.readiness_checks() %}
+        <li>{{ check.name() }}: {% if check.passed() %}✅{% else %}❌{% endif %}</li>
         {% endfor %}
     </ul>
 </div>
 
 <div class="card">
     <h3>Approvals</h3>
-    {% if detail.approvals.len() == 0 %}
+    {% if detail.approvals().len() == 0 %}
     <p class="meta">No approvals yet.</p>
     {% else %}
     <table style="width:100%; border-collapse: collapse; margin-top: 0.75rem;">
@@ -47,11 +47,11 @@
             </tr>
         </thead>
         <tbody>
-            {% for approval in detail.approvals %}
+            {% for approval in detail.approvals() %}
             <tr>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.user_id }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.label }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.value }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.user_id() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.label() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.value() }}</td>
             </tr>
             {% endfor %}
         </tbody>
@@ -90,7 +90,7 @@
 
 <script>
 (() => {
-    const base = `/gerrit/{{ username }}/{{ project_name }}/{{ repo_name }}/changes/{{ detail.change.id }}`;
+    const base = `/gerrit/{{ username }}/{{ project_name }}/{{ repo_name }}/changes/{{ detail.change().id() }}`;
     const status = document.getElementById('action-status');
 
     async function postJson(path, payload) {

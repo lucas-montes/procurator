@@ -21,15 +21,15 @@
         {% for user in users %}
         <div class="list-item">
             <h3>
-                <a href="/{{ user.username }}">{{ user.username }}</a>
+                <a href="/{{ user.username() }}">{{ user.username() }}</a>
             </h3>
-            {% match user.email %}
+            {% match user.email() %}
                 {% when Some with (email) %}
                     <p>{{ email }}</p>
                 {% when None %}
             {% endmatch %}
             <p class="meta">
-                <span class="meta-item">Joined {{ user.created_at }}</span>
+                <span class="meta-item">Joined {{ user.created_at() }}</span>
             </p>
         </div>
         {% endfor %}

@@ -1,4 +1,7 @@
-use crate::domain::{Approval, ApprovalRecord, Change, PatchSet, ReviewPolicy};
+use crate::{
+    adapters::shared::database::ReviewChangeRow,
+    domain::{Approval, ApprovalRecord, Change, PatchSet, ReviewPolicy},
+};
 use std::future::Future;
 
 #[derive(Debug)]
@@ -10,16 +13,77 @@ pub enum ReviewError {
 
 #[derive(Debug, Clone)]
 pub struct ChangeSummary {
-    pub id: i64,
-    pub repository_id: i64,
-    pub change_key: String,
-    pub target_branch: String,
-    pub subject: String,
-    pub owner_user_id: i64,
-    pub status: String,
-    pub current_patch_set: i32,
-    pub created_at: String,
-    pub updated_at: String,
+    id: i64,
+    repository_id: i64,
+    change_key: String,
+    target_branch: String,
+    subject: String,
+    owner_user_id: i64,
+    status: String,
+    current_patch_set: i32,
+    created_at: String,
+    updated_at: String,
+}
+
+impl ChangeSummary {
+    /// Every field, moved out, for the conversion into its API type.
+    #[must_use]
+    pub fn into_raw(
+        self,
+    ) -> (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        i32,
+        String,
+        String,
+    ) {
+        (
+            self.id,
+            self.repository_id,
+            self.change_key,
+            self.target_branch,
+            self.subject,
+            self.owner_user_id,
+            self.status,
+            self.current_patch_set,
+            self.created_at,
+            self.updated_at,
+        )
+    }
+}
+
+impl From<ReviewChangeRow> for ChangeSummary {
+    fn from(row: ReviewChangeRow) -> Self {
+        let (
+            id,
+            repository_id,
+            change_key,
+            target_branch,
+            subject,
+            owner_user_id,
+            status,
+            current_patch_set,
+            created_at,
+            updated_at,
+        ) = row.into_raw();
+        Self {
+            id,
+            repository_id,
+            change_key,
+            target_branch,
+            subject,
+            owner_user_id,
+            status,
+            current_patch_set,
+            created_at,
+            updated_at,
+        }
+    }
 }
 
 impl std::fmt::Display for ReviewError {

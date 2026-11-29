@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Fail-fast: unreadable, unparsable, or invalid bind/paths exits here.
     let config = Config::from_file(&path)?;
 
-    let db = Database::new(&config.database_url).await?;
+    let db = Database::new(&config.database_url()).await?;
     match command {
         Command::Serve => serve(config, &path, db).await,
         Command::CreateToken { user, label } => {
@@ -125,9 +125,9 @@ async fn serve(
     db: Database,
 ) -> Result<(), Box<dyn std::error::Error>> {
     info!(
-        database = config.database_url.as_str(),
-        bind_address = config.bind_address.as_str(),
-        repos_path = config.repos_base_path.as_str(),
+        database = config.database_url(),
+        bind_address = config.bind_address(),
+        repos_path = config.repos_base_path(),
         path = %path.display(),
         "Starting Repohub service"
     );
@@ -140,8 +140,8 @@ async fn serve(
         Router::new().nest("/gerrit", repohub::gerrit_routes().with_state(gerrit_state));
     let app = github_app.merge(gerrit_app);
 
-    info!("Listening on {}", config.bind_address);
-    let listener = tokio::net::TcpListener::bind(&config.bind_address).await?;
+    info!("Listening on {}", config.bind_address());
+    let listener = tokio::net::TcpListener::bind(&config.bind_address()).await?;
     axum::serve(listener, app).await?;
 
     Ok(())

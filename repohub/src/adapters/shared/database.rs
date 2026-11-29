@@ -38,65 +38,275 @@ impl From<sqlx::Error> for DatabaseError {
 /// Database row for users table
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct UserRow {
-    pub id: i64,
-    pub username: String,
-    pub email: Option<String>,
-    pub created_at: String,
+    id: i64,
+    username: String,
+    email: Option<String>,
+    created_at: String,
+}
+
+impl UserRow {
+    /// Every field, moved out, for the conversion into its domain type.
+    #[must_use]
+    pub fn into_raw(self) -> (i64, String, Option<String>, String) {
+        (self.id, self.username, self.email, self.created_at)
+    }
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+    #[must_use]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    #[must_use]
+    pub fn email(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
+    #[must_use]
+    pub fn created_at(&self) -> &str {
+        &self.created_at
+    }
 }
 
 /// Database row for projects table
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ProjectRow {
-    pub id: i64,
-    pub name: String,
-    pub owner_id: i64,
-    pub description: Option<String>,
-    pub created_at: String,
+    id: i64,
+    name: String,
+    owner_id: i64,
+    description: Option<String>,
+    created_at: String,
+}
+
+impl ProjectRow {
+    /// Every field, moved out, for the conversion into its domain type.
+    #[must_use]
+    pub fn into_raw(self) -> (i64, String, i64, Option<String>, String) {
+        (
+            self.id,
+            self.name,
+            self.owner_id,
+            self.description,
+            self.created_at,
+        )
+    }
+    #[must_use]
+    pub fn owner_id(&self) -> i64 {
+        self.owner_id
+    }
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    #[must_use]
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+    #[must_use]
+    pub fn created_at(&self) -> &str {
+        &self.created_at
+    }
 }
 
 /// Database row for repositories table
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RepositoryRow {
-    pub id: i64,
-    pub project_id: i64,
-    pub name: String,
-    pub git_url: String,
-    pub created_at: String,
+    id: i64,
+    project_id: i64,
+    name: String,
+    git_url: String,
+    created_at: String,
+}
+
+impl RepositoryRow {
+    /// Every field, moved out, for the conversion into its domain type.
+    #[must_use]
+    pub fn into_raw(self) -> (i64, i64, String, String, String) {
+        (
+            self.id,
+            self.project_id,
+            self.name,
+            self.git_url,
+            self.created_at,
+        )
+    }
+    #[must_use]
+    pub fn project_id(&self) -> i64 {
+        self.project_id
+    }
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[must_use]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    #[must_use]
+    pub fn git_url(&self) -> &str {
+        &self.git_url
+    }
+    #[must_use]
+    pub fn created_at(&self) -> &str {
+        &self.created_at
+    }
 }
 
 /// A repository with its owner and visibility, for access decisions.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct RepositoryAccessRow {
-    pub repository_id: i64,
-    pub project_id: i64,
-    pub owner: String,
-    pub visibility: String,
+    repository_id: i64,
+    project_id: i64,
+    owner: String,
+    visibility: String,
+}
+
+impl RepositoryAccessRow {
+    #[must_use]
+    pub fn visibility(&self) -> &str {
+        &self.visibility
+    }
+    #[must_use]
+    pub fn repository_id(&self) -> i64 {
+        self.repository_id
+    }
+    #[must_use]
+    pub fn project_id(&self) -> i64 {
+        self.project_id
+    }
+    #[must_use]
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewChangeRow {
-    pub id: i64,
-    pub repository_id: i64,
-    pub change_key: String,
-    pub target_branch: String,
-    pub subject: String,
-    pub owner_user_id: i64,
-    pub status: String,
-    pub current_patch_set: i32,
-    pub created_at: String,
-    pub updated_at: String,
+    id: i64,
+    repository_id: i64,
+    change_key: String,
+    target_branch: String,
+    subject: String,
+    owner_user_id: i64,
+    status: String,
+    current_patch_set: i32,
+    created_at: String,
+    updated_at: String,
+}
+
+impl ReviewChangeRow {
+    /// Every field, moved out, for the conversion into its domain type.
+    #[must_use]
+    pub fn into_raw(
+        self,
+    ) -> (
+        i64,
+        i64,
+        String,
+        String,
+        String,
+        i64,
+        String,
+        i32,
+        String,
+        String,
+    ) {
+        (
+            self.id,
+            self.repository_id,
+            self.change_key,
+            self.target_branch,
+            self.subject,
+            self.owner_user_id,
+            self.status,
+            self.current_patch_set,
+            self.created_at,
+            self.updated_at,
+        )
+    }
+    #[must_use]
+    pub fn updated_at(&self) -> &str {
+        &self.updated_at
+    }
+    #[must_use]
+    pub fn target_branch(&self) -> &str {
+        &self.target_branch
+    }
+    #[must_use]
+    pub fn subject(&self) -> &str {
+        &self.subject
+    }
+    #[must_use]
+    pub fn status(&self) -> &str {
+        &self.status
+    }
+    #[must_use]
+    pub fn repository_id(&self) -> i64 {
+        self.repository_id
+    }
+    #[must_use]
+    pub fn owner_user_id(&self) -> i64 {
+        self.owner_user_id
+    }
+    #[must_use]
+    pub fn id(&self) -> i64 {
+        self.id
+    }
+    #[must_use]
+    pub fn current_patch_set(&self) -> i32 {
+        self.current_patch_set
+    }
+    #[must_use]
+    pub fn created_at(&self) -> &str {
+        &self.created_at
+    }
+    #[must_use]
+    pub fn change_key(&self) -> &str {
+        &self.change_key
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewApprovalRow {
-    pub user_id: i64,
-    pub label: String,
-    pub value: i32,
+    user_id: i64,
+    label: String,
+    value: i32,
+}
+
+impl ReviewApprovalRow {
+    /// Every field, moved out, for the conversion into its domain type.
+    #[must_use]
+    pub fn into_raw(self) -> (i64, String, i32) {
+        (self.user_id, self.label, self.value)
+    }
+    #[must_use]
+    pub fn value(&self) -> i32 {
+        self.value
+    }
+    #[must_use]
+    pub fn user_id(&self) -> i64 {
+        self.user_id
+    }
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct ReviewPolicyOverrideRow {
-    pub policy_json: String,
+    policy_json: String,
+}
+
+impl ReviewPolicyOverrideRow {
+    #[must_use]
+    pub fn policy_json(&self) -> &str {
+        &self.policy_json
+    }
 }
 
 #[derive(Clone)]

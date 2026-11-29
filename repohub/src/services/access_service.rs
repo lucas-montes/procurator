@@ -48,13 +48,13 @@ impl AccessService {
         let Some(repo) = self.db.find_repository_by_owner(owner, name).await? else {
             return Ok(false);
         };
-        if parse_visibility(&repo.visibility) == Visibility::Public {
+        if parse_visibility(&repo.visibility()) == Visibility::Public {
             return Ok(true);
         }
         match user {
             None => Ok(false),
-            Some(user) if user == repo.owner => Ok(true),
-            Some(user) => self.db.is_project_member(repo.project_id, user).await,
+            Some(user) if user == repo.owner() => Ok(true),
+            Some(user) => self.db.is_project_member(repo.project_id(), user).await,
         }
     }
 
@@ -72,7 +72,7 @@ impl AccessService {
             .db
             .find_repository_by_owner(owner, name)
             .await?
-            .map(|repo| parse_visibility(&repo.visibility)))
+            .map(|repo| parse_visibility(&repo.visibility())))
     }
 
     /// Make `owner/name` `visibility`.
@@ -92,7 +92,7 @@ impl AccessService {
             .await?
             .ok_or_else(|| DatabaseError::NotFound(format!("repository {owner}/{name}")))?;
         self.db
-            .set_repository_visibility(repo.repository_id, visibility.as_str())
+            .set_repository_visibility(repo.repository_id(), visibility.as_str())
             .await
     }
 
@@ -110,7 +110,7 @@ impl AccessService {
             .map_err(|e| DatabaseError::InvalidData(format!("no randomness: {e}")))?;
         let token = hex::encode(bytes);
         self.db
-            .create_api_token(user.id, &digest(&token), label)
+            .create_api_token(user.id(), &digest(&token), label)
             .await?;
         Ok(token)
     }

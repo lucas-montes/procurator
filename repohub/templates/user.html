@@ -1,22 +1,22 @@
 {% extends "base.html" %}
 
-{% block title %}{{ user.username }} - Repohub{% endblock %}
+{% block title %}{{ user.username() }} - Repohub{% endblock %}
 
 {% block content %}
 <div class="breadcrumb">
     <a href="/">Users</a>
     <span>/</span>
-    <span>{{ user.username }}</span>
+    <span>{{ user.username() }}</span>
 </div>
 
 <div class="card">
-    <h2>👤 {{ user.username }}</h2>
-    {% match user.email %}
+    <h2>👤 {{ user.username() }}</h2>
+    {% match user.email() %}
         {% when Some with (email) %}
             <p class="meta">{{ email }}</p>
         {% when None %}
     {% endmatch %}
-    <p class="meta">Member since {{ user.created_at }}</p>
+    <p class="meta">Member since {{ user.created_at() }}</p>
 </div>
 
 <div class="card">
@@ -46,15 +46,15 @@
         {% for project in projects %}
         <div class="list-item">
             <h3>
-                <a href="/{{ user.username }}/{{ project.name }}">{{ project.name }}</a>
+                <a href="/{{ user.username() }}/{{ project.name() }}">{{ project.name() }}</a>
             </h3>
-            {% match project.description %}
+            {% match project.description() %}
                 {% when Some with (desc) %}
                     <p>{{ desc }}</p>
                 {% when None %}
             {% endmatch %}
             <p class="meta">
-                <span class="meta-item">Created {{ project.created_at }}</span>
+                <span class="meta-item">Created {{ project.created_at() }}</span>
             </p>
         </div>
         {% endfor %}
@@ -101,7 +101,7 @@ git@gitlab.com:user/repo3.git" style="width: 100%; padding: 0.625rem 0.75rem; bo
 </div>
 
 <script>
-    const username = "{{ user.username }}";
+    const username = "{{ user.username() }}";
 
     function openProjectModal() {
         document.getElementById('projectModal').classList.add('active');

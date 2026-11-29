@@ -59,9 +59,9 @@ in {
 
 | Module | Always on? | What it does |
 |---|---|---|
-| `base.nix` | yes | Direct kernel boot (no bootloader), virtio drivers, serial console, fast-boot tweaks, and `procurator-netcfg`, which sets eth0's address from `procurator.ip=`, `procurator.gw=` and `procurator.pfx=` on the kernel command line. |
+| `base.nix` | yes | Direct kernel boot (no bootloader), virtio drivers, serial console, fast-boot tweaks, a small closure (`profiles/minimal.nix`, no nixpkgs source, no installer tools; all `mkDefault`), and `procurator-netcfg`, which sets eth0's address from `procurator.ip=`, `procurator.gw=` and `procurator.pfx=` on the kernel command line. |
 | `disk-image.nix` | unless `storeImage.enable` | A full ext4 root disk on `/dev/vda` (`system.build.rawImage`). The runner copies it per VM. |
-| `store-image.nix` | `storeImage.enable` | A read-only erofs image of the closure (`system.build.storeImage`), shared by every VM of the system; `/` is a tmpfs. |
+| `store-image.nix` | `storeImage.enable` | A read-only, compressed erofs image of the closure (`system.build.storeImage`), shared by every VM of the system; `/` is a tmpfs. Nix is off unless the store is writable. |
 | `volumes.nix` | when volumes are declared | Persistent disks, mounted by virtio serial and formatted on first boot. |
 | `resources.nix` | yes | `procurator.vm.cpus` and `procurator.vm.memoryMiB`, read by `vm.hypervisor` and `libs.deployment`. |
 | `dns-filter.nix` | `dnsFilter.enable` | dnsmasq on loopback: allowed domains resolve, everything else is NXDOMAIN. |
@@ -74,6 +74,7 @@ in {
 | `procurator.vm.memoryMiB` | `1024` | Guest memory. |
 | `procurator.vm.files` | `[]` | `[ { src = ./file; dst = "/root/file"; } ]`: put in the root disk, or copied from the store at every boot with a store image. |
 | `procurator.vm.storeImage.enable` | `false` | Boot from the shared store image instead of a full root disk. Anything written outside volumes is lost on reboot. |
+| `procurator.vm.storeImage.compression` | `"lz4hc"` | erofs compression: `"lz4"`, `"lz4hc"` (reads fastest), `"zstd"` (a few percent smaller) or `null`. |
 | `procurator.vm.storeImage.writable` | `false` | Overlay a tmpfs on the store so the VM can add paths (`nix build`, `switch-to-configuration`). Added paths are lost on reboot. |
 | `procurator.vm.volumes.<name>` | `{}` | `{ mountPoint; sizeMiB; fsType ? "ext4"; }`. The name is at most 20 characters of `[A-Za-z0-9_-]`, because it is the disk's virtio serial. |
 | `procurator.vm.dnsFilter.{enable,upstreamDns,allowedDomains}` | off | The DNS allow-list. It is not a security boundary: the host must also filter by IP. |
@@ -83,7 +84,7 @@ in {
 | | Full disk (default) | Store image |
 |---|---|---|
 | Boot disk | `boot.disk`, copied per VM, writable | `boot.storeDisk`, attached read-only, never copied |
-| Size (python-workload example) | 4.1 GB apparent | 1.7 GB apparent |
+| Size (hello-python example) | 1.8 GiB apparent (366 MiB zstd) | 443 MiB |
 | Writes to `/` | kept on the copy | lost on reboot (tmpfs); use volumes |
 | Deployable with `libs.deployment` (format 1) | yes | no (refused); the release format of the system-model plan will carry it |
 

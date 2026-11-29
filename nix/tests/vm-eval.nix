@@ -116,10 +116,30 @@ in
   assert assertEq "store: files copied at boot"
   (lib.elem "C+ /root/probe.txt - - - - ${probe}" storeVm.nixos.config.systemd.tmpfiles.rules)
   true;
+  assert assertEq "store: compressed" storeVm.nixos.config.procurator.vm.storeImage.compression "lz4hc";
+  assert assertEq "store: no nix" storeVm.nixos.config.nix.enable false;
   #
   # Writable store: overlay over the image, upper on tmpfs.
   assert assertEq "writable: overlay" ((fs writableVm)."/nix/store".overlay.lowerdir) ["/nix/.ro-store"];
   assert assertEq "writable: rw-store" ((fs writableVm)."/nix/.rw-store".fsType) "tmpfs";
+  assert assertEq "writable: nix" writableVm.nixos.config.nix.enable true;
+  #
+  # Small closure in every mode: no docs, nixpkgs source or installer tools.
+  assert assertEq "slim" (let c = diskVm.nixos.config; in {
+    docs = c.documentation.enable;
+    nixPath = c.nixpkgs.flake.setNixPath;
+    registry = c.nixpkgs.flake.setFlakeRegistry;
+    installerTools = c.system.disableInstallerTools;
+    defaultPackages = c.environment.defaultPackages;
+    nix = c.nix.enable;
+  }) {
+    docs = false;
+    nixPath = false;
+    registry = false;
+    installerTools = true;
+    defaultPackages = [];
+    nix = true;
+  };
   #
   # Volumes, in both modes: found by virtio serial, formatted when blank.
   assert assertEq "volume: mount" {

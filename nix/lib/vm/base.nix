@@ -8,7 +8,22 @@
   modulesPath,
   ...
 }: {
-  imports = ["${modulesPath}/profiles/qemu-guest.nix"];
+  imports = [
+    "${modulesPath}/profiles/qemu-guest.nix"
+    # No docs, no default packages (perl, rsync, strace), no udisks.
+    "${modulesPath}/profiles/minimal.nix"
+  ];
+
+  # Why: keeps the VM closure small (1.1 GiB → ~630 MiB for an empty VM).
+  # Each line is mkDefault, so a VM that needs one back sets it.
+  # No copy of the nixpkgs source in the closure (~190 MiB): it is only
+  # there for `nix-shell -p` and `nix run nixpkgs#…` inside the VM.
+  nixpkgs.flake = {
+    setNixPath = lib.mkDefault false;
+    setFlakeRegistry = lib.mkDefault false;
+  };
+  # nixos-rebuild-ng pulls Python (~110 MiB); VMs are replaced, not rebuilt.
+  system.disableInstallerTools = lib.mkDefault true;
 
   # Boot configuration for Cloud Hypervisor (direct kernel boot)
   boot = {
@@ -40,10 +55,8 @@
   };
 
   services = {
-    # disable logrotate (its timer caused delay); use the official service option
-    logrotate = {
-      enable = false;
-    };
+    # Off: its timer delayed boot (minimal.nix only sets it as a default).
+    logrotate.enable = false;
     # limit journal disk usage to avoid long journal maintenance stalls
     journald = {
       extraConfig = "SystemMaxUse=50m";
