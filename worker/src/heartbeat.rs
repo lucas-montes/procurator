@@ -108,7 +108,7 @@ async fn build_report<F: Factory>(
     applied: Option<u64>,
     registry: &Registry<F, Reader>,
 ) -> HeartbeatReport {
-    let guard = registry.clone().get().await;
+    let guard = registry.get().await;
     let mut running = Vec::with_capacity(guard.len());
     let mut healthy = true;
     for (id, handle) in guard.iter() {
@@ -200,7 +200,7 @@ pub async fn run_state_log_loop<F: Factory>(
 
 async fn log_state<F: Factory>(worker_id: &str, generation: u64, registry: &Registry<F, Reader>) {
     let host = metrics::host().await;
-    let guard = registry.clone().get().await;
+    let guard = registry.get().await;
     tracing::info!(
         log.schema = 1_u64,
         log.event = "state",

@@ -1,7 +1,7 @@
 use super::interfaces::Factory;
 use crate::database::Database;
 use std::{collections::HashMap, marker::PhantomData, sync::Arc};
-use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+use tokio::sync::{RwLock, RwLockReadGuard};
 
 /// Type to identify what the registry is allowed to do.
 pub struct Writer;
@@ -55,9 +55,9 @@ impl<F: Factory, Reader> Clone for Registry<F, Reader> {
     }
 }
 impl<F: Factory, Side> Registry<F, Side> {
-    pub async fn get(self) -> OwnedRwLockReadGuard<HashMap<String, <F as Factory>::VmHandle>> {
+    pub async fn get(&self) -> RwLockReadGuard<'_, HashMap<String, <F as Factory>::VmHandle>> {
         //TODO: this might block until the writer is released, so a lot of quick writes could be bad
-        self.ephemeral.read_owned().await
+        self.ephemeral.read().await
     }
 }
 

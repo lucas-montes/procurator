@@ -122,43 +122,34 @@ fn extract_vm_proxy_route(
         .trim_end_matches('.')
         .split(':')
         .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+        .unwrap_or("");
 
-    let base_domain = base_domain.trim_end_matches('.').to_ascii_lowercase();
-    if host == base_domain {
+    // Why: compared without lowercasing copies; only the VM id is copied.
+    let base_domain = base_domain.trim_end_matches('.');
+    if host.eq_ignore_ascii_case(base_domain) {
         return Err(ProxyRouteError::MissingVmSubdomain);
     }
 
-    let suffix = format!(".{base_domain}");
-    if !host.ends_with(&suffix) {
-        return Err(ProxyRouteError::BaseDomainMismatch);
-    }
-
-    let vm_id = host.strip_suffix(&suffix).unwrap_or_default().to_string();
-
-    if vm_id.is_empty() {
-        return Err(ProxyRouteError::MissingVmSubdomain);
-    }
-
-    let suffix = format!(".{base_domain}");
-    if !host.ends_with(&suffix) {
-        return Err(ProxyRouteError::BaseDomainMismatch);
-    }
-
-    let vm_id = host.strip_suffix(&suffix).unwrap_or_default().to_string();
+    let vm_id = host
+        .len()
+        .checked_sub(base_domain.len() + 1)
+        .filter(|&dot| {
+            host.as_bytes()[dot] == b'.' && host[dot + 1..].eq_ignore_ascii_case(base_domain)
+        })
+        .map(|dot| &host[..dot])
+        .ok_or(ProxyRouteError::BaseDomainMismatch)?;
 
     if vm_id.is_empty() {
         return Err(ProxyRouteError::MissingVmSubdomain);
     }
 
     Ok(VmProxyRoute {
-        vm_id,
-        upstream_path_and_query: path_and_query.to_string(),
+        vm_id: vm_id.to_ascii_lowercase(),
+        upstream_path_and_query: path_and_query.to_owned(),
     })
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct ProxyRuntimeSettings {
     upstream_request_timeout: Duration,
 }
@@ -182,7 +173,7 @@ pub async fn proxy_handler<F: Factory>(
         &state.base_domain,
         request,
         OPENCODE_UPSTREAM_PORT,
-        state.runtime_settings.clone(),
+        state.runtime_settings,
     )
     .await)
 }
@@ -364,7 +355,7 @@ async fn proxy_vm_request<F: Factory>(
         }
     };
 
-    let registry = registry.clone().get().await;
+    let registry = registry.get().await;
     let vm_ip = registry.get(&route.vm_id).map(crate::vmm::Handle::ip);
 
     let Some(vm_ip) = vm_ip else {
@@ -741,6 +732,19 @@ mod tests {
         let host = HeaderValue::from_static("vm-123.other.test");
         let err = extract_vm_proxy_route(Some(&host), "vm.example.test", "/")
             .expect_err("expected error");
+        assert_eq!(err, ProxyRouteError::BaseDomainMismatch);
+    }
+
+    #[test]
+    fn matches_hosts_case_insensitively_and_lowercases_the_vm_id() {
+        let host = HeaderValue::from_static("VM-123.Vm.Example.TEST:8443");
+        let route =
+            extract_vm_proxy_route(Some(&host), "vm.example.test.", "/").expect("route parsed");
+        assert_eq!(route.vm_id, "vm-123");
+
+        let host = HeaderValue::from_static("xvm.example.test");
+        let err = extract_vm_proxy_route(Some(&host), "vm.example.test", "/")
+            .expect_err("no dot before the base domain");
         assert_eq!(err, ProxyRouteError::BaseDomainMismatch);
     }
 

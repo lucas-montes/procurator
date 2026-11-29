@@ -32,9 +32,10 @@ const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 /// Last generation the poll loop applied, shared with the heartbeat task so
 /// `pushData` reports what this worker actually runs. Starts empty (the
-/// heartbeat reports generation 0 until the first poll lands).
+/// heartbeat reports generation 0 until the first poll lands). Why an
+/// atomic: generations start at 1, so 0 stands for "nothing applied".
 #[derive(Debug, Clone, Default)]
-pub struct AppliedGeneration(std::sync::Arc<std::sync::Mutex<Option<u64>>>);
+pub struct AppliedGeneration(std::sync::Arc<std::sync::atomic::AtomicU64>);
 
 impl AppliedGeneration {
     /// Creates an empty (nothing applied yet) cell.
@@ -44,18 +45,16 @@ impl AppliedGeneration {
 
     /// Returns the last applied generation, if any.
     pub fn get(&self) -> Option<u64> {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        match self.0.load(std::sync::atomic::Ordering::Acquire) {
+            0 => None,
+            generation => Some(generation),
+        }
     }
 
     /// Records a newly applied generation.
     pub fn set(&self, generation: u64) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(generation);
+        self.0
+            .store(generation, std::sync::atomic::Ordering::Release);
     }
 }
 
@@ -380,14 +379,27 @@ impl<F: Factory> Reconciler<F> {
         desired: &[DesiredVm],
         registry: &Registry<F, Reader>,
     ) -> Result<ReconcileOutcome, ReconcileError> {
-        let current: HashSet<String> = registry.clone().get().await.keys().cloned().collect();
         let wanted: HashSet<&str> = desired.iter().map(|vm| vm.key.as_str()).collect();
+        // Why: the read guard is released before any send, since the
+        // supervisor takes the write lock; only the keys to delete are
+        // copied out of it.
+        let (missing, mut extra): (Vec<&DesiredVm>, Vec<String>) = {
+            let current = registry.get().await;
+            (
+                desired
+                    .iter()
+                    .filter(|vm| !current.contains_key(&vm.key))
+                    .collect(),
+                current
+                    .keys()
+                    .filter(|id| !wanted.contains(id.as_str()))
+                    .cloned()
+                    .collect(),
+            )
+        };
 
         let mut outcome = ReconcileOutcome::default();
-        for vm in desired {
-            if current.contains(vm.key.as_str()) {
-                continue;
-            }
+        for vm in missing {
             let command = self.materialize(&vm.key, &vm.spec).await?;
             self.tx
                 .send(Command::Create(command))
@@ -396,17 +408,13 @@ impl<F: Factory> Reconciler<F> {
             outcome.created.push(vm.key.clone());
         }
 
-        let mut extra: Vec<&String> = current
-            .iter()
-            .filter(|id| !wanted.contains(id.as_str()))
-            .collect();
         extra.sort();
         for id in extra {
             self.tx
                 .send(Command::Delete(id.clone()))
                 .await
                 .map_err(|_| ReconcileError::ChannelClosed)?;
-            outcome.deleted.push(id.clone());
+            outcome.deleted.push(id);
         }
         Ok(outcome)
     }
@@ -833,7 +841,7 @@ mod tests {
             "unexpected log: {logged:?}"
         );
         // End state converged back to empty.
-        assert!(reader.clone().get().await.keys().next().is_none());
+        assert!(reader.get().await.keys().next().is_none());
 
         let calls = client.calls();
         assert!(calls.len() >= 4, "unexpected calls: {calls:?}");

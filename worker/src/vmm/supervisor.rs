@@ -120,7 +120,7 @@ impl<F: Factory> Supervisor<F> {
     }
 
     async fn check_health(&mut self) {
-        let guard = self.state.clone().get().await;
+        let guard = self.state.get().await;
 
         let mut futs: FuturesUnordered<_> = FuturesUnordered::new();
 
