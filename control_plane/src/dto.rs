@@ -382,15 +382,10 @@ impl NodeMessage {
         (NodeReceiver(rx), msg)
     }
 
-    /// Borrows the event.
-    #[must_use]
-    pub fn event(&self) -> &NodeEvent {
-        &self.event
-    }
-
-    /// Answers the message, dropping the reply when the requester is gone.
-    pub fn reply(self, result: Result<NodeReply, NodeError>) {
-        let _ = self.sender.send(result);
+    /// Answers the message with what `handle` makes of its event, which it
+    /// receives by value; the reply is dropped when the requester is gone.
+    pub fn answer(self, handle: impl FnOnce(NodeEvent) -> Result<NodeReply, NodeError>) {
+        let _ = self.sender.send(handle(self.event));
     }
 }
 

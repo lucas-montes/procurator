@@ -188,10 +188,10 @@ impl WorkerAssignment {
         &self.vms
     }
 
-    /// Returns the desired VM keys in stable order.
+    /// The desired VM keys in stable order, moved out of the slice.
     #[must_use]
-    pub fn keys(&self) -> Vec<VmKey> {
-        self.vms.iter().map(|vm| vm.key.clone()).collect()
+    pub fn into_keys(self) -> Vec<VmKey> {
+        self.vms.into_iter().map(|vm| vm.key).collect()
     }
 
     /// Returns whether the slice carries no desired VMs.
@@ -379,10 +379,10 @@ mod tests {
 
         let w1 = store.assignment_for(&worker_id("w1"), 0);
         assert_eq!(w1.generation(), Some(Generation::new(1)));
-        assert_eq!(w1.keys(), vec![vm_key("vm-a"), vm_key("vm-b")]);
+        assert_eq!(w1.into_keys(), vec![vm_key("vm-a"), vm_key("vm-b")]);
 
         let w2 = store.assignment_for(&worker_id("w2"), 0);
-        assert_eq!(w2.keys(), vec![vm_key("vm-c")]);
+        assert_eq!(w2.into_keys(), vec![vm_key("vm-c")]);
 
         // Unknown workers get an empty slice with the active generation,
         // never an error.
@@ -405,7 +405,7 @@ mod tests {
         );
 
         let stale = store.assignment_for(&worker_id("w1"), 2);
-        assert_eq!(stale.keys(), vec![vm_key("vm-a")]);
+        assert_eq!(stale.into_keys(), vec![vm_key("vm-a")]);
     }
 
     #[test]
@@ -419,7 +419,7 @@ mod tests {
 
         let w1 = store.assignment_for(&worker_id("w1"), 1);
         assert_eq!(w1.generation(), Some(Generation::new(2)));
-        assert_eq!(w1.keys(), vec![vm_key("vm-b")]);
+        assert_eq!(w1.into_keys(), vec![vm_key("vm-b")]);
     }
 
     #[test]

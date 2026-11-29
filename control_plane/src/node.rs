@@ -111,14 +111,12 @@ impl NodeState {
         // Persist through the store so polls share its canonical grouping;
         // flattening is deterministic (sorted workers from the registry,
         // sorted entries from the scheduler) and preserves spec payloads.
-        let mut ordered: Vec<DesiredEntry> = Vec::new();
-        let mut targets: Vec<WorkerId> = grouped.keys().cloned().collect();
-        targets.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-        for target in targets {
-            for entry in &grouped[&target] {
-                ordered.push(entry.clone());
-            }
-        }
+        let mut groups: Vec<(WorkerId, Vec<DesiredEntry>)> = grouped.into_iter().collect();
+        groups.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
+        let ordered: Vec<DesiredEntry> = groups
+            .into_iter()
+            .flat_map(|(_, entries)| entries)
+            .collect();
         let count = u64::try_from(ordered.len()).unwrap_or(u64::MAX);
         self.store.publish(generation, ordered);
         self.active = Some(ActiveState {
@@ -214,7 +212,7 @@ impl NodeState {
 
     /// Merges one heartbeat report. Reports from undeclared workers are
     /// ignored: declaration is Nix-driven and deterministic.
-    fn observe(&mut self, report: &ObservedReport) {
+    fn observe(&mut self, report: ObservedReport) {
         if !self.registry.is_known(report.worker_id()) {
             return;
         }
@@ -223,8 +221,7 @@ impl NodeState {
             report.worker_id(),
             ObservedState::new(report.observed_generation(), report.is_healthy(), running),
         );
-        self.reports
-            .insert(report.worker_id().clone(), report.clone());
+        self.reports.insert(report.worker_id().clone(), report);
     }
 
     /// Returns one worker's status view, or `None` when undeclared.
@@ -295,7 +292,7 @@ impl NodeState {
         // Desired slice as the worker itself would poll it. Generations
         // start at 1 (0 is never newer than anything in store poll
         // semantics), so `last_seen = 0` always yields the full slice.
-        let desired: Vec<VmKey> = self.store.assignment_for(worker, 0).keys();
+        let desired: Vec<VmKey> = self.store.assignment_for(worker, 0).into_keys();
         let reported = self.reports.get(worker).cloned();
         let up_to_date = match (&self.active, &reported) {
             (Some(active), Some(report)) => {
@@ -386,9 +383,12 @@ impl Node {
             tokio::select! {
                 received = self.receiver.recv() => {
                     let Some(message) = received else { break };
-                    let reply = self.handle(message.event());
-                    let published = matches!(reply, Ok(NodeReply::Published(_)));
-                    message.reply(reply);
+                    let mut published = false;
+                    message.answer(|event| {
+                        let reply = self.handle(event);
+                        published = matches!(reply, Ok(NodeReply::Published(_)));
+                        reply
+                    });
                     if published {
                         self.state.log_state();
                     }
@@ -398,7 +398,7 @@ impl Node {
         }
     }
 
-    fn handle(&mut self, event: &NodeEvent) -> Result<NodeReply, NodeError> {
+    fn handle(&mut self, event: NodeEvent) -> Result<NodeReply, NodeError> {
         match event {
             NodeEvent::PublishState {
                 commit,
@@ -407,7 +407,7 @@ impl Node {
                 entries,
             } => self
                 .state
-                .publish(commit, *generation, intent_hash, entries.clone())
+                .publish(&commit, generation, &intent_hash, entries)
                 .map(NodeReply::Published),
             NodeEvent::Deploy {
                 repo,
@@ -417,13 +417,13 @@ impl Node {
                 entries,
             } => self
                 .state
-                .deploy(repo, *run, commit, intent_hash, entries.clone())
+                .deploy(&repo, run, &commit, &intent_hash, entries)
                 .map(NodeReply::Published),
             NodeEvent::GetAssignment {
                 worker_id,
                 last_seen_generation,
             } => Ok(NodeReply::Assignment(
-                self.state.assignment(worker_id, *last_seen_generation),
+                self.state.assignment(&worker_id, last_seen_generation),
             )),
             NodeEvent::PushData { report } => {
                 self.state.observe(report);
@@ -431,7 +431,7 @@ impl Node {
             }
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetWorker { worker_id } => {
-                Ok(NodeReply::Worker(self.state.worker_snapshot(worker_id)))
+                Ok(NodeReply::Worker(self.state.worker_snapshot(&worker_id)))
             }
         }
     }
@@ -487,7 +487,7 @@ mod tests {
 
         let w1 = state.assignment(&worker_id("w1"), 0);
         assert_eq!(w1.generation(), Some(Generation::new(1)));
-        assert_eq!(w1.keys(), vec![key("vm-a")]);
+        assert_eq!(w1.into_keys(), vec![key("vm-a")]);
 
         let w2 = state.assignment(&worker_id("w2"), 0);
         assert_eq!(w2.generation(), Some(Generation::new(1)));
@@ -506,7 +506,7 @@ mod tests {
         let again = state.deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-b", "w1")]);
         assert_eq!(again, Ok(Generation::new(1)), "same intent: unchanged");
         assert_eq!(
-            state.assignment(&worker_id("w1"), 0).keys(),
+            state.assignment(&worker_id("w1"), 0).into_keys(),
             vec![key("vm-a")]
         );
 
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(second, Ok(Generation::new(2)));
         assert!(state.assignment(&worker_id("w1"), 0).is_empty());
         assert_eq!(
-            state.assignment(&worker_id("w2"), 0).keys(),
+            state.assignment(&worker_id("w2"), 0).into_keys(),
             vec![key("vm-b")]
         );
 
@@ -554,7 +554,7 @@ mod tests {
             "superseded: nothing published"
         );
         assert_eq!(
-            state.assignment(&worker_id("w1"), 0).keys(),
+            state.assignment(&worker_id("w1"), 0).into_keys(),
             vec![key("vm-a")]
         );
 
@@ -592,7 +592,7 @@ mod tests {
             })
         );
         assert_eq!(
-            state.assignment(&worker_id("w1"), 0).keys(),
+            state.assignment(&worker_id("w1"), 0).into_keys(),
             vec![key("vm-a")],
             "the owner's deployment is untouched"
         );
@@ -632,7 +632,7 @@ mod tests {
         // Failed publishes store nothing: w1 still sees only vm-a at g1.
         let w1 = state.assignment(&worker_id("w1"), 0);
         assert_eq!(w1.generation(), Some(Generation::new(1)));
-        assert_eq!(w1.keys(), vec![key("vm-a")]);
+        assert_eq!(w1.into_keys(), vec![key("vm-a")]);
     }
 
     #[test]
@@ -661,14 +661,14 @@ mod tests {
         let mut state = state();
         publish(&mut state);
 
-        state.observe(&ObservedReport::new(
+        state.observe(ObservedReport::new(
             worker_id("w1"),
             1,
             vec![key("vm-a")],
             true,
         ));
         // Heartbeats from undeclared workers are ignored.
-        state.observe(&ObservedReport::new(
+        state.observe(ObservedReport::new(
             worker_id("ghost"),
             1,
             vec![key("vm-x")],
@@ -737,7 +737,7 @@ mod tests {
             .expect("assignment request must succeed");
         match reply {
             Ok(NodeReply::Assignment(assignment)) => {
-                assert_eq!(assignment.keys(), vec![key("vm-a")]);
+                assert_eq!(assignment.into_keys(), vec![key("vm-a")]);
             }
             other => panic!("unexpected assignment reply: {other:?}"),
         }
