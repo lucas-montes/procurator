@@ -25,3 +25,12 @@ Applied in `worker/src/proxy/interfaces.rs` for T01.
 - Emit per-request observability fields (`vm_id`, `upstream`, `status`, `latency_ms`, `auth_result`) for both success and mapped failure paths.
 
 Applied in `worker/src/proxy/core.rs` for T02/T03/T05.
+
+## Visibility, fields and conversions (CLAUDE.md rules as applied)
+- Items are private unless another module or crate uses them; `pub` is the only wider visibility (no `pub(crate)`/`pub(super)`). Re-export only names something imports through the re-export.
+- Struct fields are private. Fields read elsewhere get a borrowing getter (`&str`, `&[T]`, `&Path`, `Option<&str>`; `Copy` values by value). Askama templates call the getters (`{{ user.username() }}`).
+- Moving fields between types (row → domain → DTO) goes through the source's `fn into_raw(self) -> (…)` and the target's `new`/`From`/`TryFrom`, never clones. Examples: `repohub/src/domain/review.rs` (`Change: TryFrom<ReviewChangeRow>`), `repohub/src/adapters/gerrit/dto.rs`.
+- When a caller owns a config and hands parts to tasks, a consuming method moves them out (`worker` `Config::into_owned_parts`) instead of cloning.
+- Keep `async fn`; return `impl Future` only when a signature needs it (e.g. an explicit `+ Send` in `ci_service`/`cache`). Do not allow `clippy::manual_async_fn` workspace-wide.
+- No `type` aliases: spell out `Result<T, E>`.
+- Text that is always a literal is `&'static str`; mixed literal/formatted text is `Cow<'static, str>` (`repohub` page views).
