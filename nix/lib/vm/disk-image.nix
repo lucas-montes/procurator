@@ -20,12 +20,22 @@
         })
         cfg.files;
       diskSize = "auto";
-      additionalSpace = "512M";
+      # Free space on top of the closure; data that must last goes on volumes.
+      additionalSpace = "${toString cfg.rootDiskFreeMiB}M";
       partitionTableType = "none";
       installBootLoader = false;
       copyChannel = false;
     };
 in {
+  options.procurator.vm.rootDiskFreeMiB = lib.mkOption {
+    type = lib.types.ints.positive;
+    default = 128;
+    description = ''
+      Free space left in the full root disk for what the VM writes to `/`
+      (logs, state not kept on a volume). Every VM start copies the disk.
+    '';
+  };
+
   options.procurator.vm.files = lib.mkOption {
     type = lib.types.listOf (lib.types.submodule {
       options = {

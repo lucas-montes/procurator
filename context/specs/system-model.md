@@ -118,7 +118,7 @@ ideas:
 
 | Idea | Where |
 |---|---|
-| Read-only erofs store image (`storeOnDisk`), shared by every VM of a system, mounted at `/nix/.ro-store` (hello-python: 443 MiB lz4hc vs a 1.8 GiB root disk, apparent size) | plan T01 (done), compression and a small closure T16, worker side T10 |
+| Read-only erofs store image (`storeOnDisk`), shared by every VM of a system, mounted at `/nix/.ro-store` (hello-python: 365 MiB lz4hc vs a 1.3 GiB root disk, apparent size) | plan T01 (done), compression and a small closure T16, kernel modules and disk padding T17, worker side T10 |
 | Declared volumes, option names after microvm.nix (`mountPoint`, `sizeMiB`, `fsType`), found by virtio serial = name (a blank disk has no label), formatted on first boot | plan T01 (done), worker side T10 |
 | Writable store overlay (`writableStoreOverlay`), for generation switches and the CI builder VM; upper on tmpfs for now | plan T01 (done) |
 | Hypervisor arguments generated from the config (`declaredRunner`): `vm.hypervisor` / `hypervisor.json`, `vm.runner` | plan T02 (done) |

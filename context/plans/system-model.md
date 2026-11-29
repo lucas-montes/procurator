@@ -226,7 +226,7 @@ dependencies.
   - Verify: by hand; `pcr cp status` against the inner control plane shows its worker.
   - Context synchronization: pending
 
-- [ ] T16: `mkVm: smaller images` (status:in-review, waiting for user approval)
+- [x] T16: `mkVm: smaller images` (status:done, landed in commit 0e8b88b)
   - Task ID: T16
   - Scope: In — `nix/lib/vm/base.nix`: the `profiles/minimal.nix` settings, no nixpkgs source in the VM (`nixpkgs.flake.setNixPath`/`setFlakeRegistry`), no installer tools (`nixos-rebuild-ng` pulls Python); all `mkDefault`. `nix/lib/vm/store-image.nix`: `storeImage.compression` (default `lz4hc`) passed to `mkfs.erofs`; `nix.enable` defaults to false for a read-only store image. `vm-eval` asserts these. Out — trimmed kernel modules, the perlless profile, full-disk padding.
   - Dependencies: T01
@@ -235,10 +235,19 @@ dependencies.
   - Evidence (2026-11-29): `vm-eval` and `deployment-fast` pass. hello-python booted through its generated runner (cloud-hypervisor 52, user in `kvm`, no network) with a probe unit: full disk (ext4, `nix-store --add` ok), store image (erofs, Nix off), writable store image (overlay, `nix-store --add` ok); `/health` answered in each, guest uptime 3.3–3.9 s. Sizes before → after: empty-VM closure 1.1 GiB → 718 MiB; hello-python store image 1.07 GiB → 443 MiB; full disk 3.05 GiB → 1.8 GiB apparent (447 → 366 MiB zstd). One image build with dependencies cached: store ~14 s, full disk ~29 s (runs a QEMU VM). Not run: `sudo nix run .#runVm` (root, `br0`).
   - Context synchronization: synced (`nix/README.md` modules/options/size table, `context/specs/system-model.md` store-image row)
 
+- [x] T17: `mkVm: kernel modules and disk padding` (status:done)
+  - Task ID: T17
+  - Scope: In — `nix/lib/vm/kernel-modules.nix`: `procurator.vm.kernelModules.{slim,keep}` replaces `system.modulesTree` with the modules matching `keep` plus their `modules.dep` closure, `depmod` run on the copy. `nix/lib/vm/base.nix`: no `profiles/qemu-guest.nix` (virtio-gpu, scsi, 9p), `boot.initrd.includeDefaultModules = false`, `virtio_balloon`/`virtio_rng` loaded. `nix/lib/vm/disk-image.nix`: `procurator.vm.rootDiskFreeMiB` (default 128, was a fixed 512 MiB). `vm-eval` asserts these. Out — the perlless profile (see Evidence), a trimmed kernel build, hwdb.
+  - Dependencies: T16
+  - Done when: hello-python boots and answers `/health` in all three root modes with no failed unit other than `procurator-netcfg` (no network in the test), and the store image is smaller than after T16.
+  - Verify: `nix build .#checks.x86_64-linux.vm-eval`; the T16 boot probe, plus `systemctl --failed`.
+  - Evidence (2026-11-29): `vm-eval` and `deployment-fast` pass. Boot probe in the three modes: `/health` ok, `nix-store --add` ok (disk, writable), only `procurator-netcfg` failed (no IP on the cmdline), guest uptime 3.4–5.4 s. 1159 of 7035 modules kept (28 MiB vs 126 MiB); present: virtio_net/blk/console/balloon/rng, nf_tables, bridge, tun, veth, wireguard, vxlan, macvlan, overlay, ext4, xfs, btrfs, erofs, fuse, virtiofs, vsock. Sizes after T16 → after T17: store-mode closure 606 → 531 MiB; hello-python store image 443 → 365 MiB; full disk 1.8 → 1.3 GiB apparent (366 → 271 MiB zstd). Not run: networking inside the guest (needs root for the tap). Tried and left out: `profiles/perlless.nix` (systemd initrd, etc overlay, userborn) drops perl and extra-utils (~84 MiB) but doubled guest boot (≈3.5 → 6.3–7.6 s) and the read-only store VM hung at shutdown ("Failed unmounting /nix/store").
+  - Context synchronization: synced (`nix/README.md` modules/options/size table, `context/specs/system-model.md` store-image row)
+
 - [ ] T15: `Validation and cleanup` (status:todo)
   - Task ID: T15
   - Scope: In — run the full validation, remove format 1 if every user moved to `procuratorRelease` (else record why it stays), apply the context sync list, promote the final schema to current-state context and delete this plan. Out — new features.
-  - Dependencies: T01–T14, T16
+  - Dependencies: T01–T14, T16, T17
   - Done when: every acceptance criterion is checked with evidence and context matches the code.
   - Verify: the commands under "Full validation".
   - Context synchronization: pending

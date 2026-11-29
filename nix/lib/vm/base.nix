@@ -15,7 +15,8 @@
     "${modulesPath}/profiles/minimal.nix"
   ];
 
-  # Why: keeps the VM closure small (1.1 GiB → ~630 MiB for an empty VM).
+  # Why: keeps the VM closure small (with ./kernel-modules.nix, 1.1 GiB →
+  # ~530 MiB for an empty store-image VM).
   # Each line is mkDefault, so a VM that needs one back sets it.
   # No copy of the nixpkgs source in the closure (~190 MiB): it is only
   # there for `nix-shell -p` and `nix run nixpkgs#…` inside the VM.

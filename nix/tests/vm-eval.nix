@@ -140,6 +140,10 @@ in
     defaultPackages = [];
     nix = true;
   };
+  # The aggregated tree is a buildEnv; `pkgs` lists what it links in.
+  assert assertEq "slim: kernel modules tree" (hasInfix "-modules-vm" diskVm.nixos.config.system.modulesTree.drvAttrs.pkgs) true;
+  assert assertEq "slim: no default initrd modules" diskVm.nixos.config.boot.initrd.includeDefaultModules false;
+  assert assertEq "slim: root disk free space" diskVm.nixos.config.procurator.vm.rootDiskFreeMiB 128;
   #
   # Volumes, in both modes: found by virtio serial, formatted when blank.
   assert assertEq "volume: mount" {

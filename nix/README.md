@@ -65,6 +65,7 @@ in {
 | `volumes.nix` | when volumes are declared | Persistent disks, mounted by virtio serial and formatted on first boot. |
 | `resources.nix` | yes | `procurator.vm.cpus` and `procurator.vm.memoryMiB`, read by `vm.hypervisor` and `libs.deployment`. |
 | `dns-filter.nix` | `dnsFilter.enable` | dnsmasq on loopback: allowed domains resolve, everything else is NXDOMAIN. |
+| `kernel-modules.nix` | unless `kernelModules.slim = false` | Only the kernel modules a VM can use: filesystems, networking and crypto whole, from `drivers/` only virtio, block, char, md and virtual network devices (~28 MiB instead of ~126 MiB). |
 
 ### Options
 
@@ -72,6 +73,9 @@ in {
 |---|---|---|
 | `procurator.vm.cpus` | `1` | Virtual CPUs. |
 | `procurator.vm.memoryMiB` | `1024` | Guest memory. |
+| `procurator.vm.rootDiskFreeMiB` | `128` | Free space in the full root disk on top of the closure. Data that must last goes on volumes. |
+| `procurator.vm.kernelModules.slim` | `true` | Ship only the modules matching `kernelModules.keep` and their dependencies. |
+| `procurator.vm.kernelModules.keep` | VM defaults | Extended regexes on the module path under `lib/modules/<version>/kernel`; adding one keeps the defaults, e.g. `[ "^drivers/gpu/drm/virtio/" ]`. |
 | `procurator.vm.files` | `[]` | `[ { src = ./file; dst = "/root/file"; } ]`: put in the root disk, or copied from the store at every boot with a store image. |
 | `procurator.vm.storeImage.enable` | `false` | Boot from the shared store image instead of a full root disk. Anything written outside volumes is lost on reboot. |
 | `procurator.vm.storeImage.compression` | `"lz4hc"` | erofs compression: `"lz4"`, `"lz4hc"` (reads fastest), `"zstd"` (a few percent smaller) or `null`. |
@@ -84,7 +88,7 @@ in {
 | | Full disk (default) | Store image |
 |---|---|---|
 | Boot disk | `boot.disk`, copied per VM, writable | `boot.storeDisk`, attached read-only, never copied |
-| Size (hello-python example) | 1.8 GiB apparent (366 MiB zstd) | 443 MiB |
+| Size (hello-python example) | 1.3 GiB apparent (271 MiB zstd) | 365 MiB |
 | Writes to `/` | kept on the copy | lost on reboot (tmpfs); use volumes |
 | Deployable with `libs.deployment` (format 1) | yes | no (refused); the release format of the system-model plan will carry it |
 
