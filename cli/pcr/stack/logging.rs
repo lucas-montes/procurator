@@ -120,15 +120,15 @@ impl fmt::Display for LogLine {
 }
 
 /// File-formatted display: timestamped structured log.
-struct FileLogLine(LogLine);
+struct FileLogLine<'a>(&'a LogLine);
 
-impl From<LogLine> for FileLogLine {
-    fn from(line: LogLine) -> Self {
+impl<'a> From<&'a LogLine> for FileLogLine<'a> {
+    fn from(line: &'a LogLine) -> Self {
         FileLogLine(line)
     }
 }
 
-impl fmt::Display for FileLogLine {
+impl fmt::Display for FileLogLine<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -234,7 +234,7 @@ impl LogWriter for FileWriter {
                 self.line_count = 0;
                 self.current_file = FileWriter::new_file(self.dir.as_path())?;
             }
-            let fl: FileLogLine = line.clone().into();
+            let fl = FileLogLine::from(line);
             writeln!(self.current_file, "{}", fl)?;
             self.line_count += 1;
         }

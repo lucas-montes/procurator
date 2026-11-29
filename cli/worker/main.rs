@@ -199,19 +199,21 @@ fn read_text(reader: capnp::text::Reader<'_>) -> Result<String, Error> {
 /// with `/mnt-root//init not found`, and we'd rather surface that at the CLI.
 fn read_cmdline_file(explicit: Option<&str>) -> Result<String, Error> {
     let path = explicit.unwrap_or(DEFAULT_CMDLINE_FILE);
-    let raw = std::fs::read_to_string(path).map_err(|err| {
+    let mut cmdline = std::fs::read_to_string(path).map_err(|err| {
         Error::Cmdline(format!(
             "could not read cmdline file '{path}': {err}. \
              Did you run `nix build .#artifacts`?"
         ))
     })?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    cmdline.truncate(cmdline.trim_end().len());
+    let leading = cmdline.len() - cmdline.trim_start().len();
+    cmdline.drain(..leading);
+    if cmdline.is_empty() {
         return Err(Error::Cmdline(format!(
             "cmdline file '{path}' is empty — the flake's artifacts derivation produced nothing"
         )));
     }
-    Ok(trimmed.to_owned())
+    Ok(cmdline)
 }
 
 async fn read(

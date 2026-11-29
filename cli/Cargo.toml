@@ -17,7 +17,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 capnp.workspace = true
 capnp-rpc.workspace = true
-tokio = { workspace = true, features = ["signal", "time"] }
+tokio = { workspace = true, features = ["io-util", "signal", "time"] }
 tokio-util.workspace = true
 commands.workspace = true
 autonix.workspace = true

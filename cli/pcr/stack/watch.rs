@@ -109,7 +109,7 @@ async fn watcher_loop(watcher: Watcher, size: usize) {
         }
 
         // Collect changed paths from this event batch
-        let mut changed_paths: Vec<PathBuf> = event.paths.clone();
+        let mut changed_paths: Vec<PathBuf> = event.paths;
 
         // Debounce: wait 200ms and drain any additional events
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -121,21 +121,22 @@ async fn watcher_loop(watcher: Watcher, size: usize) {
 
         // Classify each changed path: source dir → collect affected services,
         // anything else → full config re-parse.
-        tracing::info!(num_paths = changed_paths.len(), paths = ?changed_paths.iter().map(|p| p.display().to_string()).collect::<Vec<_>>(), "classifying changed paths");
-        let mut affected_names: Vec<String> = Vec::new();
+        tracing::info!(num_paths = changed_paths.len(), paths = ?changed_paths, "classifying changed paths");
+        let mut affected: Vec<&str> = Vec::new();
         let mut needs_config_reparse = false;
 
         for path in &changed_paths {
             let src_names = match_source_dirs(path, &watcher.src_dirs);
             if !src_names.is_empty() {
-                affected_names.extend(src_names.into_iter().map(|s| s.to_string()));
+                affected.extend(src_names);
             } else {
                 needs_config_reparse = true;
             }
         }
 
-        affected_names.sort();
-        affected_names.dedup();
+        affected.sort_unstable();
+        affected.dedup();
+        let affected_names: Vec<String> = affected.into_iter().map(str::to_owned).collect();
 
         // Send source-change events first, then config-change.
         if !affected_names.is_empty() {
