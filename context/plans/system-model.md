@@ -205,17 +205,17 @@ dependencies.
 - [ ] T12: `Local dev bundle and README` (status:todo)
   - Task ID: T12
   - Scope: In — `dev/` with configs for the monolith and a worker, `nix run .#dev-host` starting them, the worker using the local cache as a substituter, and a README "Test it locally" section (start, `pcr cp deploy`, `pcr cp status`, the console). Out — remote hosts.
-  - Dependencies: T11
+  - Dependencies: T11 for `pcr cp`; the git-push path needs only T13's configs (started after T13, user request 2026-11-29)
   - Done when: following the README on a fresh checkout deploys the example and shows it in `pcr cp status`.
   - Verify: by hand, following the README section.
   - Context synchronization: pending
 
-- [ ] T13: `Dev cluster of QEMU VMs` (status:todo)
+- [ ] T13: `Dev cluster of QEMU VMs (format 1)` (status:in-progress; re-scoped 2026-11-29: format 1 now, the shop push moves to T06's checks; built before T12 at the user's request)
   - Task ID: T13
-  - Scope: In — `nix run .#dev-cluster`: a monolith VM (git server, CI, cache, control plane) and two worker VMs (nested KVM) on a shared network; the same topology as the NixOS test `nixos-dev-cluster`, which pushes the shop example and waits for `/health`. Out — dogfooding.
-  - Dependencies: T06, T12
-  - Done when: the test passes and the app can be pushed to the cluster by hand.
-  - Verify: `nix build .#checks.x86_64-linux.nixos-dev-cluster`
+  - Scope: In — `nix/tests/dev-cluster.nix`, one topology used twice: the NixOS test `checks.nixos-dev-cluster` and `nix run .#dev-cluster` (interactive driver, ports forwarded to localhost). Node `monolith`: git server, the monolith (CI, repohub, cache, embedded control plane), the console reading the monolith's journal and the worker's journal gateway. Node `worker1`: the worker + `vmm` bridge, nested KVM, the monolith's public cache as a substituter, journal gateway. The test pushes an offline app flake (inputs locked to store paths: nixpkgs and `nix/lib`) to the git server; the CI passes, pushes to the cache and publishes generation 1 to the embedded control plane; the worker substitutes the boot files from the cache, boots the VM, and the app answers from the worker; the console lists both machines and the VM. A README section "Test everything" (start, open the UIs, push by hand, what to look at). Out — two workers (one is enough to see placement by name), format 2, dogfooding, the host bundle (T12).
+  - Dependencies: none (format 1)
+  - Done when: the test passes and the README steps work in `nix run .#dev-cluster`.
+  - Verify: `nix build .#checks.x86_64-linux.nixos-dev-cluster -L`; by hand, the README section.
   - Context synchronization: pending
 
 - [ ] T14: `Dogfooding release` (status:todo)

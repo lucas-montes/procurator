@@ -563,7 +563,7 @@ mod tests {
 
         let expected = Scan {
             root: ScanNode {
-                path: path,
+                path,
                 files: DirectoryScan {
                     manifest_files: vec![],
                     lockfiles: vec![],
@@ -656,7 +656,7 @@ mod tests {
 
         let expected = Scan {
             root: ScanNode {
-                path: path,
+                path,
                 files: DirectoryScan {
                     manifest_files: vec![],
                     lockfiles: vec![],
@@ -735,7 +735,7 @@ mod tests {
 
         let expected = Scan {
             root: ScanNode {
-                path: path,
+                path,
                 files: DirectoryScan {
                     manifest_files: vec![],
                     lockfiles: vec![],
