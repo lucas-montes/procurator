@@ -63,16 +63,13 @@ impl From<serde_json::Error> for CacheError {
     }
 }
 
-/// Result type for cache operations.
-type Result<T> = std::result::Result<T, CacheError>;
-
 /// Read the configured Nix cache URL from the flake at `repo_path`.
 ///
 /// Reads `nixConfig.extra-substituters` (or `nixConfig.substituters` as fallback)
 /// from the flake definition and returns the first URL found.
 ///
 /// Returns `Ok(None)` when the flake has no cache configured (not an error).
-pub fn read_cache_url(repo_path: &Path) -> Result<Option<String>> {
+pub fn read_cache_url(repo_path: &Path) -> Result<Option<String>, CacheError> {
     // Try extra-substituters first (idiomatic for flake-specific caches)
     if let Some(url) = try_read_substituters(repo_path, "extra-substituters")? {
         return Ok(Some(url));
@@ -87,7 +84,7 @@ pub fn read_cache_url(repo_path: &Path) -> Result<Option<String>> {
 }
 
 /// Run `nix eval -f flake.nix nixConfig.<attr> --json` and return the first URL.
-fn try_read_substituters(repo_path: &Path, attr: &str) -> Result<Option<String>> {
+fn try_read_substituters(repo_path: &Path, attr: &str) -> Result<Option<String>, CacheError> {
     let flake_path = repo_path.join("flake.nix");
     if !flake_path.exists() {
         return Ok(None);

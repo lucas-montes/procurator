@@ -49,8 +49,6 @@ impl From<std::io::Error> for Git2Error {
     }
 }
 
-type Result<T> = std::result::Result<T, Git2Error>;
-
 /// Wraps git2::Repository with path tracking.
 pub struct GitRepo {
     repo: git2::Repository,
@@ -65,7 +63,7 @@ impl std::fmt::Debug for GitRepo {
 
 impl GitRepo {
     /// Open existing repository at path.
-    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
+    pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, Git2Error> {
         let repo = git2::Repository::open(&path).map_err(|e| {
             error!("Failed to open {}: {}", path.as_ref().display(), e);
             Git2Error::from(e)
@@ -81,7 +79,7 @@ impl GitRepo {
     ///
     /// Uses local bare mirror cache with `--reference` when available,
     /// then gracefully falls back to direct git2 cloning.
-    pub fn clone<P: AsRef<Path>>(url: &str, path: P) -> Result<Self> {
+    pub fn clone<P: AsRef<Path>>(url: &str, path: P) -> Result<Self, Git2Error> {
         info!("Cloning {} to {}", url, path.as_ref().display());
 
         match RepoCache::default() {
@@ -102,7 +100,7 @@ impl GitRepo {
         }
     }
 
-    fn clone_direct<P: AsRef<Path>>(url: &str, path: P) -> Result<Self> {
+    fn clone_direct<P: AsRef<Path>>(url: &str, path: P) -> Result<Self, Git2Error> {
         let mut callbacks = git2::RemoteCallbacks::new();
         callbacks.credentials(
             |_url: &str, username_from_url: Option<&str>, _allowed_types: git2::CredentialType| {
@@ -130,7 +128,7 @@ impl GitRepo {
     }
 
     /// Initialize all submodules in the repository.
-    pub fn init_submodules(&self) -> Result<Vec<SubmoduleInfo>> {
+    pub fn init_submodules(&self) -> Result<Vec<SubmoduleInfo>, Git2Error> {
         info!("Initializing submodules");
 
         let mut submodules = self.repo.submodules().map_err(|e| {
@@ -159,7 +157,7 @@ impl GitRepo {
     }
 
     /// List all submodules with their metadata.
-    pub fn list_submodules(&self) -> Result<Vec<SubmoduleInfo>> {
+    pub fn list_submodules(&self) -> Result<Vec<SubmoduleInfo>, Git2Error> {
         let submodules = self.repo.submodules().map_err(|e| {
             error!("Failed to list submodules: {}", e);
             Git2Error::from(e)
@@ -179,7 +177,7 @@ impl GitRepo {
     }
 
     /// Pull latest changes: fetch + merge with conflict detection.
-    pub fn pull(&self) -> Result<()> {
+    pub fn pull(&self) -> Result<(), Git2Error> {
         info!("Pulling latest changes");
 
         let mut remote = self.repo.find_remote("origin").map_err(|_| {
@@ -263,7 +261,7 @@ impl GitRepo {
     }
 
     /// Push local commits to remote using ssh-agent auth.
-    pub fn push(&self) -> Result<()> {
+    pub fn push(&self) -> Result<(), Git2Error> {
         info!("Pushing to remote");
 
         let mut remote = self.repo.find_remote("origin").map_err(|_| {
@@ -298,13 +296,13 @@ impl GitRepo {
     }
 
     /// Check if the repository has uncommitted changes.
-    pub fn has_changes(&self) -> Result<bool> {
+    pub fn has_changes(&self) -> Result<bool, Git2Error> {
         let statuses = self.repo.statuses(None)?;
         Ok(statuses.len() > 0)
     }
 
     /// Create a new branch with the given name.
-    pub fn branch(&self, name: &str) -> Result<()> {
+    pub fn branch(&self, name: &str) -> Result<(), Git2Error> {
         info!("Creating branch '{}'", name);
 
         let head = self.repo.head()?;
@@ -341,12 +339,12 @@ impl GitRepo {
     ///
     /// # Errors
     /// Fails when `HEAD` is unborn or does not point at a commit.
-    pub fn head_commit(&self) -> Result<git2::Oid> {
+    pub fn head_commit(&self) -> Result<git2::Oid, Git2Error> {
         Ok(self.repo.head()?.peel_to_commit()?.id())
     }
 
     /// Get the current branch name.
-    pub fn current_branch(&self) -> Result<String> {
+    pub fn current_branch(&self) -> Result<String, Git2Error> {
         let head = self.repo.head()?;
         Ok(head.shorthand().unwrap_or("HEAD").to_string())
     }
@@ -360,7 +358,7 @@ struct RepoCache {
 
 impl RepoCache {
     /// Build cache under `~/.cache/procurator/repo-cache/`.
-    fn default() -> Result<Self> {
+    fn default() -> Result<Self, Git2Error> {
         let home = std::env::var("HOME")
             .map_err(|e| Git2Error::CommandError(format!("HOME is not set: {}", e)))?;
 
@@ -373,7 +371,7 @@ impl RepoCache {
     }
 
     /// Clone repository using local mirror as reference.
-    fn clone_with_reference(&self, url: &str, destination: &Path) -> Result<GitRepo> {
+    fn clone_with_reference(&self, url: &str, destination: &Path) -> Result<GitRepo, Git2Error> {
         std::fs::create_dir_all(&self.base_path)?;
         let mirror_path = self.ensure_mirror(url)?;
 
@@ -396,11 +394,11 @@ impl RepoCache {
         GitRepo::open(destination)
     }
 
-    fn sync_mirror(&self, url: &str) -> Result<PathBuf> {
+    fn sync_mirror(&self, url: &str) -> Result<PathBuf, Git2Error> {
         self.ensure_mirror(url)
     }
 
-    fn ensure_mirror(&self, url: &str) -> Result<PathBuf> {
+    fn ensure_mirror(&self, url: &str) -> Result<PathBuf, Git2Error> {
         let mirror_path = self.mirror_path(url);
 
         if mirror_path.exists() {
@@ -412,7 +410,7 @@ impl RepoCache {
         Ok(mirror_path)
     }
 
-    fn init_mirror(&self, url: &str, mirror_path: &Path) -> Result<()> {
+    fn init_mirror(&self, url: &str, mirror_path: &Path) -> Result<(), Git2Error> {
         info!(
             "Initializing local bare mirror for {} at {}",
             url,
@@ -437,7 +435,7 @@ impl RepoCache {
         Ok(())
     }
 
-    fn update_mirror(&self, mirror_path: &Path) -> Result<()> {
+    fn update_mirror(&self, mirror_path: &Path) -> Result<(), Git2Error> {
         info!("Updating local mirror at {}", mirror_path.display());
 
         let output = Command::new("git")

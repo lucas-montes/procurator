@@ -366,14 +366,11 @@ impl Display for RequestError {
 
 impl std::error::Error for RequestError {}
 
-/// Result of one node request: the typed reply or a node failure.
-pub type NodeResult = Result<NodeReply, NodeError>;
-
 /// Channel message pairing an event with its one-shot reply sender.
 #[derive(Debug)]
 pub struct NodeMessage {
     event: NodeEvent,
-    sender: oneshot::Sender<NodeResult>,
+    sender: oneshot::Sender<Result<NodeReply, NodeError>>,
 }
 
 impl NodeMessage {
@@ -392,14 +389,14 @@ impl NodeMessage {
     }
 
     /// Answers the message, dropping the reply when the requester is gone.
-    pub fn reply(self, result: NodeResult) {
+    pub fn reply(self, result: Result<NodeReply, NodeError>) {
         let _ = self.sender.send(result);
     }
 }
 
 /// Receiver awaiting one node's reply.
 #[derive(Debug)]
-struct NodeReceiver(Receiver<NodeResult>);
+struct NodeReceiver(Receiver<Result<NodeReply, NodeError>>);
 
 impl NodeReceiver {
     /// Awaits the node's reply.
@@ -408,7 +405,7 @@ impl NodeReceiver {
     ///
     /// Returns the underlying `RecvError` when the node dropped the reply
     /// without answering.
-    async fn recv(self) -> Result<NodeResult, oneshot::error::RecvError> {
+    async fn recv(self) -> Result<Result<NodeReply, NodeError>, oneshot::error::RecvError> {
         self.0.await
     }
 }
@@ -428,7 +425,10 @@ impl NodeMessenger {
     ///
     /// Returns `RequestError::Send` when the node task is gone, or
     /// `RequestError::ReplyClosed` when it dropped the reply.
-    pub async fn request(&self, event: NodeEvent) -> Result<NodeResult, RequestError> {
+    pub async fn request(
+        &self,
+        event: NodeEvent,
+    ) -> Result<Result<NodeReply, NodeError>, RequestError> {
         let (receiver, message) = NodeMessage::new(event);
         self.0.send(message).await.map_err(|_| RequestError::Send)?;
         receiver.recv().await.map_err(|_| RequestError::ReplyClosed)

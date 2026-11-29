@@ -1,7 +1,7 @@
 use crate::{
     adapters::shared::database::Database,
     application::gerrit::{
-        ChangeCommandPort, ChangeQueryPort, ChangeSummary, PolicyPort, PortFuture, ReviewError,
+        ChangeCommandPort, ChangeQueryPort, ChangeSummary, PolicyPort, ReviewError,
     },
     domain::{
         Approval, ApprovalRecord, Change, ChangeStatus, PatchSet, PatchSetKind, ReviewPolicy,
@@ -52,8 +52,8 @@ impl ChangeCommandPort for SqliteReviewRepository {
         &'a self,
         change: Change,
         patch_set: PatchSet,
-    ) -> PortFuture<'a, Result<Change, ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a {
+        async move {
             let status = match change.status {
                 ChangeStatus::New => "New",
                 ChangeStatus::Merged => "Merged",
@@ -89,14 +89,14 @@ impl ChangeCommandPort for SqliteReviewRepository {
                 id: change_id,
                 ..change
             })
-        })
+        }
     }
 
     fn append_patch_set<'a>(
         &'a self,
         patch_set: PatchSet,
-    ) -> PortFuture<'a, Result<(), ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a {
+        async move {
             self.db
                 .append_review_patch_set(
                     patch_set.change_id,
@@ -107,15 +107,15 @@ impl ChangeCommandPort for SqliteReviewRepository {
                 )
                 .await
                 .map_err(Self::map_db_error)
-        })
+        }
     }
 
     fn save_vote<'a>(
         &'a self,
         change_id: i64,
         vote: ApprovalRecord,
-    ) -> PortFuture<'a, Result<(), ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a {
+        async move {
             self.db
                 .upsert_review_approval(
                     change_id,
@@ -125,26 +125,29 @@ impl ChangeCommandPort for SqliteReviewRepository {
                 )
                 .await
                 .map_err(Self::map_db_error)
-        })
+        }
     }
 
     fn update_change_status<'a>(
         &'a self,
         change_id: i64,
         status: &'a str,
-    ) -> PortFuture<'a, Result<(), ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a {
+        async move {
             self.db
                 .update_review_change_status(change_id, status)
                 .await
                 .map_err(Self::map_db_error)
-        })
+        }
     }
 }
 
 impl ChangeQueryPort for SqliteReviewRepository {
-    fn get_change<'a>(&'a self, change_id: i64) -> PortFuture<'a, Result<Change, ReviewError>> {
-        Box::pin(async move {
+    fn get_change<'a>(
+        &'a self,
+        change_id: i64,
+    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a {
+        async move {
             let row = self
                 .db
                 .get_review_change(change_id)
@@ -161,14 +164,14 @@ impl ChangeQueryPort for SqliteReviewRepository {
                 status: Self::parse_change_status(&row.status)?,
                 current_patch_set: row.current_patch_set,
             })
-        })
+        }
     }
 
     fn list_changes_by_repository<'a>(
         &'a self,
         repository_id: i64,
-    ) -> PortFuture<'a, Result<Vec<ChangeSummary>, ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<Vec<ChangeSummary>, ReviewError>> + Send + 'a {
+        async move {
             let rows = self
                 .db
                 .list_review_changes_by_repository(repository_id)
@@ -190,14 +193,14 @@ impl ChangeQueryPort for SqliteReviewRepository {
                     updated_at: row.updated_at,
                 })
                 .collect())
-        })
+        }
     }
 
     fn list_approvals<'a>(
         &'a self,
         change_id: i64,
-    ) -> PortFuture<'a, Result<Vec<ApprovalRecord>, ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<Vec<ApprovalRecord>, ReviewError>> + Send + 'a {
+        async move {
             let rows = self
                 .db
                 .list_review_approvals(change_id)
@@ -216,7 +219,7 @@ impl ChangeQueryPort for SqliteReviewRepository {
                 .collect();
 
             Ok(approvals)
-        })
+        }
     }
 }
 
@@ -224,8 +227,8 @@ impl PolicyPort for SqliteReviewRepository {
     fn get_policy_for_repository<'a>(
         &'a self,
         repository_id: i64,
-    ) -> PortFuture<'a, Result<ReviewPolicy, ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<ReviewPolicy, ReviewError>> + Send + 'a {
+        async move {
             let repo = self
                 .db
                 .get_repository_by_id(repository_id)
@@ -263,15 +266,15 @@ impl PolicyPort for SqliteReviewRepository {
             }
 
             Ok(ReviewPolicy::gerrit_default())
-        })
+        }
     }
 
     fn validate_vote<'a>(
         &'a self,
         policy: &'a ReviewPolicy,
         approval: &'a Approval,
-    ) -> PortFuture<'a, Result<(), ReviewError>> {
-        Box::pin(async move {
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a {
+        async move {
             let definition = policy.label_definition(&approval.label).ok_or_else(|| {
                 ReviewError::PolicyViolation(format!("Unknown label: {}", approval.label))
             })?;
@@ -284,6 +287,6 @@ impl PolicyPort for SqliteReviewRepository {
             }
 
             Ok(())
-        })
+        }
     }
 }

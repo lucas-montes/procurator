@@ -1,7 +1,5 @@
 use crate::domain::{Approval, ApprovalRecord, Change, PatchSet, ReviewPolicy};
-use std::{future::Future, pin::Pin};
-
-pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+use std::future::Future;
 
 #[derive(Debug)]
 pub enum ReviewError {
@@ -41,43 +39,46 @@ pub trait ChangeCommandPort {
         &'a self,
         change: Change,
         patch_set: PatchSet,
-    ) -> PortFuture<'a, Result<Change, ReviewError>>;
+    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a;
     fn append_patch_set<'a>(
         &'a self,
         patch_set: PatchSet,
-    ) -> PortFuture<'a, Result<(), ReviewError>>;
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a;
     fn save_vote<'a>(
         &'a self,
         change_id: i64,
         vote: ApprovalRecord,
-    ) -> PortFuture<'a, Result<(), ReviewError>>;
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a;
     fn update_change_status<'a>(
         &'a self,
         change_id: i64,
         status: &'a str,
-    ) -> PortFuture<'a, Result<(), ReviewError>>;
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a;
 }
 
 pub trait ChangeQueryPort {
-    fn get_change<'a>(&'a self, change_id: i64) -> PortFuture<'a, Result<Change, ReviewError>>;
+    fn get_change<'a>(
+        &'a self,
+        change_id: i64,
+    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a;
     fn list_changes_by_repository<'a>(
         &'a self,
         repository_id: i64,
-    ) -> PortFuture<'a, Result<Vec<ChangeSummary>, ReviewError>>;
+    ) -> impl Future<Output = Result<Vec<ChangeSummary>, ReviewError>> + Send + 'a;
     fn list_approvals<'a>(
         &'a self,
         change_id: i64,
-    ) -> PortFuture<'a, Result<Vec<ApprovalRecord>, ReviewError>>;
+    ) -> impl Future<Output = Result<Vec<ApprovalRecord>, ReviewError>> + Send + 'a;
 }
 
 pub trait PolicyPort {
     fn get_policy_for_repository<'a>(
         &'a self,
         repository_id: i64,
-    ) -> PortFuture<'a, Result<ReviewPolicy, ReviewError>>;
+    ) -> impl Future<Output = Result<ReviewPolicy, ReviewError>> + Send + 'a;
     fn validate_vote<'a>(
         &'a self,
         policy: &'a ReviewPolicy,
         approval: &'a Approval,
-    ) -> PortFuture<'a, Result<(), ReviewError>>;
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a;
 }

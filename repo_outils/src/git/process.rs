@@ -38,8 +38,6 @@ impl From<std::io::Error> for RepoError {
     }
 }
 
-type Result<T> = std::result::Result<T, RepoError>;
-
 #[derive(Debug)]
 pub struct RepoPath {
     base_path: PathBuf,
@@ -99,7 +97,7 @@ impl std::fmt::Display for RepoPath {
 }
 
 /// Create a new bare Git repository at the specified path
-pub fn create_bare_repo(bare_path: &Path) -> Result<()> {
+pub fn create_bare_repo(bare_path: &Path) -> Result<(), RepoError> {
     if bare_path.exists() {
         return Err(RepoError::AlreadyExists(bare_path.display().to_string()));
     }
@@ -123,7 +121,7 @@ pub fn create_bare_repo(bare_path: &Path) -> Result<()> {
 }
 
 /// Clone a remote repository into a bare repository at the specified path
-pub fn clone_into_bare(bare_path: &Path, remote_url: &str) -> Result<()> {
+pub fn clone_into_bare(bare_path: &Path, remote_url: &str) -> Result<(), RepoError> {
     if bare_path.exists() {
         return Err(RepoError::AlreadyExists(bare_path.display().to_string()));
     }

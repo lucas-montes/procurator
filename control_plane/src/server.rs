@@ -542,10 +542,7 @@ mod tests {
         registry::{DeclaredWorker, WorkerId},
     };
 
-    type MasterClient = commands::master_capnp::master::Client<capnp::any_pointer::Owned>;
-    type ChMasterClient =
-        commands::master_capnp::master::Client<commands::ch_capnp::vm_config::Owned>;
-    type WorkerClient = commands::worker_capnp::worker::Client<capnp::any_pointer::Owned>;
+    use commands::{ch_capnp::vm_config, master_capnp::master, worker_capnp::worker};
 
     fn declared(name: &str) -> DeclaredWorker {
         DeclaredWorker::new(WorkerId::new(name).expect("test worker id must be valid"))
@@ -622,7 +619,7 @@ mod tests {
     }
 
     async fn publish_ch(
-        client: &ChMasterClient,
+        client: &master::Client<vm_config::Owned>,
         commit: &str,
         generation: u64,
         specs: &[(&str, &str, &str)],
@@ -669,7 +666,7 @@ mod tests {
     }
 
     async fn assignment_ch(
-        client: &ChMasterClient,
+        client: &master::Client<vm_config::Owned>,
         worker: &str,
         last_seen: u64,
     ) -> Result<(u64, Vec<(String, String, String)>), String> {
@@ -787,7 +784,7 @@ mod tests {
                     Arc::new(NoWorkerDirectory),
                 )
                 .await;
-                let client: ChMasterClient = connect_master(addr).await;
+                let client: master::Client<vm_config::Owned> = connect_master(addr).await;
 
                 // Publish two specs for explicit workers.
                 publish_ch(
@@ -1004,11 +1001,14 @@ mod tests {
 
     #[derive(Clone)]
     struct StubDirectory {
-        client: WorkerClient,
+        client: worker::Client<capnp::any_pointer::Owned>,
     }
 
     impl WorkerDirectory for StubDirectory {
-        fn lookup(&self, _worker_id: &WorkerId) -> Result<WorkerClient, DirectoryError> {
+        fn lookup(
+            &self,
+            _worker_id: &WorkerId,
+        ) -> Result<worker::Client<capnp::any_pointer::Owned>, DirectoryError> {
             Ok(self.client.clone())
         }
     }
@@ -1020,13 +1020,14 @@ mod tests {
     async fn get_worker_returns_injected_capability() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let stub: WorkerClient = capnp_rpc::new_client(StubWorkerServer);
+                let stub: worker::Client<capnp::any_pointer::Owned> =
+                    capnp_rpc::new_client(StubWorkerServer);
                 let addr = spawn_master_server::<capnp::any_pointer::Owned>(
                     vec![declared("w1")],
                     Arc::new(StubDirectory { client: stub }),
                 )
                 .await;
-                let client: MasterClient = connect_master(addr).await;
+                let client: master::Client<capnp::any_pointer::Owned> = connect_master(addr).await;
 
                 let mut request = client.get_worker_request();
                 request.get().set_worker_id("w1");

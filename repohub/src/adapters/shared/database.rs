@@ -35,8 +35,6 @@ impl From<sqlx::Error> for DatabaseError {
     }
 }
 
-type Result<T> = std::result::Result<T, DatabaseError>;
-
 /// Database row for users table
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct UserRow {
@@ -114,7 +112,7 @@ impl Deref for Database {
 }
 
 impl Database {
-    pub async fn new(database_url: &str) -> Result<Self> {
+    pub async fn new(database_url: &str) -> Result<Self, DatabaseError> {
         let database_config = SqliteConnectOptions::from_str(database_url)
             .map_err(|e| DatabaseError::Connection(e))?
             .create_if_missing(true);
@@ -128,7 +126,7 @@ impl Database {
         Ok(db)
     }
 
-    async fn initialize_tables(&self) -> Result<()> {
+    async fn initialize_tables(&self) -> Result<(), DatabaseError> {
         // Users table
         sqlx::query(
             r#"
@@ -334,7 +332,7 @@ impl Database {
         table: &str,
         column: &str,
         definition: &str,
-    ) -> Result<()> {
+    ) -> Result<(), DatabaseError> {
         let existing: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)")
             .bind(table)
             .fetch_all(&self.pool)
@@ -358,7 +356,7 @@ impl Database {
         &self,
         owner: &str,
         repo_name: &str,
-    ) -> Result<Option<RepositoryAccessRow>> {
+    ) -> Result<Option<RepositoryAccessRow>, DatabaseError> {
         Ok(sqlx::query_as::<_, RepositoryAccessRow>(
             r#"
             SELECT r.id AS repository_id, r.project_id, u.username AS owner, r.visibility
@@ -375,7 +373,11 @@ impl Database {
     }
 
     /// Whether the user `username` is a member of project `project_id`.
-    pub async fn is_project_member(&self, project_id: i64, username: &str) -> Result<bool> {
+    pub async fn is_project_member(
+        &self,
+        project_id: i64,
+        username: &str,
+    ) -> Result<bool, DatabaseError> {
         let found: i64 = sqlx::query_scalar(
             r#"
             SELECT EXISTS(
@@ -398,7 +400,7 @@ impl Database {
         user_id: i64,
         token_hash: &str,
         label: &str,
-    ) -> Result<()> {
+    ) -> Result<(), DatabaseError> {
         sqlx::query("INSERT INTO api_tokens (token_hash, user_id, label) VALUES (?, ?, ?)")
             .bind(token_hash)
             .bind(user_id)
@@ -409,7 +411,10 @@ impl Database {
     }
 
     /// The username a token hash belongs to, if any.
-    pub async fn find_token_owner(&self, token_hash: &str) -> Result<Option<String>> {
+    pub async fn find_token_owner(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<String>, DatabaseError> {
         Ok(sqlx::query_scalar(
             r#"
             SELECT u.username FROM api_tokens t
@@ -427,7 +432,7 @@ impl Database {
         &self,
         repository_id: i64,
         visibility: &str,
-    ) -> Result<()> {
+    ) -> Result<(), DatabaseError> {
         let result = sqlx::query("UPDATE repositories SET visibility = ? WHERE id = ?")
             .bind(visibility)
             .bind(repository_id)
@@ -443,7 +448,11 @@ impl Database {
 
     // ========== User Operations ==========
 
-    pub async fn create_user(&self, username: &str, email: Option<&str>) -> Result<i64> {
+    pub async fn create_user(
+        &self,
+        username: &str,
+        email: Option<&str>,
+    ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
             r#"
             INSERT INTO users (username, email)
@@ -458,7 +467,7 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
-    pub async fn get_user_by_username(&self, username: &str) -> Result<UserRow> {
+    pub async fn get_user_by_username(&self, username: &str) -> Result<UserRow, DatabaseError> {
         sqlx::query_as::<_, UserRow>(
             r#"
             SELECT id, username, email, created_at
@@ -477,7 +486,7 @@ impl Database {
         })
     }
 
-    pub async fn list_users(&self) -> Result<Vec<UserRow>> {
+    pub async fn list_users(&self) -> Result<Vec<UserRow>, DatabaseError> {
         sqlx::query_as::<_, UserRow>(
             r#"
             SELECT id, username, email, created_at
@@ -497,7 +506,7 @@ impl Database {
         name: &str,
         owner_id: i64,
         description: Option<&str>,
-    ) -> Result<i64> {
+    ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
             r#"
             INSERT INTO projects (name, owner_id, description)
@@ -513,7 +522,11 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
-    pub async fn get_project(&self, owner_id: i64, project_name: &str) -> Result<ProjectRow> {
+    pub async fn get_project(
+        &self,
+        owner_id: i64,
+        project_name: &str,
+    ) -> Result<ProjectRow, DatabaseError> {
         sqlx::query_as::<_, ProjectRow>(
             r#"
             SELECT id, name, owner_id, description, created_at
@@ -534,7 +547,10 @@ impl Database {
         })
     }
 
-    pub async fn list_projects_by_owner(&self, owner_id: i64) -> Result<Vec<ProjectRow>> {
+    pub async fn list_projects_by_owner(
+        &self,
+        owner_id: i64,
+    ) -> Result<Vec<ProjectRow>, DatabaseError> {
         sqlx::query_as::<_, ProjectRow>(
             r#"
             SELECT id, name, owner_id, description, created_at
@@ -556,7 +572,7 @@ impl Database {
         project_id: i64,
         name: &str,
         git_url: &str,
-    ) -> Result<i64> {
+    ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
             r#"
             INSERT INTO repositories (project_id, name, git_url)
@@ -572,7 +588,11 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
-    pub async fn get_repository(&self, project_id: i64, repo_name: &str) -> Result<RepositoryRow> {
+    pub async fn get_repository(
+        &self,
+        project_id: i64,
+        repo_name: &str,
+    ) -> Result<RepositoryRow, DatabaseError> {
         sqlx::query_as::<_, RepositoryRow>(
             r#"
             SELECT id, project_id, name, git_url, created_at
@@ -593,7 +613,10 @@ impl Database {
         })
     }
 
-    pub async fn get_repository_by_id(&self, repository_id: i64) -> Result<RepositoryRow> {
+    pub async fn get_repository_by_id(
+        &self,
+        repository_id: i64,
+    ) -> Result<RepositoryRow, DatabaseError> {
         sqlx::query_as::<_, RepositoryRow>(
             r#"
             SELECT id, project_id, name, git_url, created_at
@@ -615,7 +638,7 @@ impl Database {
     pub async fn list_repositories_by_project(
         &self,
         project_id: i64,
-    ) -> Result<Vec<RepositoryRow>> {
+    ) -> Result<Vec<RepositoryRow>, DatabaseError> {
         sqlx::query_as::<_, RepositoryRow>(
             r#"
             SELECT id, project_id, name, git_url, created_at
@@ -637,7 +660,7 @@ impl Database {
         project_id: i64,
         user_id: i64,
         role: &str,
-    ) -> Result<()> {
+    ) -> Result<(), DatabaseError> {
         sqlx::query(
             r#"
             INSERT INTO project_members (project_id, user_id, role)
@@ -664,7 +687,7 @@ impl Database {
         owner_user_id: i64,
         status: &str,
         current_patch_set: i32,
-    ) -> Result<i64> {
+    ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
             r#"
             INSERT INTO review_changes (
@@ -687,7 +710,10 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
-    pub async fn get_review_change(&self, change_id: i64) -> Result<ReviewChangeRow> {
+    pub async fn get_review_change(
+        &self,
+        change_id: i64,
+    ) -> Result<ReviewChangeRow, DatabaseError> {
         sqlx::query_as::<_, ReviewChangeRow>(
             r#"
             SELECT
@@ -708,7 +734,11 @@ impl Database {
         })
     }
 
-    pub async fn update_review_change_status(&self, change_id: i64, status: &str) -> Result<()> {
+    pub async fn update_review_change_status(
+        &self,
+        change_id: i64,
+        status: &str,
+    ) -> Result<(), DatabaseError> {
         let result = sqlx::query(
             r#"
             UPDATE review_changes
@@ -734,7 +764,7 @@ impl Database {
     pub async fn list_review_changes_by_repository(
         &self,
         repository_id: i64,
-    ) -> Result<Vec<ReviewChangeRow>> {
+    ) -> Result<Vec<ReviewChangeRow>, DatabaseError> {
         sqlx::query_as::<_, ReviewChangeRow>(
             r#"
             SELECT
@@ -758,7 +788,7 @@ impl Database {
         revision: &str,
         kind: &str,
         uploader_user_id: i64,
-    ) -> Result<()> {
+    ) -> Result<(), DatabaseError> {
         sqlx::query(
             r#"
             INSERT INTO review_patch_sets (
@@ -796,7 +826,7 @@ impl Database {
         user_id: i64,
         label: &str,
         value: i32,
-    ) -> Result<()> {
+    ) -> Result<(), DatabaseError> {
         sqlx::query(
             r#"
             INSERT INTO review_approvals (change_id, user_id, label, value)
@@ -817,7 +847,10 @@ impl Database {
         Ok(())
     }
 
-    pub async fn list_review_approvals(&self, change_id: i64) -> Result<Vec<ReviewApprovalRow>> {
+    pub async fn list_review_approvals(
+        &self,
+        change_id: i64,
+    ) -> Result<Vec<ReviewApprovalRow>, DatabaseError> {
         sqlx::query_as::<_, ReviewApprovalRow>(
             r#"
             SELECT user_id, label, value
@@ -836,7 +869,7 @@ impl Database {
         &self,
         scope_type: &str,
         scope_id: i64,
-    ) -> Result<Option<ReviewPolicyOverrideRow>> {
+    ) -> Result<Option<ReviewPolicyOverrideRow>, DatabaseError> {
         sqlx::query_as::<_, ReviewPolicyOverrideRow>(
             r#"
             SELECT policy_json

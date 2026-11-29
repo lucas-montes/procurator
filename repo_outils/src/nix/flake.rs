@@ -91,10 +91,8 @@ impl std::fmt::Display for NixParserError {
 
 impl std::error::Error for NixParserError {}
 
-type Result<T> = std::result::Result<T, NixParserError>;
-
 /// Run a nix command and return the parsed JSON output
-fn run_nix_command<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T> {
+fn run_nix_command<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, NixParserError> {
     let output = Command::new("nix")
         .args(args)
         .output()
@@ -108,7 +106,7 @@ fn run_nix_command<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T> {
 }
 
 /// Get the HEAD commit hash from a bare git repository
-fn get_head_rev(bare_repo_path: &std::path::Path) -> Result<String> {
+fn get_head_rev(bare_repo_path: &std::path::Path) -> Result<String, NixParserError> {
     let output = Command::new("git")
         .args(["--git-dir", &bare_repo_path.to_string_lossy()])
         .args(["rev-parse", "HEAD"])
@@ -127,7 +125,7 @@ fn get_head_rev(bare_repo_path: &std::path::Path) -> Result<String> {
 impl TryFrom<&RepoPath> for FlakeMetadata {
     type Error = NixParserError;
 
-    fn try_from(repo_path: &RepoPath) -> Result<Self> {
+    fn try_from(repo_path: &RepoPath) -> Result<Self, NixParserError> {
         // For bare repos, we need to specify a revision
         let bare_path = repo_path.bare_repo_path();
         let head_rev = get_head_rev(&bare_path)?;

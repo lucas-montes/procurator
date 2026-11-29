@@ -398,7 +398,7 @@ impl Node {
         }
     }
 
-    fn handle(&mut self, event: &NodeEvent) -> super::dto::NodeResult {
+    fn handle(&mut self, event: &NodeEvent) -> Result<NodeReply, NodeError> {
         match event {
             NodeEvent::PublishState {
                 commit,
