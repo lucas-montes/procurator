@@ -8,8 +8,9 @@
   modulesPath,
   ...
 }: {
+  # Not profiles/qemu-guest.nix: cloud-hypervisor has no virtio-gpu, scsi
+  # or 9p; the virtio modules it does use are listed below.
   imports = [
-    "${modulesPath}/profiles/qemu-guest.nix"
     # No docs, no default packages (perl, rsync, strace), no udisks.
     "${modulesPath}/profiles/minimal.nix"
   ];
@@ -38,6 +39,9 @@
       "virtio_net"
       "virtio_console"
     ];
+    # The defaults are SATA, USB keyboards and LVM: none exist in a VM.
+    initrd.includeDefaultModules = lib.mkDefault false;
+    kernelModules = ["virtio_balloon" "virtio_rng"];
     kernelParams = [
       "console=ttyS0"
       # fsck = "file system check" — it verifies and repairs filesystem inconsistencies at boot. Skipping it (fsck.mode=skip) makes boot faster but risks undetected corruption after an unclean shutdown.

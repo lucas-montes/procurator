@@ -10,6 +10,8 @@
 #   ./vm/volumes.nix      persistent disks (procurator.vm.volumes)
 #   ./vm/resources.nix    procurator.vm.cpus, procurator.vm.memoryMiB
 #   ./vm/dns-filter.nix   optional DNS allow-list (procurator.vm.dnsFilter)
+#   ./vm/kernel-modules.nix  only the kernel modules a VM can use
+#                         (procurator.vm.kernelModules.{slim,keep})
 #
 #   vm = procurator.libs.${system}.mkVm { modules = [ ./vm.nix ]; };
 #   vm.nixos       # the NixOS system (what libs.deployment takes as `nixos`)
@@ -38,6 +40,7 @@
     ./vm/volumes.nix
     ./vm/resources.nix
     ./vm/dns-filter.nix
+    ./vm/kernel-modules.nix
   ];
 
   built =

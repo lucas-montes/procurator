@@ -99,8 +99,7 @@ fn run_nix_command<T: serde::de::DeserializeOwned>(args: &[&str]) -> Result<T, N
         .map_err(|e| NixParserError::CommandFailed(e.to_string()))?;
 
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(NixParserError::CommandFailed(stderr.to_string()));
+        return Err(NixParserError::CommandFailed(utf8_lossy(output.stderr)));
     }
     serde_json::from_slice(&output.stdout).map_err(|e| NixParserError::ParseError(e.to_string()))
 }
@@ -114,12 +113,14 @@ fn get_head_rev(bare_repo_path: &std::path::Path) -> Result<String, NixParserErr
         .map_err(|e| NixParserError::CommandFailed(e.to_string()))?;
 
     if !output.status.success() {
-        return Err(NixParserError::CommandFailed(
-            String::from_utf8_lossy(&output.stderr).to_string(),
-        ));
+        return Err(NixParserError::CommandFailed(utf8_lossy(output.stderr)));
     }
 
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    let mut rev = utf8_lossy(output.stdout);
+    rev.truncate(rev.trim_end().len());
+    let leading = rev.len() - rev.trim_start().len();
+    rev.drain(..leading);
+    Ok(rev)
 }
 
 impl TryFrom<&RepoPath> for FlakeMetadata {
@@ -168,4 +169,10 @@ fn flatten_system_outputs<T>(outputs: &HashMap<String, HashMap<String, T>>) -> V
         .iter()
         .flat_map(|(system, items)| items.keys().map(move |name| format!("{}.{}", system, name)))
         .collect()
+}
+
+/// The bytes as text, reusing their buffer when they are valid UTF-8.
+fn utf8_lossy(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
