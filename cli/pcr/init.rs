@@ -17,7 +17,7 @@ pub fn init(path: Option<PathBuf>) {
     if let Err(err) = std::fs::create_dir_all(config_path.parent().expect("this is a batman dir")) {
         tracing::error!(?err, "Failed to create .procurator directory");
         return;
-    };
+    }
 
     let parser = Parser::from(path).scan().analyse().build();
 

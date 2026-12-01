@@ -55,18 +55,23 @@ pub struct FlakeMetadata {
 }
 
 impl FlakeMetadata {
+    #[must_use]
     pub fn description(&self) -> Option<&String> {
         self.description.as_ref()
     }
+    #[must_use]
     pub fn packages(&self) -> &Vec<String> {
         &self.packages
     }
+    #[must_use]
     pub fn checks(&self) -> &Vec<String> {
         &self.checks
     }
+    #[must_use]
     pub fn apps(&self) -> &Vec<String> {
         &self.apps
     }
+    #[must_use]
     pub fn dev_shells(&self) -> &Vec<String> {
         &self.dev_shells
     }
@@ -82,8 +87,8 @@ pub enum NixParserError {
 impl std::fmt::Display for NixParserError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NixParserError::CommandFailed(msg) => write!(f, "Command failed: {}", msg),
-            NixParserError::ParseError(msg) => write!(f, "Parse error: {}", msg),
+            NixParserError::CommandFailed(msg) => write!(f, "Command failed: {msg}"),
+            NixParserError::ParseError(msg) => write!(f, "Parse error: {msg}"),
             NixParserError::NotAFlake => write!(f, "Not a Nix flake"),
         }
     }
@@ -167,7 +172,7 @@ impl TryFrom<&RepoPath> for FlakeMetadata {
 fn flatten_system_outputs<T>(outputs: &HashMap<String, HashMap<String, T>>) -> Vec<String> {
     outputs
         .iter()
-        .flat_map(|(system, items)| items.keys().map(move |name| format!("{}.{}", system, name)))
+        .flat_map(|(system, items)| items.keys().map(move |name| format!("{system}.{name}")))
         .collect()
 }
 

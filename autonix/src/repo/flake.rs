@@ -23,13 +23,13 @@ pub struct Configuration<'write> {
     outputs: Outputs,
 }
 
-impl<'write> From<Analysis> for Configuration<'write> {
+impl From<Analysis> for Configuration<'_> {
     fn from(analysis: Analysis) -> Self {
         // Filter out empty RepoAnalysis (no packages, no checks, no meaningful data)
         let all_repos = analysis.repos();
         let non_empty_repos: Vec<&RepoAnalysis> = all_repos
             .iter()
-            .filter(|repo| !repo.packages().is_empty() || !repo.checks().iter().next().is_some())
+            .filter(|repo| !repo.packages().is_empty() || repo.checks().iter().next().is_none())
             .collect();
 
         // Collect all packages from all repos
@@ -66,7 +66,7 @@ impl<'write> From<Analysis> for Configuration<'write> {
 }
 
 /// Helper functions for extraction
-impl<'write> Configuration<'write> {
+impl Configuration<'_> {
     pub fn to_nix(&self) -> Result<String, askama::Error> {
         self.render()
     }
@@ -78,7 +78,7 @@ struct Inputs<'write> {
     nixpkgs: &'write str,
 }
 
-impl<'write> Default for Inputs<'write> {
+impl Default for Inputs<'_> {
     fn default() -> Self {
         Self {
             nixpkgs: "github:NixOS/nixpkgs/nixos-unstable",
@@ -207,9 +207,9 @@ impl From<&Metadata> for MetadataConfig {
     fn from(meta: &Metadata) -> Self {
         Self {
             version: meta.version().to_nix(),
-            description: meta.description().clone(),
+            description: meta.description().map(str::to_owned),
             authors: meta.authors().clone(),
-            license: meta.license().clone(),
+            license: meta.license().map(str::to_owned),
         }
     }
 }
@@ -305,13 +305,12 @@ fn merge_dev_shells(repos: &[&RepoAnalysis]) -> DevShellOutput {
 
         // Merge environment variables (last one wins, with warning comment)
         for (key, value) in repo.dev_tools().env() {
-            if let Some(existing) = env.insert(key.clone(), value.clone()) {
-                if existing != *value {
-                    eprintln!(
-                        "Warning: Environment variable {} has conflicting values: '{}' vs '{}'",
-                        key, existing, value
-                    );
-                }
+            if let Some(existing) = env.insert(key.clone(), value.clone())
+                && existing != *value
+            {
+                eprintln!(
+                    "Warning: Environment variable {key} has conflicting values: '{existing}' vs '{value}'"
+                );
             }
         }
 
@@ -441,8 +440,7 @@ fn extract_extensions(repos: &[&RepoAnalysis]) -> ProcuratorExtensions {
 
     let project_name = repos
         .first()
-        .map(|r| r.name().to_string())
-        .unwrap_or_else(|| "project".to_string());
+        .map_or_else(|| "project".to_string(), |r| r.name().to_string());
 
     ProcuratorExtensions {
         services: services_map.into_values().collect(),

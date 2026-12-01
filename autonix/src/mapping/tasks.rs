@@ -96,12 +96,13 @@ fn parse_makefile(content: &str, result: &mut ParsedTaskFile) {
         }
 
         // Extract targets (lines ending with ':')
-        if let Some(target_part) = trimmed.split(':').next() {
-            if !target_part.contains('=') && !target_part.contains('$') {
-                let target = target_part.trim();
-                if !target.is_empty() && !target.starts_with('.') {
-                    result.targets.push(target.to_string());
-                }
+        if let Some(target_part) = trimmed.split(':').next()
+            && !target_part.contains('=')
+            && !target_part.contains('$')
+        {
+            let target = target_part.trim();
+            if !target.is_empty() && !target.starts_with('.') {
+                result.targets.push(target.to_string());
             }
         }
 
@@ -115,16 +116,14 @@ fn parse_makefile(content: &str, result: &mut ParsedTaskFile) {
             "sqlite",
             "zlib",
         ] {
-            if lowercase.contains(dep) {
-                if !result.system_deps.iter().any(|known| known == dep) {
-                    result.system_deps.push(dep.to_string());
-                }
+            if lowercase.contains(dep) && !result.system_deps.iter().any(|known| known == dep) {
+                result.system_deps.push(dep.to_string());
             }
         }
     }
 }
 
-/// Parse CMakeLists.txt to extract find_package calls
+/// Parse CMakeLists.txt to extract `find_package` calls
 fn parse_cmake(content: &str, result: &mut ParsedTaskFile) {
     for line in content.lines() {
         let trimmed = line.trim();

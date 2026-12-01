@@ -195,32 +195,30 @@ pub enum ParserError {
 impl fmt::Display for ParserError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ParserError::NixEval { stderr } => write!(f, "nix eval failed: {}", stderr),
-            ParserError::JsonDecode(e) => write!(f, "JSON parse error: {}", e),
-            ParserError::Io(e) => write!(f, "I/O error: {}", e),
+            ParserError::NixEval { stderr } => write!(f, "nix eval failed: {stderr}"),
+            ParserError::JsonDecode(e) => write!(f, "JSON parse error: {e}"),
+            ParserError::Io(e) => write!(f, "I/O error: {e}"),
             ParserError::CycleDetected => write!(f, "cycle detected in dependsOn"),
             ParserError::PortInvalid { service, port } => {
-                write!(f, "service {} has invalid port {}", service, port)
+                write!(f, "service {service} has invalid port {port}")
             }
-            ParserError::PortDuplicate { port } => write!(f, "port {} is duplicated", port),
+            ParserError::PortDuplicate { port } => write!(f, "port {port} is duplicated"),
             ParserError::DependencyUnknown {
                 service,
                 dependency,
             } => {
                 write!(
                     f,
-                    "service {} depends on unknown service {}",
-                    service, dependency
+                    "service {service} depends on unknown service {dependency}"
                 )
             }
             ParserError::MissingCmd(name) => {
-                write!(f, "service {} is missing a cmd", name)
+                write!(f, "service {name} is missing a cmd")
             }
             ParserError::InvalidHealthcheckTest { service, detail } => {
                 write!(
                     f,
-                    "service {} has an invalid healthcheck test: {}",
-                    service, detail
+                    "service {service} has an invalid healthcheck test: {detail}"
                 )
             }
         }
@@ -364,9 +362,6 @@ fn other_type_name(value: &serde_json::Value) -> &'static str {
 fn has_cycle(services: &HashMap<String, Service>) -> bool {
     use std::collections::HashSet;
 
-    let mut visited = HashSet::new();
-    let mut rec_stack = HashSet::new();
-
     fn dfs(
         node: &str,
         services: &HashMap<String, Service>,
@@ -376,16 +371,16 @@ fn has_cycle(services: &HashMap<String, Service>) -> bool {
         visited.insert(node.to_string());
         rec_stack.insert(node.to_string());
 
-        if let Some(svc) = services.get(node) {
-            if let Some(deps) = &svc.depends_on {
-                for dep in deps {
-                    if !visited.contains(dep) {
-                        if dfs(dep, services, visited, rec_stack) {
-                            return true;
-                        }
-                    } else if rec_stack.contains(dep) {
+        if let Some(svc) = services.get(node)
+            && let Some(deps) = &svc.depends_on
+        {
+            for dep in deps {
+                if !visited.contains(dep) {
+                    if dfs(dep, services, visited, rec_stack) {
                         return true;
                     }
+                } else if rec_stack.contains(dep) {
+                    return true;
                 }
             }
         }
@@ -394,17 +389,22 @@ fn has_cycle(services: &HashMap<String, Service>) -> bool {
         false
     }
 
+    let mut visited = HashSet::new();
+    let mut rec_stack = HashSet::new();
+
     for name in services.keys() {
-        if !visited.contains(name) {
-            if dfs(name, services, &mut visited, &mut rec_stack) {
-                return true;
-            }
+        if !visited.contains(name) && dfs(name, services, &mut visited, &mut rec_stack) {
+            return true;
         }
     }
 
     false
 }
 
+#[allow(
+    clippy::type_complexity,
+    reason = "the parsed parts, spelled out: the project uses no type aliases"
+)]
 pub fn parse_stack_config(
     repo_path: &PathBuf,
 ) -> Result<
@@ -488,7 +488,7 @@ mod tests {
         let mut services = HashMap::new();
         for (name, cmd_str) in pairs {
             services.insert(
-                name.to_string(),
+                (*name).to_owned(),
                 Service {
                     cmd: serde_json::json!(cmd_str),
                     src: None,
@@ -500,7 +500,7 @@ mod tests {
                 },
             );
         }
-        let order: Vec<String> = pairs.iter().map(|(n, _)| n.to_string()).collect();
+        let order: Vec<String> = pairs.iter().map(|(n, _)| (*n).to_owned()).collect();
         ServiceGraph { services, order }
     }
 

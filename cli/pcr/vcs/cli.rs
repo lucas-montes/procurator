@@ -103,7 +103,7 @@ fn execute_repo_clone(args: RepoCloneArgs) {
             .url
             .trim_end_matches(".git")
             .split('/')
-            .last()
+            .next_back()
             .unwrap_or("repo")
             .to_string();
         PathBuf::from(name)
@@ -129,7 +129,7 @@ fn execute_repo_pull(args: RepoPullArgs) {
 
     match repo_outils::git::GitRepo::open(&path) {
         Ok(repo) => match repo.pull() {
-            Ok(_) => {
+            Ok(()) => {
                 println!("Successfully pulled repository at {}", path.display());
                 info!(elapsed=?start.elapsed(), path=?path.display(), "Repo pull completed");
             }
@@ -202,7 +202,7 @@ fn execute_repo_branch(args: RepoBranchArgs) {
 
     match repo_outils::git::GitRepo::open(&path) {
         Ok(repo) => match repo.branch(&args.name) {
-            Ok(_) => {
+            Ok(()) => {
                 println!("Successfully created branch '{}'", args.name);
                 info!("Repo branch completed in {:?}", start.elapsed());
             }
@@ -336,7 +336,7 @@ fn execute_project_clone(args: ProjectCloneArgs) {
             .url
             .trim_end_matches(".git")
             .split('/')
-            .last()
+            .next_back()
             .unwrap_or("project")
             .to_string();
         PathBuf::from(name)
@@ -396,7 +396,7 @@ fn execute_project_pull(args: ProjectPullArgs) {
 
     // Pull main repository
     match repo.pull() {
-        Ok(_) => println!("Successfully pulled main repository"),
+        Ok(()) => println!("Successfully pulled main repository"),
         Err(e) => {
             error!("Failed to pull main repository: {}", e);
             std::process::exit(1);
@@ -443,7 +443,7 @@ fn execute_project_push(args: ProjectPushArgs) {
 
     // Push main repository first
     match repo.push() {
-        Ok(_) => println!("Successfully pushed main repository"),
+        Ok(()) => println!("Successfully pushed main repository"),
         Err(e) => {
             error!("Failed to push main repository: {}", e);
             std::process::exit(1);
@@ -478,7 +478,7 @@ fn execute_project_push(args: ProjectPushArgs) {
                                 // Has changes, push it
                                 info!("Submodule '{}' has changes, pushing...", submodule.name());
                                 match sub_repo.push() {
-                                    Ok(_) => {
+                                    Ok(()) => {
                                         println!(
                                             "Successfully pushed submodule: {}",
                                             submodule.name()
@@ -526,10 +526,7 @@ fn execute_project_push(args: ProjectPushArgs) {
                 }
             }
 
-            println!(
-                "Push summary: {} pushed, {} skipped (no changes)",
-                pushed_count, skipped_count
-            );
+            println!("Push summary: {pushed_count} pushed, {skipped_count} skipped (no changes)");
         }
         Err(e) => {
             warn!("Failed to list submodules: {}", e);
@@ -618,7 +615,7 @@ fn execute_agent_prepare(args: AgentPrepareArgs) {
         args.url
             .trim_end_matches(".git")
             .split('/')
-            .last()
+            .next_back()
             .unwrap_or("project")
             .to_string()
     });
@@ -664,7 +661,7 @@ fn execute_agent_prepare(args: AgentPrepareArgs) {
     // Create branch in the cloned repo
     info!("Creating branch '{}'...", args.branch);
     match repo.branch(&args.branch) {
-        Ok(_) => println!("Successfully created branch '{}'", args.branch),
+        Ok(()) => println!("Successfully created branch '{}'", args.branch),
         Err(e) => {
             error!("Failed to create branch: {}", e);
             std::process::exit(1);
@@ -711,32 +708,29 @@ fn execute_agent_list() {
                 .to_string();
 
             // Try to read git info from the workspace
-            match repo_outils::git::GitRepo::open(&path) {
-                Ok(repo) => {
-                    let current_branch = repo
-                        .current_branch()
-                        .unwrap_or_else(|_| "unknown".to_string());
-                    let has_changes = repo.has_changes().unwrap_or(false);
-                    let modified = entry.metadata().and_then(|m| m.modified()).ok();
+            if let Ok(repo) = repo_outils::git::GitRepo::open(&path) {
+                let current_branch = repo
+                    .current_branch()
+                    .unwrap_or_else(|_| "unknown".to_string());
+                let has_changes = repo.has_changes().unwrap_or(false);
+                let modified = entry.metadata().and_then(|m| m.modified()).ok();
 
-                    workspaces.push(WorkspaceInfo {
-                        branch: branch_name,
-                        current_branch,
-                        has_changes,
-                        modified,
-                    });
-                }
-                Err(_) => {
-                    // Not a valid git repo, just list with basic info
-                    let modified = entry.metadata().and_then(|m| m.modified()).ok();
+                workspaces.push(WorkspaceInfo {
+                    branch: branch_name,
+                    current_branch,
+                    has_changes,
+                    modified,
+                });
+            } else {
+                // Not a valid git repo, just list with basic info
+                let modified = entry.metadata().and_then(|m| m.modified()).ok();
 
-                    workspaces.push(WorkspaceInfo {
-                        branch: branch_name,
-                        current_branch: "N/A".to_string(),
-                        has_changes: false,
-                        modified,
-                    });
-                }
+                workspaces.push(WorkspaceInfo {
+                    branch: branch_name,
+                    current_branch: "N/A".to_string(),
+                    has_changes: false,
+                    modified,
+                });
             }
         }
     }
@@ -755,18 +749,18 @@ fn execute_agent_list() {
     println!("{}", "-".repeat(70));
 
     // Sort by last modified (newest first)
-    workspaces.sort_by(|a, b| b.modified.cmp(&a.modified));
+    workspaces.sort_by_key(|w| std::cmp::Reverse(w.modified));
 
     let workspace_count = workspaces.len();
     for ws in workspaces {
         let status = if ws.has_changes { "dirty" } else { "clean" };
-        let modified = ws
-            .modified
-            .map(|t| {
+        let modified = ws.modified.map_or_else(
+            || "unknown".to_string(),
+            |t| {
                 let datetime: chrono::DateTime<chrono::Local> = t.into();
                 datetime.format("%Y-%m-%d %H:%M").to_string()
-            })
-            .unwrap_or_else(|| "unknown".to_string());
+            },
+        );
 
         println!(
             "{:<20} {:<20} {:<10} {:<20}",
@@ -774,7 +768,7 @@ fn execute_agent_list() {
         );
     }
 
-    println!("\n{} workspace(s) found.", workspace_count);
+    println!("\n{workspace_count} workspace(s) found.");
     info!("Agent list completed in {:?}", start.elapsed());
 }
 

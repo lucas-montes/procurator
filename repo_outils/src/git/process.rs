@@ -22,10 +22,10 @@ pub enum RepoError {
 impl std::fmt::Display for RepoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            RepoError::IoError(err) => write!(f, "IO error: {}", err),
-            RepoError::GitError(msg) => write!(f, "Git error: {}", msg),
-            RepoError::AlreadyExists(name) => write!(f, "Repository already exists: {}", name),
-            RepoError::InvalidPath(msg) => write!(f, "Invalid path: {}", msg),
+            RepoError::IoError(err) => write!(f, "IO error: {err}"),
+            RepoError::GitError(msg) => write!(f, "Git error: {msg}"),
+            RepoError::AlreadyExists(name) => write!(f, "Repository already exists: {name}"),
+            RepoError::InvalidPath(msg) => write!(f, "Invalid path: {msg}"),
         }
     }
 }
@@ -46,7 +46,7 @@ pub struct RepoPath {
 }
 
 impl RepoPath {
-    /// Create a new RepoPath from components
+    /// Create a new `RepoPath` from components
     pub fn new(
         base_path: impl AsRef<Path>,
         username: impl Into<String>,
@@ -60,7 +60,8 @@ impl RepoPath {
     }
 
     /// Get the full filesystem path to the bare repository
-    /// Returns: base_path/username/repo.git
+    /// Returns: `base_path/username/repo.git`
+    #[must_use]
     pub fn bare_repo_path(&self) -> PathBuf {
         let path = self.base_path.join(&self.username).join(&self.repo_name);
         // Manually add .git extension to handle names with dots correctly
@@ -70,11 +71,13 @@ impl RepoPath {
     }
 
     /// Build full SSH clone URL with domain
+    #[must_use]
     pub fn to_ssh_url(&self, domain: &str) -> String {
         format!("git@{}:{}/{}.git", domain, self.username, self.repo_name)
     }
 
     /// Build a Nix-compatible git+file:// URL with a specific revision
+    #[must_use]
     pub fn to_nix_url_with_rev(&self, commit_hash: &str) -> String {
         format!(
             "git+file://{}?rev={}",
@@ -97,6 +100,10 @@ impl std::fmt::Display for RepoPath {
 }
 
 /// Create a new bare Git repository at the specified path
+///
+/// # Errors
+///
+/// When the path already exists or `git init --bare` fails.
 pub fn create_bare_repo(bare_path: &Path) -> Result<(), RepoError> {
     if bare_path.exists() {
         return Err(RepoError::AlreadyExists(bare_path.display().to_string()));
@@ -105,15 +112,16 @@ pub fn create_bare_repo(bare_path: &Path) -> Result<(), RepoError> {
     info!("Creating bare repository at: {}", bare_path.display());
 
     let output = Command::new("git")
-        .args(["init", "--bare", "--shared=group"])
+        // Why: `main` is the branch the CI reads repo settings from and
+        // deploys by default; git's own default may be `master`.
+        .args(["init", "--bare", "--shared=group", "--initial-branch=main"])
         .arg(bare_path)
         .output()?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(RepoError::GitError(format!(
-            "Failed to create repository: {}",
-            stderr
+            "Failed to create repository: {stderr}"
         )));
     }
 
@@ -121,6 +129,10 @@ pub fn create_bare_repo(bare_path: &Path) -> Result<(), RepoError> {
 }
 
 /// Clone a remote repository into a bare repository at the specified path
+///
+/// # Errors
+///
+/// When the path already exists or `git clone --bare` fails.
 pub fn clone_into_bare(bare_path: &Path, remote_url: &str) -> Result<(), RepoError> {
     if bare_path.exists() {
         return Err(RepoError::AlreadyExists(bare_path.display().to_string()));
@@ -139,8 +151,7 @@ pub fn clone_into_bare(bare_path: &Path, remote_url: &str) -> Result<(), RepoErr
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(RepoError::GitError(format!(
-            "Failed to clone repository: {}",
-            stderr
+            "Failed to clone repository: {stderr}"
         )));
     }
 
@@ -224,7 +235,7 @@ mod tests {
     #[test]
     fn test_repo_path_display() {
         let path = RepoPath::new("/base/path", "testuser", "myrepo");
-        let display = format!("{}", path);
+        let display = format!("{path}");
         assert_eq!(display, "/base/path/testuser/myrepo.git");
     }
 

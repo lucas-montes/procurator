@@ -58,10 +58,10 @@ fn match_source_dirs<'a>(path: &Path, src_dirs: &'a HashMap<PathBuf, Vec<String>
     let mut names: Vec<&str> = Vec::new();
     for (src_dir, svc_names) in src_dirs {
         if path.starts_with(src_dir) {
-            names.extend(svc_names.iter().map(|s| s.as_str()));
+            names.extend(svc_names.iter().map(std::string::String::as_str));
         }
     }
-    names.sort();
+    names.sort_unstable();
     names.dedup();
     names
 }
@@ -127,10 +127,10 @@ async fn watcher_loop(watcher: Watcher, size: usize) {
 
         for path in &changed_paths {
             let src_names = match_source_dirs(path, &watcher.src_dirs);
-            if !src_names.is_empty() {
-                affected.extend(src_names);
-            } else {
+            if src_names.is_empty() {
                 needs_config_reparse = true;
+            } else {
+                affected.extend(src_names);
             }
         }
 
@@ -139,15 +139,14 @@ async fn watcher_loop(watcher: Watcher, size: usize) {
         let affected_names: Vec<String> = affected.into_iter().map(str::to_owned).collect();
 
         // Send source-change events first, then config-change.
-        if !affected_names.is_empty() {
-            if watcher
+        if !affected_names.is_empty()
+            && watcher
                 .tx
                 .send(WatchEvent::SourceChanged(affected_names))
                 .await
                 .is_err()
-            {
-                break;
-            }
+        {
+            break;
         }
 
         if needs_config_reparse {

@@ -183,7 +183,7 @@ mod tests {
         let val = json!(["CMD", "true"]);
         let (prog, args) = parse_test(&val).unwrap();
         assert_eq!(prog, "true");
-        assert!(args.is_empty());
+        assert!(args.is_empty(), "{args:?}");
     }
 
     #[test]
@@ -226,7 +226,7 @@ mod tests {
 
     // ── run_healthcheck ─────────────────────────────────────────────────
 
-    fn make_hc(test: serde_json::Value) -> HealthCheckConfig {
+    fn make_hc(test: &serde_json::Value) -> HealthCheckConfig {
         let json = serde_json::json!({
             "test": test,
             "interval_secs": 30,
@@ -238,14 +238,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_runner_success() {
-        let hc = make_hc(json!(["CMD", "true"]));
+        let hc = make_hc(&json!(["CMD", "true"]));
         let result = run_healthcheck(&hc, Path::new(".")).await;
         assert!(result.is_ok());
     }
 
     #[tokio::test]
     async fn test_runner_failure() {
-        let hc = make_hc(json!(["CMD", "false"]));
+        let hc = make_hc(&json!(["CMD", "false"]));
         let result = run_healthcheck(&hc, Path::new(".")).await;
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), HealthCheckError::Failed(1)));
@@ -253,21 +253,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_runner_shell_success() {
-        let hc = make_hc(json!("test 1 -eq 1"));
+        let hc = make_hc(&json!("test 1 -eq 1"));
         let result = run_healthcheck(&hc, Path::new(".")).await;
         assert!(result.is_ok());
     }
 
     #[tokio::test]
     async fn test_runner_shell_failure() {
-        let hc = make_hc(json!("test 1 -eq 2"));
+        let hc = make_hc(&json!("test 1 -eq 2"));
         let result = run_healthcheck(&hc, Path::new(".")).await;
         assert!(result.is_err());
     }
 
     #[tokio::test]
     async fn test_runner_spawn_error() {
-        let hc = make_hc(json!(["CMD", "/nonexistent/binary"]));
+        let hc = make_hc(&json!(["CMD", "/nonexistent/binary"]));
         let result = run_healthcheck(&hc, Path::new(".")).await;
         assert!(matches!(result.unwrap_err(), HealthCheckError::Spawn(_)));
     }

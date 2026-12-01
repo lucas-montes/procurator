@@ -73,13 +73,13 @@ impl StackArgs {
                     let dir = if lc.dir().is_relative() {
                         repo_path.join(lc.dir())
                     } else {
-                        lc.dir().to_path_buf()
+                        lc.dir().clone()
                     };
                     let file = FileWriter::new_file(&dir).expect("could not create log file");
                     let filew = FileWriter::new(dir, lc.max_lines(), file);
-                    BothWriter::new(TerminalWriter::default(), filew).spawn(256, logs_rx)
+                    BothWriter::new(TerminalWriter, filew).spawn(256, logs_rx)
                 } else {
-                    TerminalWriter::default().spawn(256, logs_rx)
+                    TerminalWriter.spawn(256, logs_rx)
                 };
 
                 // ── Task 2: File watcher ──────────────────────────────

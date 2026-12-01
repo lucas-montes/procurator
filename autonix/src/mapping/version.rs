@@ -13,7 +13,7 @@ impl Version {
     //TOOD: avoid converting to String, again
     pub fn to_nix(&self) -> String {
         match self {
-            Version::SemVer(semver) => format!("{:?}", semver),
+            Version::SemVer(semver) => format!("{semver:?}"),
             Version::Docker(docker_str) => docker_str.to_owned(),
             //TODO: wtf is this shit? AI generated buillshit to delete !!
             Version::Multiple(versions) => {
@@ -32,7 +32,7 @@ impl Version {
 
 impl From<Option<&str>> for Version {
     fn from(s: Option<&str>) -> Self {
-        Self::Unknown(s.map(|s| s.to_string()))
+        Self::Unknown(s.map(std::string::ToString::to_string))
     }
 }
 
@@ -117,7 +117,7 @@ impl std::fmt::Display for SemVerVersion {
                     build.0.join(".")
                 )
             }
-            SemVerVersion::Unknown(s) => write!(f, "{}", s),
+            SemVerVersion::Unknown(s) => write!(f, "{s}"),
         }
     }
 }
@@ -214,15 +214,15 @@ trait SemVerParser {
 
         match (first_digit, next_digit) {
             // '0' followed by another digit is invalid
-            ('0', Some(&ch)) if ch.is_digit(10) => Err(Error::LeadingZero),
+            ('0', Some(&ch)) if ch.is_ascii_digit() => Err(Error::LeadingZero),
             // '0' alone is valid
-            ('0', _) => return Ok(0),
+            ('0', _) => Ok(0),
             // Positive digit case
-            (d, _) if d.is_digit(10) => {
+            (d, _) if d.is_ascii_digit() => {
                 let mut major_str = String::new();
                 major_str.push(d);
 
-                while let Some(ch) = input.next_if(|c| c.is_digit(10)) {
+                while let Some(ch) = input.next_if(char::is_ascii_digit) {
                     major_str.push(ch);
                 }
 
@@ -253,9 +253,9 @@ trait SemVerParser {
         }
     }
 
-    /// This can be either an alphanumeric identifier or a numeric identifier, therefore instead of using the numeric_identifier function directly,
-    /// we'll just use the alphanumeric_identifier function to parse both cases, then try to convert to a number if possible (do we need it as a number?)
-    /// NOTE: This is the same logic for the build and the pre_release identifier, for both cases we use a String, let's see if in the future we want an enum or something to differentiate between digit and alphanumeric
+    /// This can be either an alphanumeric identifier or a numeric identifier, therefore instead of using the `numeric_identifier` function directly,
+    /// we'll just use the `alphanumeric_identifier` function to parse both cases, then try to convert to a number if possible (do we need it as a number?)
+    /// NOTE: This is the same logic for the build and the `pre_release` identifier, for both cases we use a String, let's see if in the future we want an enum or something to differentiate between digit and alphanumeric
     fn dot_separated_identifiers(
         input: &mut Peekable<std::str::Chars<'_>>,
     ) -> Result<Vec<String>, Error> {
@@ -263,7 +263,7 @@ trait SemVerParser {
         let identifier = Self::alphanumeric_identifier(input)?;
         identifiers.push(identifier);
         // Continue parsing while there are more dot-separated identifiers
-        while let Some(_) = input.next_if(|&ch| ch == '.') {
+        while input.next_if(|&ch| ch == '.').is_some() {
             let identifier = Self::alphanumeric_identifier(input)?;
             identifiers.push(identifier);
         }

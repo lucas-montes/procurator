@@ -11,7 +11,8 @@ pub enum Language {
     Java,
     CSharp,
     Ruby,
-    PHP,
+    #[serde(rename = "PHP")]
+    Php,
     C,
     Bash,
 }
@@ -26,7 +27,7 @@ impl Language {
             "java" | "jar" | "class" => Some(Self::Java),
             "cs" | "fs" | "vb" => Some(Self::CSharp),
             "rb" => Some(Self::Ruby),
-            "php" => Some(Self::PHP),
+            "php" => Some(Self::Php),
             "c" => Some(Self::C),
             "sh" => Some(Self::Bash),
             _ => None,
@@ -45,7 +46,7 @@ impl fmt::Display for Language {
             Language::Java => write!(f, "jdk"),
             Language::CSharp => write!(f, "dotnet-sdk"),
             Language::C => write!(f, "c"),
-            Language::PHP => write!(f, "php"),
+            Language::Php => write!(f, "php"),
             Language::Bash => write!(f, "bash"),
         }
     }

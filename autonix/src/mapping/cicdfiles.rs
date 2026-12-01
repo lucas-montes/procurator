@@ -171,7 +171,7 @@ impl Parseable for CiCdFile {
 /// Parse GitHub Actions workflow file
 fn parse_github_actions(content: &str) -> Result<ParsedCiCdFile, ParseError> {
     let workflow: GitHubWorkflow = serde_yaml_ng::from_str(content)
-        .map_err(|e| ParseError::InvalidFormat(format!("GitHub Actions parse error: {}", e)))?;
+        .map_err(|e| ParseError::InvalidFormat(format!("GitHub Actions parse error: {e}")))?;
 
     let mut result = ParsedCiCdFile {
         jobs: Vec::new(),
@@ -224,7 +224,9 @@ impl TryFrom<&str> for CiCdFile {
     type Error = ();
 
     fn try_from(path: &str) -> Result<Self, Self::Error> {
-        let is_yaml = path.ends_with(".yml") || path.ends_with(".yaml");
+        let is_yaml = std::path::Path::new(path)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("yml") || ext.eq_ignore_ascii_case("yaml"));
         // GitHub Actions - .github/workflows/*.yml or *.yaml
         if path.contains(".github/workflows/") && is_yaml {
             return Ok(Self::GitHubActions);

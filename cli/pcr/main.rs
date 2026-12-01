@@ -9,7 +9,6 @@ use clap::{Args, Parser, Subcommand};
 
 use crate::{agents::AgentsArgs, stack::StackArgs, vcs::VcsArgs};
 
-
 /// Procurator CLI
 #[derive(Debug, Parser)]
 #[command(name = "procurator", version = "0.0.1")]
@@ -65,5 +64,5 @@ async fn main() {
         Commands::Vcs(args) => {
             args.execute();
         }
-    };
+    }
 }

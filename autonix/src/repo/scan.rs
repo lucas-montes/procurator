@@ -54,8 +54,7 @@ const IGNORED_DIR_BASENAMES: [&str; 32] = [
 fn should_ignore_dir(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
-        .map(|name| IGNORED_DIR_BASENAMES.contains(&name))
-        .unwrap_or(false)
+        .is_some_and(|name| IGNORED_DIR_BASENAMES.contains(&name))
 }
 
 pub struct Repo {
@@ -152,11 +151,12 @@ impl From<PathBuf> for ScanNode {
         let mut files = DirectoryScan::default();
         let mut children: Vec<ScanNode> = Vec::new();
 
-        // Read this directory and we ignore errors
+        // Read this directory and we ignore errors. Sorted: `read_dir` order
+        // depends on the filesystem, and scans must not.
         if let Ok(entries) = std::fs::read_dir(&path) {
-            for entry in entries.flatten() {
-                let entry_path = entry.path();
-
+            let mut paths: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+            paths.sort();
+            for entry_path in paths {
                 if entry_path.is_dir() {
                     // Skip ignored directories
                     if should_ignore_dir(&entry_path) {
@@ -189,7 +189,7 @@ impl From<PathBuf> for ScanNode {
 }
 
 impl ScanNode {
-    /// A node is interesting if it has manifests, lockfiles, task_files, CI/CD files,
+    /// A node is interesting if it has manifests, lockfiles, `task_files`, CI/CD files,
     /// or has interesting children. Pure source directories are not interesting.
     fn is_interesting(&self) -> bool {
         self.has_interesting_files() || self.has_interesting_children()
@@ -207,7 +207,7 @@ impl ScanNode {
     }
 
     fn has_interesting_children(&self) -> bool {
-        self.children.iter().any(|c| c.is_interesting())
+        self.children.iter().any(ScanNode::is_interesting)
     }
 }
 
@@ -217,7 +217,7 @@ struct DirectoryScan {
     manifest_files: Vec<FilePath<ManifestFile>>,
     /// All lockfiles found in the repository that cann tell use what dependencies to use and what packages
     lockfiles: Vec<FilePath<LockFile>>,
-    /// All task_files found in the repository that can tell us how to build the project
+    /// All `task_files` found in the repository that can tell us how to build the project
     task_files: Vec<FilePath<TaskFile>>,
     /// CI/CD files found in the repository that can tell us how the project is deployed/tested or even built
     cicd_files: Vec<FilePath<CiCdFile>>,
@@ -383,11 +383,11 @@ mod tests {
                     },
                     children: vec![
                         ScanNode {
-                            path: crate_b_path.clone(),
+                            path: crate_a_path.clone(),
                             files: DirectoryScan {
                                 manifest_files: vec![FilePath {
                                     kind: ManifestFile::CargoToml,
-                                    path: crate_b_path.join("Cargo.toml"),
+                                    path: crate_a_path.join("Cargo.toml"),
                                 }],
                                 lockfiles: vec![],
                                 task_files: vec![],
@@ -398,11 +398,11 @@ mod tests {
                             children: vec![],
                         },
                         ScanNode {
-                            path: crate_a_path.clone(),
+                            path: crate_b_path.clone(),
                             files: DirectoryScan {
                                 manifest_files: vec![FilePath {
                                     kind: ManifestFile::CargoToml,
-                                    path: crate_a_path.join("Cargo.toml"),
+                                    path: crate_b_path.join("Cargo.toml"),
                                 }],
                                 lockfiles: vec![],
                                 task_files: vec![],
@@ -574,11 +574,11 @@ mod tests {
                 },
                 children: vec![
                     ScanNode {
-                        path: shared_path.clone(),
+                        path: backend_path.clone(),
                         files: DirectoryScan {
                             manifest_files: vec![FilePath {
                                 kind: ManifestFile::GoMod,
-                                path: shared_path.join("go.mod"),
+                                path: backend_path.join("go.mod"),
                             }],
                             lockfiles: vec![],
                             task_files: vec![],
@@ -589,11 +589,11 @@ mod tests {
                         children: vec![],
                     },
                     ScanNode {
-                        path: backend_path.clone(),
+                        path: shared_path.clone(),
                         files: DirectoryScan {
                             manifest_files: vec![FilePath {
                                 kind: ManifestFile::GoMod,
-                                path: backend_path.join("go.mod"),
+                                path: shared_path.join("go.mod"),
                             }],
                             lockfiles: vec![],
                             task_files: vec![],
@@ -621,12 +621,12 @@ mod tests {
                 files: DirectoryScan {
                     manifest_files: vec![
                         FilePath {
-                            kind: ManifestFile::PackageJson,
-                            path: path.join("package.json"),
-                        },
-                        FilePath {
                             kind: ManifestFile::CargoToml,
                             path: path.join("Cargo.toml"),
+                        },
+                        FilePath {
+                            kind: ManifestFile::PackageJson,
+                            path: path.join("package.json"),
                         },
                     ],
                     lockfiles: vec![],
@@ -667,21 +667,6 @@ mod tests {
                 },
                 children: vec![
                     ScanNode {
-                        path: scripts_path.clone(),
-                        files: DirectoryScan {
-                            manifest_files: vec![FilePath {
-                                kind: ManifestFile::RequirementsTxt,
-                                path: scripts_path.join("requirements.txt"),
-                            }],
-                            lockfiles: vec![],
-                            task_files: vec![],
-                            cicd_files: vec![],
-                            container_files: vec![],
-                            file_per_language: HashMap::from([(Language::Python, 1)]),
-                        },
-                        children: vec![],
-                    },
-                    ScanNode {
                         path: backend_path.clone(),
                         files: DirectoryScan {
                             manifest_files: vec![FilePath {
@@ -714,6 +699,21 @@ mod tests {
                         },
                         children: vec![],
                     },
+                    ScanNode {
+                        path: scripts_path.clone(),
+                        files: DirectoryScan {
+                            manifest_files: vec![FilePath {
+                                kind: ManifestFile::RequirementsTxt,
+                                path: scripts_path.join("requirements.txt"),
+                            }],
+                            lockfiles: vec![],
+                            task_files: vec![],
+                            cicd_files: vec![],
+                            container_files: vec![],
+                            file_per_language: HashMap::from([(Language::Python, 1)]),
+                        },
+                        children: vec![],
+                    },
                 ],
             },
         };
@@ -722,6 +722,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "fixture expectations read best inline"
+    )]
     fn test_nested_independent() {
         let path = test_features_path().join("nested_independent");
         let scan = Scan::from(path.clone());
@@ -745,46 +749,6 @@ mod tests {
                     file_per_language: HashMap::new(),
                 },
                 children: vec![
-                    ScanNode {
-                        path: project_path.clone(),
-                        files: DirectoryScan {
-                            manifest_files: vec![FilePath {
-                                kind: ManifestFile::GoMod,
-                                path: project_path.join("go.mod"),
-                            }],
-                            lockfiles: vec![],
-                            task_files: vec![],
-                            cicd_files: vec![],
-                            container_files: vec![],
-                            file_per_language: HashMap::from([(Language::Go, 1)]),
-                        },
-                        children: vec![ScanNode {
-                            path: tools_path,
-                            files: DirectoryScan {
-                                manifest_files: vec![],
-                                lockfiles: vec![],
-                                task_files: vec![],
-                                cicd_files: vec![],
-                                container_files: vec![],
-                                file_per_language: HashMap::new(),
-                            },
-                            children: vec![ScanNode {
-                                path: converter_path.clone(),
-                                files: DirectoryScan {
-                                    manifest_files: vec![FilePath {
-                                        kind: ManifestFile::PackageJson,
-                                        path: converter_path.join("package.json"),
-                                    }],
-                                    lockfiles: vec![],
-                                    task_files: vec![],
-                                    cicd_files: vec![],
-                                    container_files: vec![],
-                                    file_per_language: HashMap::from([(Language::JavaScript, 1)]),
-                                },
-                                children: vec![],
-                            }],
-                        }],
-                    },
                     ScanNode {
                         path: mega_crate_path.clone(),
                         files: DirectoryScan {
@@ -830,6 +794,46 @@ mod tests {
                                 children: vec![],
                             },
                         ],
+                    },
+                    ScanNode {
+                        path: project_path.clone(),
+                        files: DirectoryScan {
+                            manifest_files: vec![FilePath {
+                                kind: ManifestFile::GoMod,
+                                path: project_path.join("go.mod"),
+                            }],
+                            lockfiles: vec![],
+                            task_files: vec![],
+                            cicd_files: vec![],
+                            container_files: vec![],
+                            file_per_language: HashMap::from([(Language::Go, 1)]),
+                        },
+                        children: vec![ScanNode {
+                            path: tools_path,
+                            files: DirectoryScan {
+                                manifest_files: vec![],
+                                lockfiles: vec![],
+                                task_files: vec![],
+                                cicd_files: vec![],
+                                container_files: vec![],
+                                file_per_language: HashMap::new(),
+                            },
+                            children: vec![ScanNode {
+                                path: converter_path.clone(),
+                                files: DirectoryScan {
+                                    manifest_files: vec![FilePath {
+                                        kind: ManifestFile::PackageJson,
+                                        path: converter_path.join("package.json"),
+                                    }],
+                                    lockfiles: vec![],
+                                    task_files: vec![],
+                                    cicd_files: vec![],
+                                    container_files: vec![],
+                                    file_per_language: HashMap::from([(Language::JavaScript, 1)]),
+                                },
+                                children: vec![],
+                            }],
+                        }],
                     },
                 ],
             },

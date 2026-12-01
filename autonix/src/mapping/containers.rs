@@ -50,11 +50,11 @@ pub struct ParsedContainerFile {
     base_image: Option<BaseImage>,
 
     /// All build stages (for multi-stage Dockerfiles)
-    /// Example: [BaseImage { name: "rust", stage_name: "builder" }, BaseImage { name: "alpine" }]
+    /// Example: [`BaseImage` { name: "rust", `stage_name`: "builder" }, `BaseImage` { name: "alpine" }]
     build_stages: Vec<BaseImage>,
 
     /// System packages to install (from RUN commands)
-    /// Example: ["postgresql-client", "libpq-dev", "openssl", "curl"]
+    /// Example: `["postgresql-client", "libpq-dev", "openssl", "curl"]`
     system_packages: Vec<String>,
 
     /// Exposed ports
@@ -62,7 +62,7 @@ pub struct ParsedContainerFile {
     ports: Vec<u16>,
 
     /// Environment variables defined in the container
-    /// Example: {"DATABASE_URL": "postgres://localhost/db", "PORT": "3000"}
+    /// Example: {"`DATABASE_URL"`: "<postgres://localhost/db>", "PORT": "3000"}
     environment: HashMap<String, String>,
 
     /// Services defined (for docker-compose)
@@ -70,7 +70,7 @@ pub struct ParsedContainerFile {
     services: Vec<ContainerService>,
 
     /// Command to run (CMD/ENTRYPOINT)
-    /// Example: ["npm", "start"] or ["cargo", "run", "--release"]
+    /// Example: `["npm", "start"]` or `["cargo", "run", "--release"]`
     command: Option<Vec<String>>,
 
     /// Working directory set in the container
@@ -78,7 +78,7 @@ pub struct ParsedContainerFile {
     working_dir: Option<String>,
 
     /// Build arguments (ARG in Dockerfile)
-    /// Example: {"NODE_ENV": "production", "API_VERSION": "v2"}
+    /// Example: {"`NODE_ENV"`: "production", "`API_VERSION"`: "v2"}
     build_args: HashMap<String, Option<String>>,
 
     /// User to run as (USER in Dockerfile)
@@ -153,7 +153,7 @@ pub struct ContainerService {
     environment: HashMap<String, String>,
 
     /// Services this depends on
-    /// Example: ["db", "redis"]
+    /// Example: `["db", "redis"]`
     depends_on: Vec<String>,
 
     /// Volume mounts
@@ -230,7 +230,7 @@ struct VolumeMount {
 #[derive(Debug, Clone, PartialEq)]
 struct HealthCheck {
     /// Test command
-    /// Example: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+    /// Example: `["CMD", "curl", "-f", "http://localhost:3000/health"]`
     test: Vec<String>,
 
     /// Interval between checks
@@ -414,7 +414,7 @@ impl Parseable for ContainerFile {
 fn parse_dockerfile(path: &Path) -> Result<ParsedContainerFile, ParseError> {
     let content = std::fs::read_to_string(path)?;
     let dockerfile = Dockerfile::parse(&content)
-        .map_err(|e| ParseError::InvalidFormat(format!("Dockerfile parse error: {}", e)))?;
+        .map_err(|e| ParseError::InvalidFormat(format!("Dockerfile parse error: {e}")))?;
 
     let mut result = ParsedContainerFile::default();
 
@@ -454,17 +454,21 @@ fn parse_dockerfile(path: &Path) -> Result<ParsedContainerFile, ParseError> {
             Instruction::Cmd(cmd_inst) => {
                 result.command = Some(match &cmd_inst.expr {
                     ShellOrExecExpr::Shell(s) => vec![s.to_string()],
-                    ShellOrExecExpr::Exec(arr) => {
-                        arr.as_str_vec().iter().map(|s| s.to_string()).collect()
-                    }
+                    ShellOrExecExpr::Exec(arr) => arr
+                        .as_str_vec()
+                        .iter()
+                        .map(std::string::ToString::to_string)
+                        .collect(),
                 });
             }
             Instruction::Entrypoint(entrypoint_inst) => {
                 result.command = Some(match &entrypoint_inst.expr {
                     ShellOrExecExpr::Shell(s) => vec![s.to_string()],
-                    ShellOrExecExpr::Exec(arr) => {
-                        arr.as_str_vec().iter().map(|s| s.to_string()).collect()
-                    }
+                    ShellOrExecExpr::Exec(arr) => arr
+                        .as_str_vec()
+                        .iter()
+                        .map(std::string::ToString::to_string)
+                        .collect(),
                 });
             }
             Instruction::Arg(arg_inst) => {
@@ -488,10 +492,10 @@ fn parse_dockerfile(path: &Path) -> Result<ParsedContainerFile, ParseError> {
                         // Parse EXPOSE ports
                         let args_str = misc.arguments.to_string();
                         for port_str in args_str.split_whitespace() {
-                            if let Some(port_num) = port_str.split('/').next() {
-                                if let Ok(port) = port_num.parse::<u16>() {
-                                    result.ports.push(port);
-                                }
+                            if let Some(port_num) = port_str.split('/').next()
+                                && let Ok(port) = port_num.parse::<u16>()
+                            {
+                                result.ports.push(port);
                             }
                         }
                     }
@@ -501,14 +505,12 @@ fn parse_dockerfile(path: &Path) -> Result<ParsedContainerFile, ParseError> {
                     "USER" => {
                         result.user = Some(trimmed(misc.arguments.to_string()));
                     }
-                    "HEALTHCHECK" => {
-                        // HEALTHCHECK parsing is complex, skip for now
-                        // The test fixture has it but we'll mark as unsupported
-                    }
+                    // HEALTHCHECK parsing is complex, skip for now. The test
+                    // fixture has it but we'll mark as unsupported.
                     _ => {}
                 }
             }
-            _ => {}
+            Instruction::Copy(_) => {}
         }
     }
 
@@ -553,46 +555,45 @@ fn extract_packages_from_run(command: &str) -> Vec<String> {
     let lower = command.to_lowercase();
 
     // apt-get/apt install
-    if lower.contains("apt-get install") || lower.contains("apt install") {
-        if let Some(start) = lower.find("install") {
-            let after_install = &command[start + 7..];
-            for word in after_install.split_whitespace() {
-                if !word.starts_with('-')
-                    && !matches!(
-                        word,
-                        "install" | "apt-get" | "apt" | "&&" | "||" | "update" | "-y"
-                    )
-                {
-                    packages.push(word.to_string());
-                }
+    if (lower.contains("apt-get install") || lower.contains("apt install"))
+        && let Some(start) = lower.find("install")
+    {
+        let after_install = &command[start + 7..];
+        for word in after_install.split_whitespace() {
+            if !word.starts_with('-')
+                && !matches!(
+                    word,
+                    "install" | "apt-get" | "apt" | "&&" | "||" | "update" | "-y"
+                )
+            {
+                packages.push(word.to_string());
             }
         }
     }
 
     // apk add (Alpine)
-    if lower.contains("apk add") {
-        if let Some(start) = lower.find("add") {
-            let after_add = &command[start + 3..];
-            for word in after_add.split_whitespace() {
-                if !word.starts_with('-')
-                    && !matches!(word, "add" | "apk" | "&&" | "||" | "--no-cache")
-                {
-                    packages.push(word.to_string());
-                }
+    if lower.contains("apk add")
+        && let Some(start) = lower.find("add")
+    {
+        let after_add = &command[start + 3..];
+        for word in after_add.split_whitespace() {
+            if !word.starts_with('-') && !matches!(word, "add" | "apk" | "&&" | "||" | "--no-cache")
+            {
+                packages.push(word.to_string());
             }
         }
     }
 
     // yum/dnf install
-    if lower.contains("yum install") || lower.contains("dnf install") {
-        if let Some(start) = lower.find("install") {
-            let after_install = &command[start + 7..];
-            for word in after_install.split_whitespace() {
-                if !word.starts_with('-')
-                    && !matches!(word, "install" | "yum" | "dnf" | "&&" | "||" | "-y")
-                {
-                    packages.push(word.to_string());
-                }
+    if (lower.contains("yum install") || lower.contains("dnf install"))
+        && let Some(start) = lower.find("install")
+    {
+        let after_install = &command[start + 7..];
+        for word in after_install.split_whitespace() {
+            if !word.starts_with('-')
+                && !matches!(word, "install" | "yum" | "dnf" | "&&" | "||" | "-y")
+            {
+                packages.push(word.to_string());
             }
         }
     }
@@ -623,7 +624,7 @@ fn parse_docker_compose(path: &Path) -> Result<ParsedContainerFile, ParseError> 
         let ports: Vec<PortMapping> = service
             .ports
             .into_iter()
-            .filter_map(|port| parse_port_mapping(port))
+            .filter_map(parse_port_mapping)
             .collect();
 
         let depends_on = match service.depends_on {
@@ -634,12 +635,12 @@ fn parse_docker_compose(path: &Path) -> Result<ParsedContainerFile, ParseError> 
         let volumes: Vec<VolumeMount> = service
             .volumes
             .into_iter()
-            .filter_map(|vol| parse_volume_mount(vol))
+            .filter_map(parse_volume_mount)
             .collect();
 
         let build = service.build.map(|b| match b {
-            DockerComposeBuild::Simple(context) => BuildConfig {
-                context,
+            DockerComposeBuild::Simple(build_context) => BuildConfig {
+                context: build_context,
                 dockerfile: None,
                 args: HashMap::new(),
                 target: None,
@@ -750,7 +751,7 @@ fn parse_volume_mount(volume: DockerComposeVolume) -> Option<VolumeMount> {
             // Parse "pgdata:/var/lib/postgresql/data" or "./data:/data:ro"
             let parts: Vec<&str> = s.split(':').collect();
             if parts.len() >= 2 {
-                let read_only = parts.get(2).map(|&s| s == "ro").unwrap_or(false);
+                let read_only = parts.get(2).is_some_and(|&s| s == "ro");
                 Some(VolumeMount {
                     source: parts[0].to_string(),
                     target: parts[1].to_string(),
@@ -775,11 +776,19 @@ fn parse_volume_mount(volume: DockerComposeVolume) -> Option<VolumeMount> {
     }
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the other parsers, which can fail"
+)]
 fn parse_skaffold(_path: &Path) -> Result<ParsedContainerFile, ParseError> {
     // TODO: Implement skaffold.yaml parsing if needed
     Ok(ParsedContainerFile::default())
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the other parsers, which can fail"
+)]
 fn parse_tiltfile(_path: &Path) -> Result<ParsedContainerFile, ParseError> {
     // TODO: Implement Tiltfile parsing if needed
     Ok(ParsedContainerFile::default())
@@ -886,7 +895,11 @@ mod tests {
         assert_eq!(result.build_stages[1].stage_name, None);
 
         // Check system packages
-        assert!(!result.system_packages.is_empty());
+        assert!(
+            !result.system_packages.is_empty(),
+            "expected {} not to be empty",
+            stringify!(result.system_packages)
+        );
         assert!(
             result.system_packages.contains(&"openssl".to_string())
                 || result.system_packages.contains(&"openssl-dev".to_string())
@@ -1004,7 +1017,11 @@ mod tests {
             db.environment.get("POSTGRES_DB"),
             Some(&"myapp".to_string())
         );
-        assert!(!db.volumes.is_empty());
+        assert!(
+            !db.volumes.is_empty(),
+            "expected {} not to be empty",
+            stringify!(db.volumes)
+        );
 
         // Check cache service (redis)
         let cache = result
@@ -1015,7 +1032,11 @@ mod tests {
         assert_eq!(cache.image, Some("redis:7-alpine".to_string()));
 
         // Check port with Long format
-        assert!(!cache.ports.is_empty());
+        assert!(
+            !cache.ports.is_empty(),
+            "expected {} not to be empty",
+            stringify!(cache.ports)
+        );
         let redis_port = &cache.ports[0];
         assert_eq!(redis_port.container, 6379);
         assert_eq!(redis_port.host, Some(6379));
@@ -1031,7 +1052,11 @@ mod tests {
         assert_eq!(nginx.depends_on, vec!["api".to_string()]);
 
         // Check volume with Long format
-        assert!(!nginx.volumes.is_empty());
+        assert!(
+            !nginx.volumes.is_empty(),
+            "expected {} not to be empty",
+            stringify!(nginx.volumes)
+        );
         let bind_volume = &nginx.volumes[0];
         assert_eq!(bind_volume.source, "./nginx.conf");
         assert_eq!(bind_volume.target, "/etc/nginx/nginx.conf");

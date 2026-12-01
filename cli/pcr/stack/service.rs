@@ -33,12 +33,10 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Error::Io(e) => write!(f, "I/O error: {}", e),
-            Error::Spawn(msg) => write!(f, "{}", msg),
-            Error::Wait(msg) => write!(f, "{}", msg),
-            Error::Signal(msg) => write!(f, "{}", msg),
+            Error::Io(e) => write!(f, "I/O error: {e}"),
+            Error::Spawn(msg) | Error::Wait(msg) | Error::Signal(msg) => write!(f, "{msg}"),
             Error::ParseCmd => write!(f, "invalid cmd: expected string or array"),
-            Error::Config(e) => write!(f, "config error: {}", e),
+            Error::Config(e) => write!(f, "config error: {e}"),
         }
     }
 }
@@ -139,7 +137,7 @@ impl Service {
             // SAFETY: pre_exec runs in the child after fork, before exec.
             // The closure is async-signal-safe (single prctl syscall, no heap).
             unsafe {
-                cmd.as_std_mut().pre_exec(|| linux_pdeathsig::apply());
+                cmd.as_std_mut().pre_exec(linux_pdeathsig::apply);
             }
         }
 
@@ -172,7 +170,7 @@ impl Service {
 
 /// A fully resolved set of services ready to be spawned.
 /// This is the intermediate type between config and Supervisor:
-/// config → ServiceManifest → Supervisor → running services.
+/// config → `ServiceManifest` → Supervisor → running services.
 #[derive(Clone)]
 pub struct ServiceManifest {
     services: HashMap<String, Service<Parsed>>,
@@ -189,8 +187,7 @@ impl ServiceManifest {
             .map(|(name, svc)| {
                 let working_dir = svc
                     .src()
-                    .map(|s| repo_path.join(s))
-                    .unwrap_or_else(|| repo_path.to_path_buf());
+                    .map_or_else(|| repo_path.to_path_buf(), |s| repo_path.join(s));
                 let parsed = Parsed {
                     name: name.clone(),
                     config: svc.clone(),
@@ -211,7 +208,7 @@ impl ServiceManifest {
     fn diff(&self, other: &Self) -> HashMap<String, config::ServiceChange> {
         let mut result: HashMap<String, config::ServiceChange> = HashMap::new();
 
-        for name in self.order.iter() {
+        for name in &self.order {
             let change = match other.services.get(name) {
                 None => config::ServiceChange::Removed,
                 Some(other_svc) => {
@@ -226,7 +223,7 @@ impl ServiceManifest {
             result.insert(name.clone(), change);
         }
 
-        for name in other.order.iter() {
+        for name in &other.order {
             if !self.services.contains_key(name) {
                 result.insert(name.clone(), config::ServiceChange::Added);
             }
@@ -295,7 +292,7 @@ impl RunningManifest {
     fn is_alive(&mut self, name: &str) -> bool {
         self.services
             .get_mut(name)
-            .map_or(false, |svc| matches!(svc.0.handle.try_wait(), Ok(None)))
+            .is_some_and(|svc| matches!(svc.0.handle.try_wait(), Ok(None)))
     }
 
     /// Poll every running service. Returns the names and exit statuses of
@@ -347,6 +344,10 @@ impl Supervisor {
 
     /// Start all services from the initial manifest, then enter the event loop.
     /// On Ctrl-C, clean shutdown. On watcher signal, diff and restart.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the supervisor's phases read best in order, in one place"
+    )]
     pub async fn run(mut self) -> Result<(), Error> {
         // Phase 1: Start services with dependency healthcheck blocking.
         // Wrap in a select! so Ctrl-C works even during blocking healthcheck waits.
@@ -385,19 +386,18 @@ impl Supervisor {
                                             != self.manifest.get(name).unwrap().config().cmd()
                                     }  // changed
                                 };
-                                if change {
-                                    if let Some(stop) = self.healthcheck_stop.remove(name) {
+                                if change
+                                    && let Some(stop) = self.healthcheck_stop.remove(name) {
                                         stop.notify_one();
                                     }
-                                }
                             }
                             self.apply_manifest(&new_manifest, &mut running).await;
                             self.manifest = new_manifest;
                             // Start healthcheck loops for added/changed services.
                             for name in self.manifest.order() {
-                                if !self.healthcheck_stop.contains_key(name) {
-                                    if let Some(svc) = self.manifest.get(name) {
-                                        if let Some(hc) = svc.config().healthcheck() {
+                                if !self.healthcheck_stop.contains_key(name)
+                                    && let Some(svc) = self.manifest.get(name)
+                                        && let Some(hc) = svc.config().healthcheck() {
                                             let stop = Arc::new(tokio::sync::Notify::new());
                                             spawn_healthcheck_loop(
                                                 name.clone(),
@@ -408,8 +408,6 @@ impl Supervisor {
                                             );
                                             self.healthcheck_stop.insert(name.clone(), stop);
                                         }
-                                    }
-                                }
                             }
                         }
                         WatchEvent::SourceChanged(names) => {
@@ -435,7 +433,7 @@ impl Supervisor {
                         }
                     }
                 }
-                _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                () = tokio::time::sleep(Duration::from_secs(1)) => {
                     let dead = running.check_health();
                     for (name, status) in dead {
                         tracing::warn!(name = %name, exit = %status, "service exited unexpectedly");
@@ -444,8 +442,8 @@ impl Supervisor {
                             stop.notify_one();
                         }
                         // Check restart policy — only restart if explicitly configured.
-                        if let Some(svc) = self.manifest.services.get(&name) {
-                            if svc.config().restart() == Some("always") {
+                        if let Some(svc) = self.manifest.services.get(&name)
+                            && svc.config().restart() == Some("always") {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
                                 match svc.clone().start(self.logs_tx.clone()) {
                                     Ok(running_svc) => {
@@ -461,7 +459,6 @@ impl Supervisor {
                                     }
                                 }
                             }
-                        }
                     }
                 }
             }
@@ -484,37 +481,37 @@ impl Supervisor {
             // Wait for each dependency's healthcheck before starting.
             if let Some(deps) = svc.config().depends_on() {
                 for dep_name in deps {
-                    if let Some(dep_svc) = self.manifest.get(dep_name) {
-                        if let Some(hc) = dep_svc.config().healthcheck() {
-                            tracing::info!(
-                                service = %name,
-                                dependency = %dep_name,
-                                "waiting for dependency healthcheck"
-                            );
-                            let dep_dir = dep_svc.working_dir().to_path_buf();
-                            let hc_passed = wait_for_dependency_health(dep_name, hc, &dep_dir)
-                                .await
-                                .is_ok();
-                            if hc_passed {
-                                // Healthcheck passed, but verify the service process is
-                                // still alive. A false positive occurs when a stale
-                                // process holds the port while the real service is dead.
-                                if !running.is_alive(dep_name) {
-                                    tracing::error!(
-                                        service = %name,
-                                        dependency = %dep_name,
-                                        "dependency healthcheck passed but process exited \
-                                         (possible false positive — stale port/handle \
-                                         from another process)"
-                                    );
-                                }
-                            } else {
+                    if let Some(dep_svc) = self.manifest.get(dep_name)
+                        && let Some(hc) = dep_svc.config().healthcheck()
+                    {
+                        tracing::info!(
+                            service = %name,
+                            dependency = %dep_name,
+                            "waiting for dependency healthcheck"
+                        );
+                        let dep_dir = dep_svc.working_dir().to_path_buf();
+                        let hc_passed = wait_for_dependency_health(dep_name, hc, &dep_dir)
+                            .await
+                            .is_ok();
+                        if hc_passed {
+                            // Healthcheck passed, but verify the service process is
+                            // still alive. A false positive occurs when a stale
+                            // process holds the port while the real service is dead.
+                            if !running.is_alive(dep_name) {
                                 tracing::error!(
                                     service = %name,
                                     dependency = %dep_name,
-                                    "dependency healthcheck never passed, starting anyway"
+                                    "dependency healthcheck passed but process exited \
+                                     (possible false positive — stale port/handle \
+                                     from another process)"
                                 );
                             }
+                        } else {
+                            tracing::error!(
+                                service = %name,
+                                dependency = %dep_name,
+                                "dependency healthcheck never passed, starting anyway"
+                            );
                         }
                     }
                 }
@@ -551,32 +548,29 @@ impl Supervisor {
 
         // Kill removed/changed in reverse order so dependents die first
         for name in self.manifest.order().iter().rev() {
-            match diff.get(name) {
-                Some(config::ServiceChange::Removed) | Some(config::ServiceChange::Changed) => {
-                    running.remove(name).await;
-                }
-                _ => {}
+            if let Some(config::ServiceChange::Removed | config::ServiceChange::Changed) =
+                diff.get(name)
+            {
+                running.remove(name).await;
             }
         }
 
         // Start new/changed in dependency order
         for name in new_manifest.order() {
-            match diff.get(name) {
-                Some(config::ServiceChange::Added) | Some(config::ServiceChange::Changed) => {
-                    if let Some(svc) = new_manifest.services.get(name) {
-                        let name = name.clone();
-                        tracing::info!(name = %name, "starting service");
-                        match svc.clone().start(self.logs_tx.clone()) {
-                            Ok(running_svc) => {
-                                running.insert(name, running_svc);
-                            }
-                            Err(e) => {
-                                tracing::error!(name = %name, error = %e, "failed to start service");
-                            }
-                        }
+            if let Some(config::ServiceChange::Added | config::ServiceChange::Changed) =
+                diff.get(name)
+                && let Some(svc) = new_manifest.services.get(name)
+            {
+                let name = name.clone();
+                tracing::info!(name = %name, "starting service");
+                match svc.clone().start(self.logs_tx.clone()) {
+                    Ok(running_svc) => {
+                        running.insert(name, running_svc);
+                    }
+                    Err(e) => {
+                        tracing::error!(name = %name, error = %e, "failed to start service");
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -616,14 +610,18 @@ fn parse_cmd(cmd: &serde_json::Value) -> Result<(String, Vec<String>), Error> {
     match cmd {
         serde_json::Value::String(s) => Ok(("sh".to_string(), vec!["-c".to_string(), s.clone()])),
         serde_json::Value::Array(arr) => {
-            let mut iter = arr.into_iter();
+            let mut iter = arr.iter();
             let prog = iter
                 .next()
                 .and_then(|v| v.as_str())
                 .unwrap_or("sh")
                 .to_string();
             let args: Vec<String> = iter
-                .map(|v| v.as_str().ok_or(Error::ParseCmd).map(|s| s.to_string()))
+                .map(|v| {
+                    v.as_str()
+                        .ok_or(Error::ParseCmd)
+                        .map(std::string::ToString::to_string)
+                })
                 .collect::<Result<_, _>>()?;
             Ok((prog, args))
         }
@@ -689,10 +687,10 @@ fn spawn_healthcheck_loop(
         let mut was_healthy = true; // assume healthy before first check
         loop {
             tokio::select! {
-                _ = stop.notified() => {
+                () = stop.notified() => {
                     return;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(config.interval_secs())) => {}
+                () = tokio::time::sleep(Duration::from_secs(config.interval_secs())) => {}
             }
             let is_healthy = match run_healthcheck(&config, &working_dir).await {
                 Ok(()) => true,
@@ -754,7 +752,7 @@ mod linux_pdeathsig {
     /// (single-threaded, no heap allocation). The raw FFI signature matches the
     /// Linux kernel ABI for `prctl`.
     pub fn apply() -> Result<(), io::Error> {
-        let ret = unsafe { prctl(PR_SET_PDEATHSIG, SIGTERM as i64, 0, 0, 0) };
+        let ret = unsafe { prctl(PR_SET_PDEATHSIG, i64::from(SIGTERM), 0, 0, 0) };
         if ret == -1 {
             Err(io::Error::last_os_error())
         } else {

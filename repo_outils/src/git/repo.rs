@@ -20,11 +20,11 @@ pub enum Git2Error {
 impl std::fmt::Display for Git2Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Git2Error::GitError(e) => write!(f, "Git error: {}", e),
-            Git2Error::IoError(e) => write!(f, "IO error: {}", e),
-            Git2Error::SubmoduleError(msg) => write!(f, "Submodule error: {}", msg),
-            Git2Error::AuthError(msg) => write!(f, "Auth error: {}", msg),
-            Git2Error::CommandError(msg) => write!(f, "Command error: {}", msg),
+            Git2Error::GitError(e) => write!(f, "Git error: {e}"),
+            Git2Error::IoError(e) => write!(f, "IO error: {e}"),
+            Git2Error::SubmoduleError(msg) => write!(f, "Submodule error: {msg}"),
+            Git2Error::AuthError(msg) => write!(f, "Auth error: {msg}"),
+            Git2Error::CommandError(msg) => write!(f, "Command error: {msg}"),
             Git2Error::NotARepository => write!(f, "Not a git repository"),
             Git2Error::NoRemote => write!(f, "No remote configured"),
         }
@@ -49,7 +49,7 @@ impl From<std::io::Error> for Git2Error {
     }
 }
 
-/// Wraps git2::Repository with path tracking.
+/// Wraps `git2::Repository` with path tracking.
 pub struct GitRepo {
     repo: git2::Repository,
     path: PathBuf,
@@ -57,12 +57,18 @@ pub struct GitRepo {
 
 impl std::fmt::Debug for GitRepo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GitRepo").field("path", &self.path).finish()
+        f.debug_struct("GitRepo")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
     }
 }
 
 impl GitRepo {
     /// Open existing repository at path.
+    ///
+    /// # Errors
+    ///
+    /// When no repository can be opened at `path`.
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, Git2Error> {
         let repo = git2::Repository::open(&path).map_err(|e| {
             error!("Failed to open {}: {}", path.as_ref().display(), e);
@@ -79,6 +85,10 @@ impl GitRepo {
     ///
     /// Uses local bare mirror cache with `--reference` when available,
     /// then gracefully falls back to direct git2 cloning.
+    ///
+    /// # Errors
+    ///
+    /// When the clone fails.
     pub fn clone<P: AsRef<Path>>(url: &str, path: P) -> Result<Self, Git2Error> {
         info!("Cloning {} to {}", url, path.as_ref().display());
 
@@ -128,6 +138,10 @@ impl GitRepo {
     }
 
     /// Initialize all submodules in the repository.
+    ///
+    /// # Errors
+    ///
+    /// When a submodule cannot be read or initialized.
     pub fn init_submodules(&self) -> Result<Vec<SubmoduleInfo>, Git2Error> {
         info!("Initializing submodules");
 
@@ -138,7 +152,7 @@ impl GitRepo {
 
         let mut initialized = Vec::new();
 
-        for submodule in submodules.iter_mut() {
+        for submodule in &mut submodules {
             let name = submodule.name().unwrap_or("unknown").to_string();
             let path = submodule.path().to_path_buf();
             let url = submodule.url().unwrap_or("").to_string();
@@ -157,6 +171,10 @@ impl GitRepo {
     }
 
     /// List all submodules with their metadata.
+    ///
+    /// # Errors
+    ///
+    /// When the submodules cannot be read.
     pub fn list_submodules(&self) -> Result<Vec<SubmoduleInfo>, Git2Error> {
         let submodules = self.repo.submodules().map_err(|e| {
             error!("Failed to list submodules: {}", e);
@@ -165,7 +183,7 @@ impl GitRepo {
 
         let mut result = Vec::new();
 
-        for submodule in submodules.iter() {
+        for submodule in &submodules {
             let name = submodule.name().unwrap_or("unknown").to_string();
             let path = submodule.path().to_path_buf();
             let url = submodule.url().unwrap_or("").to_string();
@@ -177,6 +195,10 @@ impl GitRepo {
     }
 
     /// Pull latest changes: fetch + merge with conflict detection.
+    ///
+    /// # Errors
+    ///
+    /// When fetching fails or the merge has conflicts.
     pub fn pull(&self) -> Result<(), Git2Error> {
         info!("Pulling latest changes");
 
@@ -185,12 +207,11 @@ impl GitRepo {
             Git2Error::NoRemote
         })?;
 
-        if let Some(remote_url) = remote.url() {
-            if let Ok(cache) = RepoCache::default() {
-                if let Err(e) = cache.sync_mirror(remote_url) {
-                    warn!("Failed to refresh mirror cache from pull: {}", e);
-                }
-            }
+        if let Some(remote_url) = remote.url()
+            && let Ok(cache) = RepoCache::default()
+            && let Err(e) = cache.sync_mirror(remote_url)
+        {
+            warn!("Failed to refresh mirror cache from pull: {}", e);
         }
 
         let mut callbacks = git2::RemoteCallbacks::new();
@@ -261,6 +282,10 @@ impl GitRepo {
     }
 
     /// Push local commits to remote using ssh-agent auth.
+    ///
+    /// # Errors
+    ///
+    /// When the remote or its credentials are unusable, or the push is refused.
     pub fn push(&self) -> Result<(), Git2Error> {
         info!("Pushing to remote");
 
@@ -282,7 +307,7 @@ impl GitRepo {
         let mut push_options = git2::PushOptions::new();
         push_options.remote_callbacks(callbacks);
 
-        let refspec = format!("refs/heads/{}:refs/heads/{}", branch_name, branch_name);
+        let refspec = format!("refs/heads/{branch_name}:refs/heads/{branch_name}");
 
         remote
             .push(&[&refspec], Some(&mut push_options))
@@ -296,12 +321,24 @@ impl GitRepo {
     }
 
     /// Check if the repository has uncommitted changes.
+    ///
+    /// # Errors
+    ///
+    /// When the status cannot be read.
     pub fn has_changes(&self) -> Result<bool, Git2Error> {
         let statuses = self.repo.statuses(None)?;
-        Ok(statuses.len() > 0)
+        Ok(!statuses.is_empty())
     }
 
     /// Create a new branch with the given name.
+    ///
+    /// # Errors
+    ///
+    /// When the branch cannot be created or checked out.
+    ///
+    /// # Panics
+    ///
+    /// When the new branch's reference name is not UTF-8.
     pub fn branch(&self, name: &str) -> Result<(), Git2Error> {
         info!("Creating branch '{}'", name);
 
@@ -313,7 +350,7 @@ impl GitRepo {
         let branch_ref = self
             .repo
             .reference(
-                &format!("refs/heads/{}", name),
+                &format!("refs/heads/{name}"),
                 target,
                 false, // force (overwrite if exists?)
                 "Create branch",
@@ -325,7 +362,7 @@ impl GitRepo {
 
         // Set HEAD to the new branch
         self.repo
-            .set_head(&branch_ref.name().unwrap())
+            .set_head(branch_ref.name().unwrap())
             .map_err(|e| {
                 error!("Failed to set HEAD to branch '{}': {}", name, e);
                 Git2Error::from(e)
@@ -344,6 +381,10 @@ impl GitRepo {
     }
 
     /// Get the current branch name.
+    ///
+    /// # Errors
+    ///
+    /// When HEAD cannot be read or is detached.
     pub fn current_branch(&self) -> Result<String, Git2Error> {
         let head = self.repo.head()?;
         Ok(head.shorthand().unwrap_or("HEAD").to_string())
@@ -360,7 +401,7 @@ impl RepoCache {
     /// Build cache under `~/.cache/procurator/repo-cache/`.
     fn default() -> Result<Self, Git2Error> {
         let home = std::env::var("HOME")
-            .map_err(|e| Git2Error::CommandError(format!("HOME is not set: {}", e)))?;
+            .map_err(|e| Git2Error::CommandError(format!("HOME is not set: {e}")))?;
 
         Ok(Self {
             base_path: PathBuf::from(home)
@@ -386,8 +427,7 @@ impl RepoCache {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Git2Error::CommandError(format!(
-                "git clone with reference failed: {}",
-                stderr
+                "git clone with reference failed: {stderr}"
             )));
         }
 
@@ -402,15 +442,15 @@ impl RepoCache {
         let mirror_path = self.mirror_path(url);
 
         if mirror_path.exists() {
-            self.update_mirror(&mirror_path)?;
+            Self::update_mirror(&mirror_path)?;
         } else {
-            self.init_mirror(url, &mirror_path)?;
+            Self::init_mirror(url, &mirror_path)?;
         }
 
         Ok(mirror_path)
     }
 
-    fn init_mirror(&self, url: &str, mirror_path: &Path) -> Result<(), Git2Error> {
+    fn init_mirror(url: &str, mirror_path: &Path) -> Result<(), Git2Error> {
         info!(
             "Initializing local bare mirror for {} at {}",
             url,
@@ -427,15 +467,14 @@ impl RepoCache {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Git2Error::CommandError(format!(
-                "git clone --mirror failed: {}",
-                stderr
+                "git clone --mirror failed: {stderr}"
             )));
         }
 
         Ok(())
     }
 
-    fn update_mirror(&self, mirror_path: &Path) -> Result<(), Git2Error> {
+    fn update_mirror(mirror_path: &Path) -> Result<(), Git2Error> {
         info!("Updating local mirror at {}", mirror_path.display());
 
         let output = Command::new("git")
@@ -448,8 +487,7 @@ impl RepoCache {
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             return Err(Git2Error::CommandError(format!(
-                "git fetch --all for mirror failed: {}",
-                stderr
+                "git fetch --all for mirror failed: {stderr}"
             )));
         }
 
@@ -467,7 +505,7 @@ impl RepoCache {
             .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
             .collect();
 
-        format!("{}.git", normalized)
+        format!("{normalized}.git")
     }
 }
 
@@ -497,6 +535,7 @@ impl SubmoduleInfo {
 }
 
 /// Filter submodules by include/exclude lists (exclude applied first).
+#[must_use]
 pub fn filter_submodules(
     submodules: Vec<SubmoduleInfo>,
     include: &Option<Vec<String>>,
@@ -504,18 +543,18 @@ pub fn filter_submodules(
 ) -> Vec<SubmoduleInfo> {
     let include_set: Option<HashSet<&str>> = include
         .as_ref()
-        .map(|v| v.iter().map(|s| s.as_str()).collect());
+        .map(|v| v.iter().map(std::string::String::as_str).collect());
     let exclude_set: Option<HashSet<&str>> = exclude
         .as_ref()
-        .map(|v| v.iter().map(|s| s.as_str()).collect());
+        .map(|v| v.iter().map(std::string::String::as_str).collect());
 
     submodules
         .into_iter()
         .filter(|sub| {
-            if let Some(exclude) = &exclude_set {
-                if exclude.contains(sub.name.as_str()) {
-                    return false;
-                }
+            if let Some(exclude) = &exclude_set
+                && exclude.contains(sub.name.as_str())
+            {
+                return false;
             }
 
             if let Some(include) = &include_set {

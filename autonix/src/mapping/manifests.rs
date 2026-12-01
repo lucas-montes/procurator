@@ -48,7 +48,7 @@ pub enum ManifestFile {
     ComposerJson,
 }
 
-/// Try to parse a filename into a ManifestFile enum
+/// Try to parse a filename into a `ManifestFile` enum
 /// Only matches exact filenames, handles both with and without path
 impl TryFrom<&str> for ManifestFile {
     type Error = ();
@@ -65,14 +65,14 @@ impl TryFrom<&str> for ManifestFile {
             "pyproject.toml" => Ok(Self::PyprojectToml),
             "setup.py" => Ok(Self::SetupPy),
             "setup.cfg" => Ok(Self::SetupCfg),
-            "requirements.txt" => Ok(Self::RequirementsTxt),
             "Pipfile" => Ok(Self::Pipfile),
             ".python-version" => Ok(Self::PythonVersion),
             "runtime.txt" => Ok(Self::RuntimeTxt),
             "conda.yaml" | "conda.yml" => Ok(Self::CondaYaml),
             "environment.yml" | "environment.yaml" => Ok(Self::EnvironmentYml),
-            // Python requirements.txt misspellings - all map to RequirementsTxt
-            "requeriments.txt"
+            // Python requirements.txt and its misspellings
+            "requirements.txt"
+            | "requeriments.txt"
             | "requirement.txt"
             | "requirements"
             | "requirements.text"
@@ -96,9 +96,9 @@ impl TryFrom<&str> for ManifestFile {
             "composer.json" => Ok(Self::ComposerJson),
 
             // .NET/C# - extension-based project files
-            _ if filename.ends_with(".csproj") => Ok(Self::Csproj),
-            _ if filename.ends_with(".fsproj") => Ok(Self::Fsproj),
-            _ if filename.ends_with(".sln") => Ok(Self::Sln),
+            _ if has_extension(filename, "csproj") => Ok(Self::Csproj),
+            _ if has_extension(filename, "fsproj") => Ok(Self::Fsproj),
+            _ if has_extension(filename, "sln") => Ok(Self::Sln),
 
             _ => Err(()),
         }
@@ -308,11 +308,10 @@ impl Parseable for ManifestFile {
             | Self::Csproj
             | Self::Fsproj
             | Self::Sln
-            | Self::BuildSbt => {
-                let mut result = ParsedManifest::default();
-                result.manifest_type = *self;
-                Ok(result)
-            }
+            | Self::BuildSbt => Ok(ParsedManifest {
+                manifest_type: *self,
+                ..ParsedManifest::default()
+            }),
         }
     }
 }
@@ -424,9 +423,10 @@ fn parse_pyproject_toml(
         result.manifest_type = manifest_type;
         Ok(result)
     } else {
-        let mut result = ParsedManifest::default();
-        result.manifest_type = manifest_type;
-        Ok(result)
+        Ok(ParsedManifest {
+            manifest_type,
+            ..ParsedManifest::default()
+        })
     }
 }
 
@@ -450,8 +450,7 @@ impl From<PythonProject> for ParsedManifest {
         let entry_points = project
             .scripts
             .as_ref()
-            .map(|scripts| scripts.keys().cloned().collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |scripts| scripts.keys().cloned().collect());
 
         ParsedManifest {
             manifest_type: ManifestFile::PyprojectToml,
@@ -470,6 +469,10 @@ impl From<PythonProject> for ParsedManifest {
     }
 }
 
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the other parsers, which can fail"
+)]
 fn parse_go_mod(content: &str, manifest_type: ManifestFile) -> Result<ParsedManifest, ParseError> {
     let mut names = Vec::new();
     let mut toolchain_version = None;
@@ -496,7 +499,70 @@ fn parse_go_mod(content: &str, manifest_type: ManifestFile) -> Result<ParsedMani
     })
 }
 
+/// Convert `ManifestFile` to Language
+impl From<&ManifestFile> for Language {
+    fn from(manifest: &ManifestFile) -> Self {
+        match manifest {
+            ManifestFile::CargoToml => Language::Rust,
+            ManifestFile::PackageJson => Language::JavaScript,
+            ManifestFile::PyprojectToml
+            | ManifestFile::SetupPy
+            | ManifestFile::SetupCfg
+            | ManifestFile::RequirementsTxt
+            | ManifestFile::Pipfile
+            | ManifestFile::PythonVersion
+            | ManifestFile::RuntimeTxt
+            | ManifestFile::CondaYaml
+            | ManifestFile::EnvironmentYml => Language::Python,
+            ManifestFile::GoMod => Language::Go,
+            ManifestFile::PomXml
+            | ManifestFile::BuildGradle
+            | ManifestFile::BuildGradleKts
+            | ManifestFile::BuildSbt => Language::Java,
+            ManifestFile::Csproj | ManifestFile::Fsproj | ManifestFile::Sln => Language::CSharp,
+            ManifestFile::Gemfile => Language::Ruby,
+            ManifestFile::ComposerJson => Language::Php,
+        }
+    }
+}
+
+/// Whether `filename` ends in `.<extension>`, in any case.
+fn has_extension(filename: &str, extension: &str) -> bool {
+    std::path::Path::new(filename)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+}
+
+/// Convert `ManifestFile` to `PackageManager`
+impl From<&ManifestFile> for PackageManager {
+    fn from(manifest: &ManifestFile) -> Self {
+        match manifest {
+            ManifestFile::CargoToml => PackageManager::Cargo,
+            ManifestFile::PackageJson => PackageManager::Npm, // Default, can be overridden by lockfile detection
+            ManifestFile::PyprojectToml => PackageManager::Poetry, // Modern Python, likely Poetry or similar
+            // Version files (.python-version, runtime.txt) default to pip.
+            ManifestFile::SetupPy
+            | ManifestFile::SetupCfg
+            | ManifestFile::RequirementsTxt
+            | ManifestFile::PythonVersion
+            | ManifestFile::RuntimeTxt => PackageManager::Pip,
+            ManifestFile::Pipfile => PackageManager::Pipenv,
+            ManifestFile::CondaYaml | ManifestFile::EnvironmentYml => PackageManager::Conda,
+            ManifestFile::GoMod => PackageManager::GoModules,
+            ManifestFile::PomXml => PackageManager::Maven,
+            ManifestFile::BuildGradle | ManifestFile::BuildGradleKts => PackageManager::Gradle,
+            ManifestFile::BuildSbt => PackageManager::Sbt,
+            ManifestFile::Csproj | ManifestFile::Fsproj | ManifestFile::Sln => {
+                PackageManager::Nuget
+            }
+            ManifestFile::Gemfile => PackageManager::Bundler,
+            ManifestFile::ComposerJson => PackageManager::Composer,
+        }
+    }
+}
+
 #[cfg(test)]
+#[allow(clippy::too_many_lines, reason = "fixtures read best inline")]
 mod tests {
     use super::*;
     use std::path::PathBuf;
@@ -538,7 +604,11 @@ mod tests {
         assert_eq!(result.entry_points.len(), 2);
         assert!(result.entry_points.contains(&"test-binary".to_string()));
         assert!(result.entry_points.contains(&"another-binary".to_string()));
-        assert!(result.workspace_members.is_empty());
+        assert!(
+            result.workspace_members.is_empty(),
+            "{:?}",
+            result.workspace_members
+        );
     }
 
     #[test]
@@ -549,7 +619,7 @@ mod tests {
             .parse(&path)
             .expect("Failed to parse Cargo workspace");
 
-        assert!(result.names.is_empty());
+        assert!(result.names.is_empty(), "{:?}", result.names);
         assert!(result.version.is_none());
         assert_eq!(result.workspace_members.len(), 2);
         assert!(result.workspace_members.contains(&"crates/*".to_string()));
@@ -590,7 +660,11 @@ mod tests {
         assert!(result.entry_points.contains(&"test-cli".to_string()));
         assert!(result.entry_points.contains(&"another-tool".to_string()));
 
-        assert!(result.workspace_members.is_empty());
+        assert!(
+            result.workspace_members.is_empty(),
+            "{:?}",
+            result.workspace_members
+        );
     }
 
     #[test]
@@ -674,8 +748,8 @@ mod tests {
         assert_eq!(result.metadata.authors, vec!["Frank"]);
         assert_eq!(result.metadata.license, Some("BSD-3-Clause".to_string()));
         assert_eq!(result.toolchain_version, Some(">=3.11".to_string()));
-        assert!(result.entry_points.is_empty());
-        assert!(result.scripts.is_empty());
+        assert!(result.entry_points.is_empty(), "{:?}", result.entry_points);
+        assert!(result.scripts.is_empty(), "{:?}", result.scripts);
     }
 
     #[test]
@@ -687,9 +761,13 @@ mod tests {
         assert_eq!(result.names, vec!["github.com/example/test-go-project"]);
         assert!(result.version.is_none());
         assert_eq!(result.toolchain_version, Some("1.21".to_string()));
-        assert!(result.workspace_members.is_empty());
-        assert!(result.entry_points.is_empty());
-        assert!(result.scripts.is_empty());
+        assert!(
+            result.workspace_members.is_empty(),
+            "{:?}",
+            result.workspace_members
+        );
+        assert!(result.entry_points.is_empty(), "{:?}", result.entry_points);
+        assert!(result.scripts.is_empty(), "{:?}", result.scripts);
     }
 
     #[test]
@@ -700,12 +778,16 @@ mod tests {
             .parse(&path)
             .expect("Failed to parse .python-version");
 
-        assert!(result.names.is_empty());
+        assert!(result.names.is_empty(), "{:?}", result.names);
         assert!(result.version.is_none());
         assert_eq!(result.toolchain_version, Some("3.11.5".to_string()));
-        assert!(result.workspace_members.is_empty());
-        assert!(result.entry_points.is_empty());
-        assert!(result.scripts.is_empty());
+        assert!(
+            result.workspace_members.is_empty(),
+            "{:?}",
+            result.workspace_members
+        );
+        assert!(result.entry_points.is_empty(), "{:?}", result.entry_points);
+        assert!(result.scripts.is_empty(), "{:?}", result.scripts);
     }
 
     #[test]
@@ -714,12 +796,16 @@ mod tests {
         let manifest = ManifestFile::RuntimeTxt;
         let result = manifest.parse(&path).expect("Failed to parse runtime.txt");
 
-        assert!(result.names.is_empty());
+        assert!(result.names.is_empty(), "{:?}", result.names);
         assert!(result.version.is_none());
         assert_eq!(result.toolchain_version, Some("python-3.10.12".to_string()));
-        assert!(result.workspace_members.is_empty());
-        assert!(result.entry_points.is_empty());
-        assert!(result.scripts.is_empty());
+        assert!(
+            result.workspace_members.is_empty(),
+            "{:?}",
+            result.workspace_members
+        );
+        assert!(result.entry_points.is_empty(), "{:?}", result.entry_points);
+        assert!(result.scripts.is_empty(), "{:?}", result.scripts);
     }
 
     #[test]
@@ -747,60 +833,12 @@ mod tests {
         assert_eq!(result.version, Some("0.1.0".to_string()));
         assert_eq!(result.toolchain_version, Some("2021".to_string()));
         assert!(result.metadata.description.is_none());
-        assert!(result.metadata.authors.is_empty());
+        assert!(
+            result.metadata.authors.is_empty(),
+            "{:?}",
+            result.metadata.authors
+        );
         assert!(result.metadata.license.is_none());
-        assert!(result.entry_points.is_empty());
-    }
-}
-
-/// Convert ManifestFile to Language
-impl From<&ManifestFile> for Language {
-    fn from(manifest: &ManifestFile) -> Self {
-        match manifest {
-            ManifestFile::CargoToml => Language::Rust,
-            ManifestFile::PackageJson => Language::JavaScript,
-            ManifestFile::PyprojectToml
-            | ManifestFile::SetupPy
-            | ManifestFile::SetupCfg
-            | ManifestFile::RequirementsTxt
-            | ManifestFile::Pipfile
-            | ManifestFile::PythonVersion
-            | ManifestFile::RuntimeTxt
-            | ManifestFile::CondaYaml
-            | ManifestFile::EnvironmentYml => Language::Python,
-            ManifestFile::GoMod => Language::Go,
-            ManifestFile::PomXml
-            | ManifestFile::BuildGradle
-            | ManifestFile::BuildGradleKts
-            | ManifestFile::BuildSbt => Language::Java,
-            ManifestFile::Csproj | ManifestFile::Fsproj | ManifestFile::Sln => Language::CSharp,
-            ManifestFile::Gemfile => Language::Ruby,
-            ManifestFile::ComposerJson => Language::PHP,
-        }
-    }
-}
-
-/// Convert ManifestFile to PackageManager
-impl From<&ManifestFile> for PackageManager {
-    fn from(manifest: &ManifestFile) -> Self {
-        match manifest {
-            ManifestFile::CargoToml => PackageManager::Cargo,
-            ManifestFile::PackageJson => PackageManager::Npm, // Default, can be overridden by lockfile detection
-            ManifestFile::PyprojectToml => PackageManager::Poetry, // Modern Python, likely Poetry or similar
-            ManifestFile::SetupPy | ManifestFile::SetupCfg => PackageManager::Pip,
-            ManifestFile::RequirementsTxt => PackageManager::Pip,
-            ManifestFile::Pipfile => PackageManager::Pipenv,
-            ManifestFile::PythonVersion | ManifestFile::RuntimeTxt => PackageManager::Pip, // Version files, default to pip
-            ManifestFile::CondaYaml | ManifestFile::EnvironmentYml => PackageManager::Conda,
-            ManifestFile::GoMod => PackageManager::GoModules,
-            ManifestFile::PomXml => PackageManager::Maven,
-            ManifestFile::BuildGradle | ManifestFile::BuildGradleKts => PackageManager::Gradle,
-            ManifestFile::BuildSbt => PackageManager::Sbt,
-            ManifestFile::Csproj | ManifestFile::Fsproj | ManifestFile::Sln => {
-                PackageManager::Nuget
-            }
-            ManifestFile::Gemfile => PackageManager::Bundler,
-            ManifestFile::ComposerJson => PackageManager::Composer,
-        }
+        assert!(result.entry_points.is_empty(), "{:?}", result.entry_points);
     }
 }

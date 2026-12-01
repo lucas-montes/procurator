@@ -19,7 +19,7 @@ pub struct Analysis(Vec<RepoAnalysis>);
 
 impl From<ScanIter> for Analysis {
     fn from(scan: ScanIter) -> Self {
-        Self(Vec::from_iter(scan.map(RepoAnalysis::from)))
+        Self(scan.map(RepoAnalysis::from).collect())
     }
 }
 
@@ -216,6 +216,10 @@ impl From<&ExtractionContext<'_>> for DevTools {
 pub struct Checks(Vec<Check>);
 
 impl From<&ExtractionContext<'_>> for Checks {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one rule per kind of check, in one list"
+    )]
     fn from(ctx: &ExtractionContext<'_>) -> Self {
         let mut checks = Vec::new();
         let dependencies = extract_dependencies(ctx);
@@ -258,7 +262,7 @@ impl From<&ExtractionContext<'_>> for Checks {
                 // Create checks for each category
                 if !test_commands.is_empty() {
                     checks.push(create_check(
-                        format!("{}-test", job_name),
+                        format!("{job_name}-test"),
                         test_commands.join(" && "),
                         ctx,
                         &dependencies,
@@ -267,7 +271,7 @@ impl From<&ExtractionContext<'_>> for Checks {
                 }
                 if !lint_commands.is_empty() {
                     checks.push(create_check(
-                        format!("{}-lint", job_name),
+                        format!("{job_name}-lint"),
                         lint_commands.join(" && "),
                         ctx,
                         &dependencies,
@@ -276,7 +280,7 @@ impl From<&ExtractionContext<'_>> for Checks {
                 }
                 if !build_commands.is_empty() {
                     checks.push(create_check(
-                        format!("{}-build", job_name),
+                        format!("{job_name}-build"),
                         build_commands.join(" && "),
                         ctx,
                         &dependencies,
@@ -305,7 +309,7 @@ impl From<&ExtractionContext<'_>> for Checks {
                 ) {
                     checks.push(create_check(
                         target.clone(),
-                        format!("make {}", target),
+                        format!("make {target}"),
                         ctx,
                         &dependencies,
                         &services,
@@ -468,7 +472,7 @@ impl<'ec: 'a, 'a> From<&'ec Repo> for ExtractionContext<'a> {
 
         // Build extraction context
         Self {
-            repo: &repo,
+            repo,
             manifests: parsed_manifests,
             task_files: parsed_task_files,
             cicd: parsed_cicd,
@@ -477,7 +481,7 @@ impl<'ec: 'a, 'a> From<&'ec Repo> for ExtractionContext<'a> {
     }
 }
 
-/// Helper functions for extraction
+// Helper functions for extraction.
 
 /// Extract all system dependencies from context (deduplicated)
 fn extract_dependencies(ctx: &ExtractionContext<'_>) -> Dependencies {
@@ -709,16 +713,16 @@ impl Metadata {
         &self.version
     }
 
-    pub fn description(&self) -> &Option<String> {
-        &self.description
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
     }
 
     pub fn authors(&self) -> &Vec<String> {
         &self.authors
     }
 
-    pub fn license(&self) -> &Option<String> {
-        &self.license
+    pub fn license(&self) -> Option<&str> {
+        self.license.as_deref()
     }
 }
 
@@ -748,6 +752,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "fixture expectations read best inline"
+    )]
     fn test_rust_workspace_analysis() {
         let rust_project = fixtures_path().join("rust");
         let scan = Scan::from(rust_project.clone());
@@ -862,6 +870,10 @@ mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "fixture expectations read best inline"
+    )]
     fn test_js_python_monorepo_analysis() {
         let js_python_project = fixtures_path().join("js_and_python");
         let scan = Scan::from(js_python_project.clone());

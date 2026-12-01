@@ -26,7 +26,7 @@ pub enum CacheError {
 impl fmt::Display for CacheError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            CacheError::Io(err) => write!(f, "IO error: {}", err),
+            CacheError::Io(err) => write!(f, "IO error: {err}"),
             CacheError::NixCommandFailed { exit_code, stderr } => {
                 write!(
                     f,
@@ -35,7 +35,7 @@ impl fmt::Display for CacheError {
                     stderr.trim()
                 )
             }
-            CacheError::JsonParse(err) => write!(f, "Failed to parse JSON: {}", err),
+            CacheError::JsonParse(err) => write!(f, "Failed to parse JSON: {err}"),
             CacheError::NoCacheConfig => write!(f, "No cache URL configured in flake nixConfig"),
         }
     }
@@ -69,6 +69,10 @@ impl From<serde_json::Error> for CacheError {
 /// from the flake definition and returns the first URL found.
 ///
 /// Returns `Ok(None)` when the flake has no cache configured (not an error).
+///
+/// # Errors
+///
+/// When the flake cannot be evaluated.
 pub fn read_cache_url(repo_path: &Path) -> Result<Option<String>, CacheError> {
     // Try extra-substituters first (idiomatic for flake-specific caches)
     if let Some(url) = try_read_substituters(repo_path, "extra-substituters")? {
@@ -94,7 +98,7 @@ fn try_read_substituters(repo_path: &Path, attr: &str) -> Result<Option<String>,
         .arg("eval")
         .arg("-f")
         .arg(&flake_path)
-        .arg(format!("nixConfig.{}", attr))
+        .arg(format!("nixConfig.{attr}"))
         .arg("--json")
         .output()?;
 
@@ -117,7 +121,7 @@ mod tests {
     fn test_error_display() {
         let err = CacheError::NoCacheConfig;
         assert_eq!(
-            format!("{}", err),
+            format!("{err}"),
             "No cache URL configured in flake nixConfig"
         );
 
@@ -125,7 +129,7 @@ mod tests {
             exit_code: Some(1),
             stderr: "something went wrong".to_string(),
         };
-        let msg = format!("{}", err);
+        let msg = format!("{err}");
         assert!(msg.contains("something went wrong"));
     }
 }

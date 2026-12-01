@@ -44,7 +44,8 @@ const RESET: &str = "\x1b[0m";
 fn color_for(name: &str) -> &'static str {
     let mut hasher = DefaultHasher::new();
     name.hash(&mut hasher);
-    let idx = hasher.finish() as usize % COLORS.len();
+    let colors = u64::try_from(COLORS.len()).unwrap_or(1);
+    let idx = usize::try_from(hasher.finish() % colors).unwrap_or(0);
     COLORS[idx]
 }
 
@@ -149,7 +150,7 @@ pub enum LoggingError {
 impl fmt::Display for LoggingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoggingError::Io(e) => write!(f, "log I/O error: {}", e),
+            LoggingError::Io(e) => write!(f, "log I/O error: {e}"),
         }
     }
 }
@@ -189,8 +190,8 @@ impl LogWriter for TerminalWriter {
         let mut stderr = io::stderr().lock();
         for line in lines {
             match line.stream {
-                LogStream::Stdout => writeln!(stdout, "{}", line).map_err(LoggingError::Io)?,
-                LogStream::Stderr => writeln!(stderr, "{}", line).map_err(LoggingError::Io)?,
+                LogStream::Stdout => writeln!(stdout, "{line}").map_err(LoggingError::Io)?,
+                LogStream::Stderr => writeln!(stderr, "{line}").map_err(LoggingError::Io)?,
             }
         }
         Ok(())
@@ -222,7 +223,7 @@ impl FileWriter {
     pub fn new_file(dir: &Path) -> Result<fs::File, LoggingError> {
         fs::create_dir_all(dir)?;
         let ts = Utc::now().format("%Y-%m-%dT%H-%M-%SZ");
-        let path = dir.join(format!("{}.log", ts));
+        let path = dir.join(format!("{ts}.log"));
         Ok(fs::File::create(&path)?)
     }
 }
@@ -235,7 +236,7 @@ impl LogWriter for FileWriter {
                 self.current_file = FileWriter::new_file(self.dir.as_path())?;
             }
             let fl = FileLogLine::from(line);
-            writeln!(self.current_file, "{}", fl)?;
+            writeln!(self.current_file, "{fl}")?;
             self.line_count += 1;
         }
         Ok(())
