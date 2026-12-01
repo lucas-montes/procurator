@@ -192,7 +192,7 @@ This plan takes over these system-model tasks:
     - **Dev cluster:** `app.nix` is a format 2 system with a health check; the test also checks the ingress by host, repohub's health, request count, service page and map. Passes with KVM (`../dev/local-dev.md` §3).
     - **Found by it:** a service's own tools shadowed the health script's (busybox `logger` has no `--journald`), so no result was ever recorded: the script now calls its tools by store path (`nix/lib/system/vm.nix`). The worker now puts cloud-hypervisor's stderr in its error.
 
-- [ ] T12: `Validation and cleanup` (status:in-progress)
+- [x] T12: `Validation and cleanup` (status:done 2026-12-01)
   - Scope: every task's checks, context matching the code, unused code removed.
   - Evidence (2026-12-01):
     - **Tests:** every crate passes, `autonix` included (46): its 7 failures were a real bug, `Scan` walked directories in `read_dir` order; entries are now sorted (`autonix/src/repo/scan.rs`) and the tests expect path order.
@@ -200,4 +200,4 @@ This plan takes over these system-model tasks:
     - **`rust-lints` check:** it ran cargo in the sandbox without crates and could never pass; it now uses naersk's clippy mode (vendored from Cargo.lock) with `cargo fmt --check` first. Passes.
     - **Compatibility:** code must build with nixpkgs' rustc (1.99): `Option::map_or_default` (1.100) is not used.
     - **Flake checks:** all fast checks, `system-release`, `vm-eval`, `rust-lints` pass; `nixos-dev-cluster` passes with KVM.
-    - **Open:** `context/decisions/`, `context/dev/` and `dev/*.toml` are untracked; the user decides whether to add them.
+    - **Committed:** decision records, `context/dev/` and `dev/*.toml` (6516688, f86e1a9).

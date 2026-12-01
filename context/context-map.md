@@ -100,8 +100,7 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
   - **Done:** T16 and T17 (smaller VM images).
   - **How to run things by hand:** `dev/local-dev.md`.
 - **Plan:** `plans/observability-ui.md` (the user, 2026-12-01: "make everything" in `specs/observability-ui.md`, format 2 first)
-  - **Done:** T01–T11 (live on dev-worker-2 and in the dev cluster with KVM).
-  - **Left:** T12 closes once the user decides on the untracked `context/decisions/`, `context/dev/`, `dev/*.toml`; everything else is green.
+  - **Done:** T01–T12 (live on dev-worker-2 and in the dev cluster with KVM).
 - **Plan:** `plans/ci-service.md`
   - **Done:** T01–T09 and T11–T14.
   - **Blocked:** T10, VM isolation, waiting on approval of `specs/ci-isolation.md`.

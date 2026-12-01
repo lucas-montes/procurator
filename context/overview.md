@@ -2,7 +2,7 @@
 
 ## Current focus
 - **System model** (spec `specs/system-model.md`, plan
-  `plans/system-model.md`, designed 2026-11-23, not started): describe a
+  `plans/system-model.md`, designed 2026-11-23, in progress): describe a
   whole system in Nix with C4 vocabulary (people, external systems,
   containers, components, relationships, per-environment nodes), compile it
   to VMs and a release JSON, and have the control plane place the VMs on
@@ -15,8 +15,9 @@
   virtio serial (`procurator.vm.volumes`), resources
   (`procurator.vm.cpus`/`memoryMiB`), the cloud-hypervisor call as data
   (`vm.hypervisor`, `hypervisor.json`) and a generated launcher
-  (`vm.runner`). T01–T02 done; the worker does not yet boot store images,
-  attach volumes or read `hypervisor.json` (T10).
+  (`vm.runner`). Done: T01, T02, T06, T07, T10 (worker store disk and
+  volumes), T16, T17; open: placement (T08), CP persistence (T09), `pcr cp`
+  (T11), dev bundle (T12), dev cluster (T13), dogfooding (T14).
 - **CI service** (`ci_service/`, spec `specs/ci-service.md`, plan
   `plans/ci-service.md`): spec build steps 1–8 done (2026-11-15 → 11-16).
   Hexagonal service that evaluates every flake check with `nix-eval-jobs`,
