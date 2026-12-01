@@ -24,14 +24,21 @@ let
     }) cfg.workers
     else cfg.workersAddr;
 
-  configFile = pkgs.writeText "procurator-control-plane-config.json" (builtins.toJSON {
+  # Why the filter: TOML has no null, and a worker's addr is optional.
+  configFile = (pkgs.formats.toml { }).generate "procurator-control-plane.toml" ({
     hostname = cfg.hostname;
     addr = cfg.addr;
-    workers = derivedWorkers;
+    workers = map (filterAttrs (_: v: v != null)) derivedWorkers;
     role = {
       Master = {
         peers_addr = derivedPeers;
       };
+    };
+  }
+  // optionalAttrs (cfg.metrics.enable) {
+    metrics = {
+      inherit (cfg.metrics) database;
+      retention = map (t: { resolution_secs = t.resolutionSecs; keep_secs = t.keepSecs; }) cfg.metrics.retention;
     };
   });
 in {
@@ -56,6 +63,25 @@ in {
       type = types.str;
       example = "0.0.0.0:8080";
       description = "Address and port for the control plane to bind to.";
+    };
+
+    metrics = {
+      enable = mkEnableOption "metric history (heartbeat rollups, generations, VM events) in its own SQLite file";
+      database = mkOption {
+        type = types.str;
+        default = "/var/lib/procurator-control-plane/metrics.sqlite";
+        description = "The metrics database file.";
+      };
+      retention = mkOption {
+        type = types.listOf (types.submodule {
+          options = {
+            resolutionSecs = mkOption { type = types.ints.positive; description = "One point per this many seconds."; };
+            keepSecs = mkOption { type = types.ints.positive; description = "How long points of this resolution are kept."; };
+          };
+        });
+        example = literalExpression "[ { resolutionSecs = 60; keepSecs = 604800; } { resolutionSecs = 3600; keepSecs = 7776000; } ]";
+        description = "One tier per resolution. Reads use the finest tier that covers the asked range.";
+      };
     };
 
     peers = mkOption {

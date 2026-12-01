@@ -33,6 +33,7 @@ async fn main() {
         Vec::new(),
         declared,
         std::time::Duration::from_millis(config.state_log_interval_millis().get()),
+        config.metrics(),
     )
     .await;
 }

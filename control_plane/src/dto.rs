@@ -13,6 +13,7 @@ use tokio::sync::{
 };
 
 use super::{
+    metrics::{HostSample, VmSample},
     registry::WorkerId,
     scheduler::ScheduleError,
     store::{DesiredEntry, Generation, VmKey, WorkerAssignment},
@@ -20,12 +21,16 @@ use super::{
 
 /// Heartbeat report from one worker, already mapped from the wire `pushData`
 /// payload by the server (T04).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ObservedReport {
     worker_id: WorkerId,
     observed_generation: u64,
     running: Vec<VmKey>,
     healthy: bool,
+    /// Each VM's status, IP and counters (empty from old workers).
+    vms: Vec<VmSample>,
+    /// The worker's host.
+    host: HostSample,
 }
 
 impl ObservedReport {
@@ -42,7 +47,29 @@ impl ObservedReport {
             observed_generation,
             running,
             healthy,
+            vms: Vec::new(),
+            host: HostSample::default(),
         }
+    }
+
+    /// The same report with what the worker measured.
+    #[must_use]
+    pub fn with_samples(mut self, vms: Vec<VmSample>, host: HostSample) -> Self {
+        self.vms = vms;
+        self.host = host;
+        self
+    }
+
+    /// Each VM's status, IP and counters.
+    #[must_use]
+    pub fn vms(&self) -> &[VmSample] {
+        &self.vms
+    }
+
+    /// The worker's host.
+    #[must_use]
+    pub fn host(&self) -> HostSample {
+        self.host
     }
 
     /// Borrows the reporting worker id.
@@ -71,7 +98,7 @@ impl ObservedReport {
 }
 
 /// Per-worker status view for cluster snapshots.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct WorkerStatusView {
     worker_id: WorkerId,
     labels: Vec<String>,
@@ -126,8 +153,6 @@ impl WorkerStatusView {
 
     /// Borrows the desired VM keys for the active generation.
     #[must_use]
-    // Pull-domain read API: covered by unit tests; reserved for CLI views.
-    #[allow(dead_code)]
     pub fn desired(&self) -> &[VmKey] {
         &self.desired
     }
@@ -148,7 +173,7 @@ impl WorkerStatusView {
 }
 
 /// Cluster-wide status snapshot served to read-only clients.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClusterSnapshot {
     generation: Option<Generation>,
     commit: String,
@@ -156,6 +181,8 @@ pub struct ClusterSnapshot {
     total_workers: u32,
     up_to_date_workers: u32,
     workers: Vec<WorkerStatusView>,
+    /// The repo and CI run that deployed the active generation, when the CI did.
+    origin: Option<(String, i64)>,
 }
 
 impl ClusterSnapshot {
@@ -176,7 +203,23 @@ impl ClusterSnapshot {
             total_workers,
             up_to_date_workers,
             workers,
+            origin: None,
         }
+    }
+
+    /// Adds the repo and CI run that deployed the generation.
+    #[must_use]
+    pub fn with_origin(mut self, origin: Option<(String, i64)>) -> Self {
+        self.origin = origin;
+        self
+    }
+
+    /// The repo and CI run that deployed the generation, when the CI did.
+    #[must_use]
+    pub fn origin(&self) -> Option<(&str, i64)> {
+        self.origin
+            .as_ref()
+            .map(|(repo, run)| (repo.as_str(), *run))
     }
 
     /// Returns the active generation, if anything was published.
@@ -193,8 +236,6 @@ impl ClusterSnapshot {
 
     /// Borrows the active intent hash (empty when nothing published).
     #[must_use]
-    // Pull-domain read API: covered by unit tests; reserved for CLI views.
-    #[allow(dead_code)]
     pub fn intent_hash(&self) -> &str {
         &self.intent_hash
     }
@@ -291,7 +332,7 @@ pub enum NodeEvent {
 }
 
 /// Typed replies, one per event variant in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum NodeReply {
     /// New active generation after a publish.
     Published(Generation),

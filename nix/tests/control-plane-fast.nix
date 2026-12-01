@@ -1,7 +1,7 @@
 # Fast test for the control-plane NixOS module — pure eval, no NixOS build.
 #
 # Validates:
-#   1. Explicit workersAddr/peersAddr flow into the generated JSON
+#   1. Explicit workersAddr/peersAddr flow into the generated TOML
 #      and ExecStart points at bin/control_plane
 #   2. Cluster-ref workers resolve deployment.addr + labels
 #   3. Unknown worker name in `workers` fails assertions (fail-fast)
@@ -66,7 +66,8 @@ let
     && assertEq "addr" explicitJson.addr "0.0.0.0:8080"
     && assertEq "workers" explicitJson.workers [
       { id = "w1"; addr = "192.168.1.11:9080"; labels = [ "gpu" ]; }
-      { id = "w2"; addr = null; labels = []; }
+      # addr is optional; TOML has no null, so it is left out
+      { id = "w2"; labels = []; }
     ]
     && assertEq "peers_addr" explicitJson.role.Master.peers_addr [ "192.168.1.10:8080" ];
 

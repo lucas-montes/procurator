@@ -5,8 +5,10 @@
 //! before the rest of the config is validated, so that validation errors are
 //! already written in the chosen format. Shape:
 //!
-//! ```json
-//! "log": { "format": "json", "file": { "path": "/var/log/cp.log", "rotation": "daily" } }
+//! ```toml
+//! [log]
+//! format = "json"
+//! file = { path = "/var/log/cp.log", rotation = "daily" }
 //! ```
 //!
 //! Convention lines (see `context/specs/log-events.md`) require the JSON
@@ -67,9 +69,9 @@ struct Envelope {
 /// guard must stay alive for the whole process.
 #[must_use]
 pub fn init(config_path: &Path, default_filter: &str) -> Option<WorkerGuard> {
-    let envelope: Envelope = std::fs::read(config_path)
+    let envelope: Envelope = std::fs::read_to_string(config_path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|text| toml::from_str(&text).ok())
         .unwrap_or_default();
     let config = envelope.log;
 

@@ -121,6 +121,6 @@ mod tests {
     #[test]
     fn maps_empty_entries_to_empty_grouping() {
         let grouped = explicit_map(Vec::new(), &[worker_id("w1")]).expect("empty input must map");
-        assert!(grouped.is_empty());
+        assert!(grouped.is_empty(), "{grouped:?}");
     }
 }

@@ -360,7 +360,7 @@ mod tests {
 
         let assignment = store.assignment_for(&worker_id("w1"), 0);
         assert_eq!(assignment, WorkerAssignment::new(None, Vec::new()));
-        assert!(assignment.is_empty());
+        assert!(assignment.is_empty(), "{assignment:?}");
     }
 
     #[test]

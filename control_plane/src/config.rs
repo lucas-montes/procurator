@@ -1,6 +1,6 @@
 //! Control-plane startup configuration with Nix-declared worker inventory.
 //!
-//! The JSON file is rendered by `nix/modules/control-plane.nix`. The `workers`
+//! The TOML file is rendered by `nix/modules/control-plane.nix`. The `workers`
 //! array carries the deterministic worker inventory (see
 //! `crate::registry::DeclaredWorker`); it is validated fail-fast at startup,
 //! mirroring `worker/src/config.rs`. Unknown keys (e.g. the `role` envelope)
@@ -17,12 +17,13 @@ use std::{
 
 use serde::Deserialize;
 
+use super::metrics::MetricsConfig;
 use super::registry::{DeclaredWorker, RegistryError, WorkerId};
 
 /// One Nix-declared worker.
 ///
-/// Serialized as `{ "id": "...", "addr": "...", "labels": [...] }`; `addr`
-/// and `labels` are optional. `addr` is informational only in pull mode (see
+/// One `[[workers]]` table: `id = "..."`, optional `addr = "..."` and
+/// `labels = [...]`. `addr` is informational only in pull mode (see
 /// `DeclaredWorker`), kept for logs, status views, and a future push
 /// transport.
 #[derive(Debug, Clone, Deserialize)]
@@ -68,6 +69,9 @@ pub struct Config {
     /// Period of the state log lines (see `context/specs/log-events.md`).
     #[serde(default = "default_state_log_interval_millis")]
     state_log_interval_millis: std::num::NonZeroU64,
+    /// Metric history (`src/metrics/`); none: no history is kept.
+    #[serde(default)]
+    metrics: Option<MetricsConfig>,
 }
 
 impl Config {
@@ -87,6 +91,10 @@ impl Config {
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
+    #[must_use]
+    pub fn metrics(&self) -> Option<&MetricsConfig> {
+        self.metrics.as_ref()
+    }
 }
 
 fn default_state_log_interval_millis() -> std::num::NonZeroU64 {
@@ -94,7 +102,7 @@ fn default_state_log_interval_millis() -> std::num::NonZeroU64 {
 }
 
 impl Config {
-    /// Loads, parses, and validates the JSON config file, exiting the
+    /// Loads, parses, and validates the TOML config file, exiting the
     /// process with a logged error on any failure (fail-fast startup).
     pub fn from_file(path: impl AsRef<Path> + std::fmt::Debug) -> Self {
         Self::read(&path).unwrap_or_else(|e| {
@@ -103,18 +111,19 @@ impl Config {
         })
     }
 
-    /// Loads, parses, and validates the JSON config file.
+    /// Loads, parses, and validates the TOML config file.
     /// Why: an embedding process (the monolith) reports the error itself
     /// instead of being exited.
     ///
     /// # Errors
     ///
-    /// When the file is unreadable, not the config's JSON, or invalid.
+    /// When the file is unreadable, not the config's TOML, or invalid.
     pub fn read(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
-        let contents = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let contents =
+            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let config: Self =
-            serde_json::from_slice(&contents).map_err(|e| format!("{}: {e}", path.display()))?;
+            toml::from_str(&contents).map_err(|e| format!("{}: {e}", path.display()))?;
         config
             .validate()
             .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -156,6 +165,9 @@ impl Config {
             }
             seen.push(&entry.id);
         }
+        if let Some(metrics) = &self.metrics {
+            metrics.validate().map_err(ConfigError::Metrics)?;
+        }
         Ok(())
     }
 }
@@ -169,12 +181,15 @@ enum ConfigError {
     EmptyWorkerId,
     /// A worker id was declared more than once.
     DuplicateWorkerId(String),
+    /// `[metrics]` is invalid.
+    Metrics(String),
 }
 
 impl Display for ConfigError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyHostname => f.write_str("hostname must not be empty"),
+            Self::Metrics(reason) => f.write_str(reason),
             Self::EmptyWorkerId => f.write_str("worker id must not be empty"),
             Self::DuplicateWorkerId(id) => {
                 write!(f, "worker id is declared more than once: {id}")
@@ -189,20 +204,16 @@ impl std::error::Error for ConfigError {}
 mod tests {
     use super::Config;
 
-    fn config_json(workers_fragment: &str) -> String {
+    /// A config with the `role` envelope the NixOS module writes, then the
+    /// `[[workers]]` tables in `workers`.
+    fn config_toml(workers: &str) -> String {
         format!(
-            r#"{{
-                "hostname": "cp-1",
-                "addr": "127.0.0.1:5000",
-                "role": {{ "Master": {{ "peers_addr": [] }} }},
-                "workers": {workers_fragment}
-            }}"#,
+            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\n\n{workers}\n[role.Master]\npeers_addr = []\n"
         )
     }
 
-    fn parse(workers_fragment: &str) -> Config {
-        let config: Config =
-            serde_json::from_str(&config_json(workers_fragment)).expect("test config must parse");
+    fn parse(workers: &str) -> Config {
+        let config: Config = toml::from_str(&config_toml(workers)).expect("test config must parse");
         config.validate().expect("test config must validate");
         config
     }
@@ -210,10 +221,15 @@ mod tests {
     #[test]
     fn parses_workers_with_optional_fields() {
         let config = parse(
-            r#"[
-                { "id": "w1", "addr": "192.168.1.11:8080", "labels": ["gpu"] },
-                { "id": "w2" }
-            ]"#,
+            r#"
+[[workers]]
+id = "w1"
+addr = "192.168.1.11:8080"
+labels = ["gpu"]
+
+[[workers]]
+id = "w2"
+"#,
         );
 
         assert_eq!(config.hostname, "cp-1");
@@ -230,23 +246,18 @@ mod tests {
 
     #[test]
     fn tolerates_missing_workers_key() {
-        let config: Config =
-            serde_json::from_str(r#"{"hostname": "cp-1", "addr": "127.0.0.1:5000"}"#)
-                .expect("config without workers must parse");
-        assert!(config.workers.is_empty());
-        assert!(
-            config
-                .declared_workers()
-                .expect("empty inventory")
-                .is_empty()
-        );
+        let config: Config = toml::from_str("hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\n")
+            .expect("config without workers must parse");
+        assert_eq!(config.workers.len(), 0);
+        assert_eq!(config.declared_workers().expect("empty inventory"), []);
     }
 
     #[test]
     fn rejects_duplicate_worker_ids() {
-        let config: Config =
-            serde_json::from_str(&config_json(r#"[{ "id": "w1" }, { "id": "w1" }]"#))
-                .expect("duplicate config still parses as JSON");
+        let config: Config = toml::from_str(&config_toml(
+            "[[workers]]\nid = \"w1\"\n\n[[workers]]\nid = \"w1\"\n",
+        ))
+        .expect("duplicate config still parses as TOML");
 
         let err = format!("{}", config.validate().expect_err("duplicates must fail"));
         assert!(err.contains("w1"), "unexpected error: {err}");
@@ -254,15 +265,15 @@ mod tests {
         let err = config
             .declared_workers()
             .expect_err("duplicates must fail conversion");
-        assert_eq!(format!("{err}"), "worker id is already declared: w1",);
+        assert_eq!(format!("{err}"), "worker id is already declared: w1");
     }
 
     #[test]
     fn rejects_empty_worker_ids() {
-        for id in [String::new(), "   ".to_string()] {
-            let fragment = format!(r#"[{{ "id": {id:?} }}]"#);
-            let config: Config = serde_json::from_str(&config_json(&fragment))
-                .expect("blank-id config still parses as JSON");
+        for id in ["", "   "] {
+            let workers = format!("[[workers]]\nid = {id:?}\n");
+            let config: Config = toml::from_str(&config_toml(&workers))
+                .expect("blank-id config still parses as TOML");
             assert!(
                 config.validate().is_err(),
                 "blank id must fail validation: {id:?}"
@@ -277,8 +288,8 @@ mod tests {
     #[test]
     fn rejects_empty_hostname() {
         let config: Config =
-            serde_json::from_str(r#"{"hostname": "  ", "addr": "127.0.0.1:5000", "workers": []}"#)
-                .expect("blank-hostname config still parses as JSON");
+            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nworkers = []\n")
+                .expect("blank-hostname config still parses as TOML");
         let err = format!(
             "{}",
             config.validate().expect_err("blank hostname must fail")

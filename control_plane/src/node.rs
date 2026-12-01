@@ -17,6 +17,7 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
+use crate::metrics::{HealthSample, Recorder, VmSample};
 use crate::{
     dto::{
         ClusterSnapshot, NodeError, NodeEvent, NodeMessage, NodeReply, ObservedReport,
@@ -254,7 +255,17 @@ impl NodeState {
                         active.intent_hash.clone(),
                     )
                 });
+        let origin = self
+            .deployed
+            .as_ref()
+            .map(|deployed| (deployed.repo.clone(), deployed.run));
         ClusterSnapshot::new(generation, commit, intent_hash, total, up_to_date, workers)
+            .with_origin(origin)
+    }
+
+    /// The active generation's number, if any.
+    fn active_generation(&self) -> Option<u64> {
+        self.active.as_ref().map(|active| active.generation.value())
     }
 
     /// Writes the `cluster` and per-worker `desired` state lines (see
@@ -264,12 +275,19 @@ impl NodeState {
         let (generation, commit) = self.active.as_ref().map_or((0, ""), |active| {
             (active.generation.value(), active.commit.as_str())
         });
+        // The repo and CI run that deployed it; "" and 0 when none did.
+        let (repo, run) = self
+            .deployed
+            .as_ref()
+            .map_or(("", 0), |deployed| (deployed.repo.as_str(), deployed.run));
         tracing::info!(
             log.schema = 1_u64,
             log.event = "state",
             scope = "cluster",
             generation,
             commit,
+            repo,
+            run,
             count = u64::try_from(known.len()).unwrap_or(u64::MAX),
             "state"
         );
@@ -348,6 +366,8 @@ pub struct Node {
     /// Period of the state lines written even when nothing changes, so a
     /// log reader can rebuild the state from a short window.
     state_log_interval: Duration,
+    /// The metrics module, when the config has `[metrics]`.
+    recorder: Option<Recorder>,
 }
 
 impl Node {
@@ -364,6 +384,7 @@ impl Node {
             peers_addr,
             state: NodeState::new(declared),
             state_log_interval: Duration::from_secs(10),
+            recorder: None,
         }
     }
 
@@ -371,6 +392,13 @@ impl Node {
     #[must_use]
     pub fn with_state_log_interval(mut self, period: Duration) -> Self {
         self.state_log_interval = period;
+        self
+    }
+
+    /// Hands heartbeats, generations and VM events to the metrics module.
+    #[must_use]
+    pub fn with_recorder(mut self, recorder: Recorder) -> Self {
+        self.recorder = Some(recorder);
         self
     }
 
@@ -405,20 +433,42 @@ impl Node {
                 generation,
                 intent_hash,
                 entries,
-            } => self
-                .state
-                .publish(&commit, generation, &intent_hash, entries)
-                .map(NodeReply::Published),
+            } => {
+                let before = self.state.active_generation();
+                let published = self
+                    .state
+                    .publish(&commit, generation, &intent_hash, entries)?;
+                if before != Some(published.value())
+                    && let Some(recorder) = &self.recorder
+                {
+                    recorder.generation(published.value(), None, None, &commit, &intent_hash);
+                }
+                Ok(NodeReply::Published(published))
+            }
             NodeEvent::Deploy {
                 repo,
                 run,
                 commit,
                 intent_hash,
                 entries,
-            } => self
-                .state
-                .deploy(&repo, run, &commit, &intent_hash, entries)
-                .map(NodeReply::Published),
+            } => {
+                let before = self.state.active_generation();
+                let published = self
+                    .state
+                    .deploy(&repo, run, &commit, &intent_hash, entries)?;
+                if before != Some(published.value())
+                    && let Some(recorder) = &self.recorder
+                {
+                    recorder.generation(
+                        published.value(),
+                        Some(&repo),
+                        Some(run),
+                        &commit,
+                        &intent_hash,
+                    );
+                }
+                Ok(NodeReply::Published(published))
+            }
             NodeEvent::GetAssignment {
                 worker_id,
                 last_seen_generation,
@@ -426,6 +476,9 @@ impl Node {
                 self.state.assignment(&worker_id, last_seen_generation),
             )),
             NodeEvent::PushData { report } => {
+                if let Some(recorder) = &self.recorder {
+                    self.record(recorder, &report);
+                }
                 self.state.observe(report);
                 Ok(NodeReply::Observed)
             }
@@ -434,6 +487,70 @@ impl Node {
                 Ok(NodeReply::Worker(self.state.worker_snapshot(&worker_id)))
             }
         }
+    }
+
+    /// Hands a heartbeat to the metrics module, with an event for each VM
+    /// whose status changed since the worker's previous heartbeat.
+    fn record(&self, recorder: &Recorder, report: &ObservedReport) {
+        let worker = report.worker_id().as_str();
+        let generation = self.state.active_generation();
+        let previous = self.state.reports.get(report.worker_id());
+        if previous.is_none() {
+            recorder.event("worker_seen", worker, None, generation, None);
+        }
+        let was = |key: &str| {
+            previous.and_then(|p| {
+                p.vms()
+                    .iter()
+                    .find(|vm| vm.key() == key)
+                    .map(VmSample::status)
+            })
+        };
+        for vm in report.vms() {
+            let kind = match (was(vm.key()), vm.status()) {
+                (None, "running") => Some("vm_started"),
+                (Some("running") | None, "failed") => Some("vm_failed"),
+                (Some(before), "running") if before != "running" => Some("vm_recovered"),
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                recorder.event(kind, worker, Some(vm.key()), generation, None);
+            }
+            for health in vm.health() {
+                let before = previous.and_then(|p| {
+                    p.vms()
+                        .iter()
+                        .find(|old| old.key() == vm.key())
+                        .and_then(|old| {
+                            old.health()
+                                .iter()
+                                .find(|h| h.service() == health.service())
+                        })
+                        .map(HealthSample::status)
+                });
+                let kind = match (before, health.status()) {
+                    (Some("failing"), "failing") => None,
+                    (_, "failing") => Some("health_failing"),
+                    (Some("failing"), "passing") => Some("health_recovered"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    // The detail names the service: one VM runs several.
+                    let detail = format!("{}: {}", health.service(), health.output());
+                    recorder.event(kind, worker, Some(vm.key()), generation, Some(&detail));
+                }
+            }
+        }
+        if let Some(previous) = previous {
+            for gone in previous
+                .vms()
+                .iter()
+                .filter(|old| !report.vms().iter().any(|vm| vm.key() == old.key()))
+            {
+                recorder.event("vm_gone", worker, Some(gone.key()), generation, None);
+            }
+        }
+        recorder.heartbeat(worker, report.host(), report.vms());
     }
 }
 
@@ -491,11 +608,11 @@ mod tests {
 
         let w2 = state.assignment(&worker_id("w2"), 0);
         assert_eq!(w2.generation(), Some(Generation::new(1)));
-        assert!(w2.is_empty());
+        assert!(w2.is_empty(), "{w2:?}");
 
         let ghost = state.assignment(&worker_id("ghost"), 0);
         assert_eq!(ghost.generation(), Some(Generation::new(1)));
-        assert!(ghost.is_empty());
+        assert!(ghost.is_empty(), "{ghost:?}");
     }
 
     #[test]
@@ -512,7 +629,11 @@ mod tests {
 
         let second = state.deploy("lucas/app", 2, "def", "intent-2", vec![entry("vm-b", "w2")]);
         assert_eq!(second, Ok(Generation::new(2)));
-        assert!(state.assignment(&worker_id("w1"), 0).is_empty());
+        assert!(
+            state.assignment(&worker_id("w1"), 0).is_empty(),
+            "{:?}",
+            state.assignment(&worker_id("w1"), 0)
+        );
         assert_eq!(
             state.assignment(&worker_id("w2"), 0).into_keys(),
             vec![key("vm-b")]
@@ -771,5 +892,122 @@ mod tests {
 
         drop(messenger);
         task.await.expect("node task must exit when senders drop");
+    }
+
+    /// VM `all` with `status`, db's check `health`, `served` requests.
+    fn sample(status: &str, health: &str, served: u64) -> crate::metrics::VmSample {
+        use crate::metrics::{EndpointSample, HealthSample, VmSample};
+
+        VmSample::new(
+            String::from("all"),
+            String::from(status),
+            String::from("10.0.0.2"),
+        )
+        .with_guest(
+            vec![HealthSample::new(
+                String::from("db"),
+                String::from(health),
+                0,
+                0,
+                String::from("no response"),
+            )],
+            vec![EndpointSample::new(
+                String::from("/health"),
+                served,
+                0,
+                1,
+                9,
+                4,
+            )],
+        )
+    }
+
+    #[tokio::test]
+    async fn heartbeats_generations_and_vm_changes_reach_the_metrics_store() {
+        use crate::dto::NodeMessenger;
+        use crate::metrics::{HostSample, Recorder, Store, Tier};
+
+        let store = Store::in_memory(vec![Tier::new(60, 600)]).await.unwrap();
+        let (tx, rx) = channel(8);
+        let node = Node::new(rx, Vec::new(), vec![declared("w1")])
+            .with_recorder(Recorder::spawn(store.clone()));
+        let task = tokio::spawn(node.run());
+        let messenger = NodeMessenger::from(tx);
+
+        messenger
+            .request(NodeEvent::Deploy {
+                repo: String::from("dev/shop"),
+                run: 4,
+                commit: String::from("abc"),
+                intent_hash: String::from("/nix/store/r"),
+                entries: vec![entry("all", "w1")],
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let host = HostSample::new(4096, 2048, 0.5, 2);
+        for (status, health, served) in [("running", "passing", 3), ("failed", "failing", 5)] {
+            let vm = sample(status, health, served);
+            messenger
+                .request(NodeEvent::PushData {
+                    report: ObservedReport::new(worker_id("w1"), 1, vec![key("all")], true)
+                        .with_samples(vec![vm], host),
+                })
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let snapshot = match messenger
+            .request(NodeEvent::GetClusterStatus)
+            .await
+            .unwrap()
+        {
+            Ok(NodeReply::Cluster(snapshot)) => snapshot,
+            other => panic!("unexpected status reply: {other:?}"),
+        };
+        assert_eq!(snapshot.generation().map(Generation::value), Some(1));
+        assert_eq!(snapshot.origin(), Some(("dev/shop", 4)));
+        let worker = &snapshot.workers()[0];
+        assert_eq!(worker.desired()[0].as_str(), "all");
+        let report = worker.reported().unwrap();
+        assert_eq!(report.vms()[0].status(), "failed");
+        assert_eq!(report.host().cpus(), 2);
+
+        // The recorder writes off the node's loop; give it a moment.
+        let mut kinds = Vec::new();
+        for _ in 0..50 {
+            kinds = store
+                .events(0, 10)
+                .await
+                .unwrap()
+                .iter()
+                .map(|event| event.kind().to_owned())
+                .collect();
+            if kinds.len() >= 4 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            kinds,
+            ["worker_seen", "vm_started", "vm_failed", "health_failing"]
+        );
+        // One bucket: the last heartbeat's counters win.
+        let requests = store
+            .request_series("w1", "all", 0, i64::MAX / 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .map(crate::metrics::RequestPoint::requests)
+                .collect::<Vec<_>>(),
+            [5]
+        );
+        let generations = store.generations(10).await.unwrap();
+        assert_eq!(generations[0].run(), Some(4));
+
+        drop(messenger);
+        task.await.unwrap();
     }
 }

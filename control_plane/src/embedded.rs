@@ -12,6 +12,7 @@ use tokio::sync::mpsc::channel;
 
 use crate::config::Config;
 use crate::dto::{NodeEvent, NodeMessenger, NodeReply};
+use crate::metrics::{Recorder, Store};
 use crate::node::Node;
 use crate::registry::WorkerId;
 use crate::server::Server;
@@ -20,7 +21,8 @@ use crate::store::{DesiredEntry, VmKey};
 /// Messages queued between the publisher, the server and the node.
 const CHANNEL: usize = 100;
 /// The worker overwrites the disk path and serial; these only satisfy CH.
-const DISK_TYPE: &str = "raw";
+// Why "Raw": the variant name Cloud Hypervisor's API takes.
+const DISK_TYPE: &str = "Raw";
 const CONSOLE_OFF: &str = "Off";
 
 /// Why a deployment was not published.
@@ -35,6 +37,47 @@ impl fmt::Display for PublishError {
 
 impl std::error::Error for PublishError {}
 
+/// One disk of a release VM (format 2), as the worker prepares it
+/// (`DiskConfig` in `ch.capnp`).
+#[derive(Debug, Clone, Copy)]
+pub struct ImageDisk<'a> {
+    role: &'a str,
+    path: &'a str,
+    readonly: bool,
+    serial: &'a str,
+    size_mib: u64,
+}
+
+impl<'a> ImageDisk<'a> {
+    /// `role` is `store` (attached in place, read-only), `root` (copied) or
+    /// `volume` (kept by the worker, found by `serial`, `size_mib` when new).
+    #[must_use]
+    pub fn new(
+        role: &'a str,
+        path: &'a str,
+        readonly: bool,
+        serial: &'a str,
+        size_mib: u64,
+    ) -> Self {
+        Self {
+            role,
+            path,
+            readonly,
+            serial,
+            size_mib,
+        }
+    }
+}
+
+/// The disks of a VM image.
+#[derive(Debug, Clone, Copy)]
+enum Disks<'a> {
+    /// Format 1: a raw image the worker copies.
+    Root(&'a str),
+    /// Format 2: a store image and volumes.
+    Listed(&'a [ImageDisk<'a>]),
+}
+
 /// What a worker boots for one VM: Cloud Hypervisor direct kernel boot from
 /// store paths the worker has locally.
 #[derive(Debug, Clone, Copy)]
@@ -42,9 +85,30 @@ pub struct VmImage<'a> {
     kernel: &'a str,
     initramfs: &'a str,
     cmdline: &'a str,
-    disk: &'a str,
+    disks: Disks<'a>,
     cpus: u32,
     memory_bytes: u64,
+    routes: &'a [IngressRoute<'a>],
+}
+
+/// One route of the worker's ingress to a VM: requests for
+/// `<host>.<ingress domain>` go to `port` on the VM, counted for `service`.
+#[derive(Debug, Clone, Copy)]
+pub struct IngressRoute<'a> {
+    host: &'a str,
+    service: &'a str,
+    port: u16,
+}
+
+impl<'a> IngressRoute<'a> {
+    #[must_use]
+    pub fn new(host: &'a str, service: &'a str, port: u16) -> Self {
+        Self {
+            host,
+            service,
+            port,
+        }
+    }
 }
 
 impl<'a> VmImage<'a> {
@@ -56,9 +120,30 @@ impl<'a> VmImage<'a> {
             kernel,
             initramfs,
             cmdline,
-            disk,
+            disks: Disks::Root(disk),
             cpus: 1,
             memory_bytes: 1 << 30,
+            routes: &[],
+        }
+    }
+
+    /// A one-CPU, 1 GiB release VM (format 2) booting `kernel` and
+    /// `initramfs` with `cmdline`, from a store image and volumes.
+    #[must_use]
+    pub fn with_disks(
+        kernel: &'a str,
+        initramfs: &'a str,
+        cmdline: &'a str,
+        disks: &'a [ImageDisk<'a>],
+    ) -> Self {
+        Self {
+            kernel,
+            initramfs,
+            cmdline,
+            disks: Disks::Listed(disks),
+            cpus: 1,
+            memory_bytes: 1 << 30,
+            routes: &[],
         }
     }
 
@@ -67,6 +152,13 @@ impl<'a> VmImage<'a> {
     pub fn with_resources(mut self, cpus: u32, memory_bytes: u64) -> Self {
         self.cpus = cpus;
         self.memory_bytes = memory_bytes;
+        self
+    }
+
+    /// The same image, reachable through the worker's ingress at `routes`.
+    #[must_use]
+    pub fn with_routes(mut self, routes: &'a [IngressRoute<'a>]) -> Self {
+        self.routes = routes;
         self
     }
 }
@@ -106,6 +198,15 @@ fn encode(id: &str, worker: &str, image: &VmImage<'_>) -> Result<Vec<u8>, capnp:
         >>();
         root.set_id(id);
         root.set_target_worker(worker);
+        let count = u32::try_from(image.routes.len())
+            .map_err(|_| capnp::Error::failed(String::from("too many routes")))?;
+        let mut routes = root.reborrow().init_routes(count);
+        for (index, wanted) in (0..count).zip(image.routes) {
+            let mut route = routes.reborrow().get(index);
+            route.set_host(wanted.host);
+            route.set_service(wanted.service);
+            route.set_port(wanted.port);
+        }
         let mut spec = root.init_spec();
         let mut payload = spec.reborrow().init_payload();
         payload.set_kernel(image.kernel);
@@ -115,9 +216,27 @@ fn encode(id: &str, worker: &str, image: &VmImage<'_>) -> Result<Vec<u8>, capnp:
         cpus.set_boot_vcpus(image.cpus);
         cpus.set_max_vcpus(image.cpus);
         spec.reborrow().init_memory().set_size(image.memory_bytes);
-        let mut disk = spec.reborrow().init_disks(1).get(0);
-        disk.set_path(image.disk);
-        disk.set_image_type(DISK_TYPE);
+        match image.disks {
+            Disks::Root(path) => {
+                let mut disk = spec.reborrow().init_disks(1).get(0);
+                disk.set_path(path);
+                disk.set_image_type(DISK_TYPE);
+            }
+            Disks::Listed(listed) => {
+                let count = u32::try_from(listed.len())
+                    .map_err(|_| capnp::Error::failed(String::from("too many disks")))?;
+                let mut disks = spec.reborrow().init_disks(count);
+                for (index, wanted) in (0..count).zip(listed) {
+                    let mut disk = disks.reborrow().get(index);
+                    disk.set_path(wanted.path);
+                    disk.set_image_type(DISK_TYPE);
+                    disk.set_role(wanted.role);
+                    disk.set_readonly(wanted.readonly);
+                    disk.set_serial(wanted.serial);
+                    disk.set_size_mi_b(wanted.size_mib);
+                }
+            }
+        }
         spec.reborrow().init_console().set_mode(CONSOLE_OFF);
         spec.reborrow().init_serial().set_mode(CONSOLE_OFF);
     }
@@ -192,11 +311,11 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
     let messenger = NodeMessenger::from(sender);
     let for_server = messenger.clone();
     let node = Node::new(receiver, Vec::new(), declared).with_state_log_interval(interval);
+    let metrics = config.metrics().cloned();
     std::thread::Builder::new()
         .name(String::from("control-plane"))
         .spawn(move || {
             // Why: the server is `!Send`, so it is made on its own thread.
-            let server: Server<capnp::any_pointer::Owned> = Server::new(for_server);
             let runtime = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -209,7 +328,23 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
             };
             let local = tokio::task::LocalSet::new();
             local.block_on(&runtime, async move {
+                let store = match &metrics {
+                    Some(metrics) => match Store::open(metrics).await {
+                        Ok(store) => Some(store),
+                        Err(error) => {
+                            tracing::error!(%error, "metrics store unavailable; no history is kept");
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                let node = match &store {
+                    Some(store) => node.with_recorder(Recorder::spawn(store.clone())),
+                    None => node,
+                };
                 tokio::task::spawn(node.run());
+                let server: Server<capnp::any_pointer::Owned> =
+                    Server::new(for_server).with_history(store);
                 let outcome = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => server.serve_on(listener).await,
                     Err(error) => Err(error.into()),
@@ -226,7 +361,7 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DesiredVm, VmImage, encode, start};
+    use super::{DesiredVm, ImageDisk, IngressRoute, VmImage, encode, start};
     use crate::config::Config;
 
     fn image() -> VmImage<'static> {
@@ -269,13 +404,136 @@ mod tests {
             disk.get_path().unwrap().to_str().unwrap(),
             "/nix/store/d/nixos.img"
         );
-        assert_eq!(disk.get_image_type().unwrap().to_str().unwrap(), "raw");
+        assert_eq!(disk.get_image_type().unwrap().to_str().unwrap(), "Raw");
+    }
+
+    #[test]
+    fn release_disks_keep_their_role_serial_and_size() {
+        let disks = [
+            ImageDisk::new("store", "/nix/store/s-store.erofs", true, "", 0),
+            ImageDisk::new("volume", "", false, "db-data", 512),
+        ];
+        let routes = [IngressRoute::new("api.prod.shop", "api", 20000)];
+        let image = VmImage::with_disks(
+            "/nix/store/k/vmlinux",
+            "/nix/store/i/initrd",
+            "init=x",
+            &disks,
+        )
+        .with_routes(&routes);
+        let bytes = encode("all", "w1", &image).unwrap();
+        let message = capnp::serialize::read_message(
+            &mut bytes.as_slice(),
+            capnp::message::ReaderOptions::default(),
+        )
+        .unwrap();
+        let root = message
+            .get_root::<commands::common_capnp::vm_spec::Reader<'_, commands::ch_capnp::vm_config::Owned>>()
+            .unwrap();
+        let disks = root.get_spec().unwrap().get_disks().unwrap();
+        assert_eq!(disks.len(), 2);
+        let store = disks.get(0);
+        assert_eq!(store.get_role().unwrap().to_str().unwrap(), "store");
+        assert!(store.get_readonly());
+        assert_eq!(
+            store.get_path().unwrap().to_str().unwrap(),
+            "/nix/store/s-store.erofs"
+        );
+        let volume = disks.get(1);
+        assert_eq!(volume.get_role().unwrap().to_str().unwrap(), "volume");
+        assert_eq!(volume.get_serial().unwrap().to_str().unwrap(), "db-data");
+        assert_eq!(volume.get_size_mi_b(), 512);
+        let route = root.get_routes().unwrap().get(0);
+        assert_eq!(route.get_host().unwrap().to_str().unwrap(), "api.prod.shop");
+        assert_eq!(route.get_service().unwrap().to_str().unwrap(), "api");
+        assert_eq!(route.get_port(), 20000);
+    }
+
+    /// What a worker polling `addr` gets for `worker`: each VM's id and its
+    /// routes' hosts.
+    fn poll(addr: std::net::SocketAddr, worker: &str) -> Vec<(String, Vec<String>)> {
+        use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
+        use futures::AsyncReadExt as _;
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async move {
+            let stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let (reader, writer) =
+                tokio_util::compat::TokioAsyncReadCompatExt::compat(stream).split();
+            let network = twoparty::VatNetwork::new(
+                futures::io::BufReader::new(reader),
+                futures::io::BufWriter::new(writer),
+                rpc_twoparty_capnp::Side::Client,
+                capnp::message::ReaderOptions::default(),
+            );
+            let mut rpc = RpcSystem::new(Box::new(network), None);
+            let master: commands::master_capnp::master::Client<capnp::any_pointer::Owned> =
+                rpc.bootstrap(rpc_twoparty_capnp::Side::Server);
+            tokio::task::spawn_local(rpc);
+            let mut request = master.get_assignment_request();
+            request.get().set_worker_id(worker);
+            let response = request.send().promise.await.unwrap();
+            let result = response.get().unwrap().get_result().unwrap();
+            let commands::common_capnp::result::Which::Ok(assignment) = result.which().unwrap()
+            else {
+                panic!("assignment refused")
+            };
+            assignment
+                .unwrap()
+                .get_desired_vms()
+                .unwrap()
+                .iter()
+                .map(|vm| {
+                    let hosts = vm
+                        .get_routes()
+                        .unwrap()
+                        .iter()
+                        .map(|route| route.get_host().unwrap().to_string().unwrap())
+                        .collect();
+                    (vm.get_id().unwrap().to_string().unwrap(), hosts)
+                })
+                .collect()
+        })
+    }
+
+    #[tokio::test]
+    async fn ingress_routes_reach_the_worker() {
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap();
+        let config: Config = toml::from_str(&format!(
+            "hostname = \"cp\"\naddr = \"{addr}\"\n\n[[workers]]\nid = \"w1\"\n"
+        ))
+        .unwrap();
+        let publisher = start(&config).unwrap();
+        let routes = [IngressRoute::new("api.prod.shop", "api", 20000)];
+        let image = image().with_routes(&routes);
+        publisher
+            .deploy(
+                "dev/shop",
+                1,
+                "abc",
+                "/nix/store/r",
+                vec![DesiredVm::new("all", "w1", &image).unwrap()],
+            )
+            .await
+            .unwrap();
+        let polled = tokio::task::spawn_blocking(move || poll(addr, "w1"))
+            .await
+            .unwrap();
+        assert_eq!(
+            polled,
+            [(String::from("all"), vec![String::from("api.prod.shop")])]
+        );
     }
 
     #[tokio::test]
     async fn deployments_reach_the_embedded_node() {
-        let config: Config = serde_json::from_str(
-            r#"{"hostname": "cp", "addr": "127.0.0.1:0", "workers": [{ "id": "w1" }]}"#,
+        let config: Config = toml::from_str(
+            "hostname = \"cp\"\naddr = \"127.0.0.1:0\"\n\n[[workers]]\nid = \"w1\"\n",
         )
         .expect("test config must parse");
         let publisher = start(&config).unwrap();

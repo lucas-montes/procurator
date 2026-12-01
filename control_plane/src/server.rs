@@ -6,14 +6,12 @@
 //! payloads) answer through the `Result` union; only broken framing or a lost
 //! node channel becomes a `Promise` failure.
 //!
-//! Narrowed T04 semantics (schema frozen): `publishState` maps
-//! commit/generation/intent and requires empty `vmSpecs` — specs carry no vm
-//! identity or target worker until the spec follow-up, and they fail loudly
-//! instead of being dropped silently. `getAssignment` echoes the generation
-//! with an empty spec list. `pushData` merges keys plus liveness; per-VM and
-//! resource metrics are debug-logged and gain stored fields in the follow-up.
-//! `ClusterStatus.vms` stays empty for the same reason. `getWorker` resolves
-//! through [`WorkerDirectory`], unavailable in pull-mode v1.
+//! `getClusterStatus` writes the node's snapshot: every worker with its host
+//! and every VM a worker should run or reports. The history calls
+//! (`getGenerations`, `getEvents`, `getWorkerSeries`, `getVmSeries`) read the
+//! metrics store directly, not through the node, and answer err when there
+//! is none. `getWorker` resolves through [`WorkerDirectory`], unavailable in
+//! pull-mode v1.
 
 use std::{net::SocketAddr, sync::Arc};
 
@@ -22,9 +20,13 @@ use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use futures::AsyncReadExt;
 use tracing::{debug, info, instrument};
 
+use crate::metrics::{EndpointSample, HealthSample, HostSample, Store, VmSample};
 use crate::{
     directory::{NoWorkerDirectory, WorkerDirectory},
-    dto::{NodeEvent, NodeMessenger, NodeReply, ObservedReport, RequestError},
+    dto::{
+        ClusterSnapshot, NodeEvent, NodeMessenger, NodeReply, ObservedReport, RequestError,
+        WorkerStatusView,
+    },
     msglog::{Endpoint, Msg},
     registry::WorkerId,
     store::{DesiredEntry, Generation, VmKey},
@@ -33,6 +35,8 @@ use crate::{
 pub struct Server<T> {
     messenger: NodeMessenger,
     directory: Arc<dyn WorkerDirectory>,
+    /// The metrics module's history; none when the config keeps none.
+    history: Option<Store>,
     /// Remote address of the connection this bootstrap capability serves,
     /// used as `client:<addr>` in message lines.
     peer: Option<SocketAddr>,
@@ -46,6 +50,7 @@ impl<T> Clone for Server<T> {
         Self {
             messenger: self.messenger.clone(),
             directory: Arc::clone(&self.directory),
+            history: self.history.clone(),
             peer: self.peer,
             _phantom: std::marker::PhantomData,
         }
@@ -57,9 +62,17 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
         Server {
             messenger: messenger.into(),
             directory: Arc::new(NoWorkerDirectory),
+            history: None,
             peer: None,
             _phantom: std::marker::PhantomData,
         }
+    }
+
+    /// Answers the history calls from `store`.
+    #[must_use]
+    pub fn with_history(mut self, store: Option<Store>) -> Self {
+        self.history = store;
+        self
     }
 
     fn caller(&self) -> Endpoint {
@@ -127,6 +140,219 @@ fn read_text(reader: capnp::text::Reader<'_>) -> Result<String, capnp::Error> {
         .map(str::to_owned)
         .map_err(|err| capnp::Error::failed(format!("invalid utf-8 text field: {err}")))
 }
+
+fn count(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Writes the snapshot as `getClusterStatus` answers it: each worker with
+/// its host, and every VM a worker should run or reports.
+fn write_cluster(
+    snapshot: &ClusterSnapshot,
+    mut out: commands::common_capnp::cluster_status::Builder<'_>,
+) {
+    out.set_active_generation(snapshot.generation().map_or(0, Generation::value));
+    out.set_active_commit(snapshot.commit());
+    out.set_active_intent(snapshot.intent_hash());
+    out.set_convergence_percent(snapshot.convergence_percent());
+    if let Some((repo, run)) = snapshot.origin() {
+        out.set_repo(repo);
+        out.set_run(run);
+    }
+    let views = snapshot.workers();
+    let rows: usize = views.iter().map(vm_rows).sum();
+    let mut vms = out.reborrow().init_vms(count(rows));
+    let mut row = 0;
+    for view in views {
+        row = write_vms(view, &mut vms, row);
+    }
+    let mut workers = out.init_workers(count(views.len()));
+    for (index, view) in (0..).zip(views) {
+        write_worker(view, workers.reborrow().get(index));
+    }
+}
+
+fn write_worker(
+    view: &WorkerStatusView,
+    mut out: commands::common_capnp::worker_status::Builder<'_>,
+) {
+    out.set_id(view.worker_id().as_str());
+    out.set_up_to_date(view.is_up_to_date());
+    let reported = view.reported();
+    out.set_healthy(reported.is_some_and(ObservedReport::is_healthy));
+    out.set_generation(reported.map_or(0, ObservedReport::observed_generation));
+    out.set_running_vms(reported.map_or(0, |report| count(report.running().len())));
+    if let Some(report) = reported {
+        let host = report.host();
+        let mut metrics = out.init_metrics();
+        metrics.set_available_memory(host.mem_available());
+        metrics.set_mem_total(host.mem_total());
+        metrics.set_mem_available(host.mem_available());
+        metrics.set_load1(host.load1());
+        metrics.set_cpus(host.cpus());
+    }
+}
+
+/// The VMs one worker should run, plus those it reports and should not.
+fn vm_rows(view: &WorkerStatusView) -> usize {
+    let extra = view.reported().map_or(0, |report| {
+        report
+            .running()
+            .iter()
+            .filter(|key| !view.desired().contains(key))
+            .count()
+    });
+    view.desired().len() + extra
+}
+
+/// Writes [`vm_rows`] rows of `view` from `row` on; returns the next row.
+fn write_vms(
+    view: &WorkerStatusView,
+    out: &mut capnp::struct_list::Builder<'_, commands::common_capnp::vm_status::Owned>,
+    mut row: u32,
+) -> u32 {
+    let reported = view.reported();
+    let sample = |key: &VmKey| {
+        reported.and_then(|report| report.vms().iter().find(|vm| vm.key() == key.as_str()))
+    };
+    let running = |key: &VmKey| reported.is_some_and(|report| report.running().contains(key));
+    let extra = reported
+        .map_or(&[][..], ObservedReport::running)
+        .iter()
+        .filter(|key| !view.desired().contains(key));
+    for (key, desired) in view
+        .desired()
+        .iter()
+        .map(|key| (key, true))
+        .chain(extra.map(|key| (key, false)))
+    {
+        let mut vm = out.reborrow().get(row);
+        row += 1;
+        vm.set_id(key.as_str());
+        vm.set_worker_id(view.worker_id().as_str());
+        vm.set_desired(desired);
+        vm.set_drifted(!desired);
+        match sample(key) {
+            Some(sample) => {
+                vm.set_status(sample.status());
+                vm.set_ip(sample.ip());
+                vm.set_uptime(sample.uptime_s());
+                write_guest(sample, &mut vm);
+                let mut metrics = vm.init_metrics();
+                metrics.set_memory_usage(sample.rss_bytes());
+                metrics.set_network_rx_bytes(sample.net_rx());
+                metrics.set_network_tx_bytes(sample.net_tx());
+                metrics.set_cpu_ms(sample.cpu_ms());
+                metrics.set_disk_read_bytes(sample.disk_read());
+                metrics.set_disk_write_bytes(sample.disk_write());
+            }
+            None if running(key) => vm.set_status("running"),
+            None => vm.set_status("pending"),
+        }
+    }
+    row
+}
+
+/// Borrows a text field, mapping non-UTF8 to a Cap'n Proto failure.
+fn text(reader: capnp::text::Reader<'_>) -> Result<&str, capnp::Error> {
+    reader
+        .to_str()
+        .map_err(|err| capnp::Error::failed(format!("invalid utf-8 text field: {err}")))
+}
+
+/// One VM of a heartbeat, keyed `id`.
+fn read_sample(
+    id: String,
+    vm: commands::common_capnp::running_vm::Reader<'_>,
+) -> Result<VmSample, capnp::Error> {
+    let counters = vm.get_metrics()?;
+    Ok(
+        VmSample::new(id, read_text(vm.get_status()?)?, read_text(vm.get_ip()?)?)
+            .with_counters(
+                vm.get_uptime(),
+                counters.get_cpu_ms(),
+                counters.get_memory_usage(),
+                counters.get_network_rx_bytes(),
+                counters.get_network_tx_bytes(),
+                counters.get_disk_read_bytes(),
+                counters.get_disk_write_bytes(),
+            )
+            .with_guest(
+                read_health(vm.get_health()?)?,
+                read_requests(vm.get_requests()?)?,
+            ),
+    )
+}
+
+/// The health results a worker reported for one VM.
+fn read_health(
+    list: capnp::struct_list::Reader<'_, commands::common_capnp::service_health::Owned>,
+) -> Result<Vec<HealthSample>, capnp::Error> {
+    list.iter()
+        .map(|health| {
+            Ok(HealthSample::new(
+                read_text(health.get_service()?)?,
+                read_text(health.get_status()?)?,
+                health.get_failures(),
+                health.get_checked_at(),
+                read_text(health.get_output()?)?,
+            ))
+        })
+        .collect()
+}
+
+/// The proxy counters a worker reported for one VM.
+fn read_requests(
+    list: capnp::struct_list::Reader<'_, commands::common_capnp::endpoint_stats::Owned>,
+) -> Result<Vec<EndpointSample>, capnp::Error> {
+    list.iter()
+        .map(|path| {
+            Ok(EndpointSample::new(
+                read_text(path.get_path()?)?,
+                path.get_requests(),
+                path.get_client_errors(),
+                path.get_server_errors(),
+                path.get_latency_ms_sum(),
+                path.get_latency_ms_max(),
+            ))
+        })
+        .collect()
+}
+
+/// Writes a VM's health results and proxy counters into its `VmStatus`.
+fn write_guest(sample: &VmSample, vm: &mut commands::common_capnp::vm_status::Builder<'_>) {
+    let mut health = vm.reborrow().init_health(count(sample.health().len()));
+    for (index, service) in (0..).zip(sample.health()) {
+        let mut out = health.reborrow().get(index);
+        out.set_service(service.service());
+        out.set_status(service.status());
+        out.set_failures(service.failures());
+        out.set_checked_at(service.checked_at());
+        out.set_output(service.output());
+    }
+    let mut requests = vm.reborrow().init_requests(count(sample.requests().len()));
+    for (index, path) in (0..).zip(sample.requests()) {
+        let mut out = requests.reborrow().get(index);
+        out.set_path(path.path());
+        out.set_requests(path.requests());
+        out.set_client_errors(path.client_errors());
+        out.set_server_errors(path.server_errors());
+        out.set_latency_ms_sum(path.latency_ms_sum());
+        out.set_latency_ms_max(path.latency_ms_max());
+    }
+}
+
+/// Seconds since the epoch.
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The answer when the config keeps no history.
+const NO_HISTORY: &str = "no [metrics] in the control plane config: no history is kept";
+/// Most rows one history call answers.
+const MAX_ROWS: u32 = 1000;
 
 /// Serializes one borrowed spec into owned bytes for Node retention.
 fn serialize_spec<T: capnp::traits::Owned>(
@@ -314,6 +540,8 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                     .get(u32::try_from(index).expect("assignment index fits in u32"));
                 slot.set_id(vm.key().as_str());
                 slot.set_target_worker(worker_id.as_str());
+                // The ingress routes travel with the spec (format 2).
+                slot.set_routes(stored.get_routes()?)?;
                 slot.init_spec()
                     .set_as::<T>(stored.get_spec()?)
                     .map_err(|err| {
@@ -351,8 +579,10 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
 
             let wire_vms = params.get_running_vms()?;
             let mut running = Vec::new();
+            let mut samples = Vec::with_capacity(wire_vms.len() as usize);
             for vm in wire_vms {
                 let id = read_text(vm.get_id()?)?;
+                samples.push(read_sample(id.clone(), vm)?);
                 match VmKey::new(id) {
                     Ok(key) => running.push(key),
                     Err(err) => {
@@ -382,7 +612,14 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
             // Narrowed T04: Node keeps keys plus liveness only; `healthy`
             // here means "sent a heartbeat". Metrics gain stored fields in
             // the spec follow-up.
-            let report = ObservedReport::new(worker_id, observed_generation, running, true);
+            let host = HostSample::new(
+                metrics.get_mem_total(),
+                metrics.get_mem_available(),
+                metrics.get_load1(),
+                metrics.get_cpus(),
+            );
+            let report = ObservedReport::new(worker_id, observed_generation, running, true)
+                .with_samples(samples, host);
             let reply = messenger
                 .request(NodeEvent::PushData { report })
                 .await
@@ -444,36 +681,7 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
             msg.set_generation(snapshot.generation().map_or(0, Generation::value));
             msg.set_count(snapshot.workers().len());
             msg.ok();
-            let mut status = results.get().init_status();
-            status.set_active_generation(snapshot.generation().map_or(0, Generation::value));
-            status.set_active_commit(snapshot.commit());
-            status.set_convergence_percent(snapshot.convergence_percent());
-            // Narrowed T04: per-VM status rows deferred with the spec
-            // follow-up (Node tracks keys, not hashes or VM state).
-            let _ = status.reborrow().init_vms(0);
-            let views = snapshot.workers();
-            let mut workers = status.init_workers(u32::try_from(views.len()).unwrap_or(u32::MAX));
-            for (index, view) in views.iter().enumerate() {
-                let mut worker = workers
-                    .reborrow()
-                    .get(u32::try_from(index).expect("worker index fits in u32"));
-                worker.set_id(view.worker_id().as_str());
-                let reported = view.reported();
-                worker.set_healthy(reported.is_some_and(ObservedReport::is_healthy));
-                worker.set_generation(reported.map_or(0, ObservedReport::observed_generation));
-                worker.set_running_vms(reported.map_or(0, |report| {
-                    u32::try_from(report.running().len()).unwrap_or(u32::MAX)
-                }));
-                // Narrowed T04: resource and metric detail deferred.
-                let mut resources = worker.reborrow().init_available_resources();
-                resources.set_cpu(0.0);
-                resources.set_memory_bytes(0);
-                let mut metrics = worker.reborrow().init_metrics();
-                metrics.set_available_cpu(0.0);
-                metrics.set_available_memory(0);
-                metrics.set_disk_usage(0);
-                metrics.set_uptime(0);
-            }
+            write_cluster(&snapshot, results.get().init_status());
             Ok(())
         })
     }
@@ -519,6 +727,146 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 .map_err(|err| capnp::Error::failed(format!("{err}")))?;
             results.get().set_worker(client);
             msg.ok();
+            Ok(())
+        })
+    }
+
+    fn get_generations(
+        &mut self,
+        params: commands::master_capnp::master::GetGenerationsParams<T>,
+        mut results: commands::master_capnp::master::GetGenerationsResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let limit = params.get()?.get_limit().clamp(1, MAX_ROWS);
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.generations(limit).await {
+                Ok(rows) => {
+                    let mut items = result.init_ok().init_items(count(rows.len()));
+                    for (index, row) in (0..).zip(&rows) {
+                        row.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_events(
+        &mut self,
+        params: commands::master_capnp::master::GetEventsParams<T>,
+        mut results: commands::master_capnp::master::GetEventsResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let since = params.get_since();
+            let limit = params.get_limit().clamp(1, MAX_ROWS);
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.events(since, limit).await {
+                Ok(rows) => {
+                    let mut items = result.init_ok().init_items(count(rows.len()));
+                    for (index, row) in (0..).zip(&rows) {
+                        row.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_worker_series(
+        &mut self,
+        params: commands::master_capnp::master::GetWorkerSeriesParams<T>,
+        mut results: commands::master_capnp::master::GetWorkerSeriesResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let worker = text(params.get_worker_id()?)?;
+            let since = params.get_since();
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.host_series(worker, since, now()).await {
+                Ok(points) => {
+                    let mut items = result.init_ok().init_points(count(points.len()));
+                    for (index, point) in (0..).zip(&points) {
+                        point.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_vm_series(
+        &mut self,
+        params: commands::master_capnp::master::GetVmSeriesParams<T>,
+        mut results: commands::master_capnp::master::GetVmSeriesResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let worker = text(params.get_worker_id()?)?;
+            let vm = text(params.get_vm_id()?)?;
+            let since = params.get_since();
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.vm_series(worker, vm, since, now()).await {
+                Ok(points) => {
+                    let mut items = result.init_ok().init_points(count(points.len()));
+                    for (index, point) in (0..).zip(&points) {
+                        point.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_request_series(
+        &mut self,
+        params: commands::master_capnp::master::GetRequestSeriesParams<T>,
+        mut results: commands::master_capnp::master::GetRequestSeriesResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let worker = text(params.get_worker_id()?)?;
+            let vm = text(params.get_vm_id()?)?;
+            let since = params.get_since();
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.request_series(worker, vm, since, now()).await {
+                Ok(points) => {
+                    let mut items = result.init_ok().init_points(count(points.len()));
+                    for (index, point) in (0..).zip(&points) {
+                        point.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
             Ok(())
         })
     }
@@ -833,7 +1181,7 @@ mod tests {
                     .await
                     .expect("ghost poll");
                 assert_eq!(generation, 1);
-                assert!(specs.is_empty());
+                assert!(specs.is_empty(), "{specs:?}");
 
                 // Republishing replaces wholesale: vm-a moves to w2.
                 publish_ch(&client, "def", 2, &[("vm-a", "w2", "vmlinux-a")])
@@ -841,7 +1189,7 @@ mod tests {
                     .expect("republish");
                 let (generation, specs) = assignment_ch(&client, "w1", 1).await.expect("w1 repoll");
                 assert_eq!(generation, 2);
-                assert!(specs.is_empty());
+                assert!(specs.is_empty(), "{specs:?}");
                 let (generation, specs) = assignment_ch(&client, "w2", 1).await.expect("w2 repoll");
                 assert_eq!(generation, 2);
                 assert_eq!(
@@ -903,7 +1251,36 @@ mod tests {
                         .len(),
                     2
                 );
-                assert_eq!(status.get_vms().map_err(rpc_text).expect("vms").len(), 0);
+                // vm-a is wanted on w2 and reported there, without counters.
+                let vms = status.get_vms().map_err(rpc_text).expect("vms");
+                assert_eq!(vms.len(), 1);
+                let vm = vms.get(0);
+                assert_eq!(vm.get_id().unwrap().to_str().unwrap(), "vm-a");
+                assert_eq!(vm.get_worker_id().unwrap().to_str().unwrap(), "w2");
+                assert_eq!(vm.get_status().unwrap().to_str().unwrap(), "running");
+                assert!(vm.get_desired());
+                assert!(!vm.get_drifted());
+
+                // No [metrics]: history calls answer err, not a failure.
+                let mut request = client.get_events_request();
+                request.get().set_limit(10);
+                let response = request.send().promise.await.expect("events rpc");
+                match response
+                    .get()
+                    .unwrap()
+                    .get_result()
+                    .unwrap()
+                    .which()
+                    .unwrap()
+                {
+                    commands::common_capnp::result::Which::Err(message) => assert!(
+                        message.unwrap().to_str().unwrap().contains("no [metrics]"),
+                        "unexpected message"
+                    ),
+                    commands::common_capnp::result::Which::Ok(_) => {
+                        panic!("events without history must answer err")
+                    }
+                }
 
                 // Unknown worker: capability error, not a silent empty.
                 let mut request = client.get_worker_request();

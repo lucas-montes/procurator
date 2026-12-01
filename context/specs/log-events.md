@@ -68,6 +68,8 @@ State lines are written periodically and on change, so the console can rebuild t
 |---|---|---|
 | `generation` | u64 | 0 when nothing is published. |
 | `commit` | string | Empty when nothing is published. |
+| `repo` | string | The repo whose CI run deployed the generation; empty when none did. |
+| `run` | u64 | That CI run; 0 when none did. |
 | `count` | u64 | Number of declared workers. |
 
 `scope = "desired"`: one line per declared worker, written right after the cluster line.
@@ -81,7 +83,7 @@ State lines are written periodically and on change, so the console can rebuild t
 These lines are written after every publish and every `state_log_interval_millis` (default 10000).
 
 ```json
-{"timestamp":"…","level":"INFO","target":"control_plane::node","message":"state","log.schema":1,"log.event":"state","scope":"cluster","generation":3,"commit":"9f2c1ab","count":2}
+{"timestamp":"…","level":"INFO","target":"control_plane::node","message":"state","log.schema":1,"log.event":"state","scope":"cluster","generation":3,"commit":"9f2c1ab","repo":"dev/shop","run":6,"count":2}
 {"timestamp":"…","level":"INFO","target":"control_plane::node","message":"state","log.schema":1,"log.event":"state","scope":"desired","worker":"worker-1","vms":"db-1,web-1","count":2}
 ```
 

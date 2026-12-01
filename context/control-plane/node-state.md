@@ -102,7 +102,7 @@ Cap'n Proto server on a `control-plane` thread (current-thread runtime +
 returns a `Publisher`. `DesiredVm::new(id, worker, &VmImage)` encodes the
 same `VmSpec(ch.VmConfig)` bytes `publishState` stores (one raw disk,
 console and serial `Off`; the worker fills disk copy, serial, network).
-`Config::read` loads the JSON config without exiting the process.
+`Config::read` loads the TOML config without exiting the process.
 
 ## See also
 
@@ -110,3 +110,23 @@ console and serial `Off`; the worker fills disk copy, serial, network).
 - [../worker/pull-reconcile.md](../worker/pull-reconcile.md) — worker pull + heartbeat
 - [../architecture.md](../architecture.md) — system architecture
 - [../context-map.md](../context-map.md) — navigation
+
+## Reads and metric history
+
+- **Reads go through `Master`** (no HTTP API; decision D2 in `../plans/observability-ui.md`):
+  - `getClusterStatus`: the generation, commit, intent, the repo and run that deployed it (`ClusterSnapshot::origin`), each worker (heartbeat seen, up to date, host memory, load, CPUs) and every VM a worker should run (`pending` until reported) or reports (`desired = false`), with status, IP, uptime and counters. Written by `server.rs` `write_cluster`.
+  - History, from the metrics store (`Server::with_history`); each answers `err` when `[metrics]` is unset: `getGenerations(limit)`, `getEvents(since, limit)`, `getWorkerSeries(workerId, since)`, `getVmSeries(workerId, vmId, since)`. Wire types in `commands/schema/history.capnp`; the store's row types write themselves (`write`).
+  - Readers: repohub's client (`repohub/src/adapters/control_plane/`).
+- **Metrics module** (`src/metrics/`, its own SQLite file, extractable into a service later at the user's request):
+  - **Config:** `[metrics] database` plus `[[metrics.retention]] resolution_secs, keep_secs` tiers.
+  - **Recorder:** `Recorder::spawn(store)` gives the node a channel, so it never waits on disk.
+  - **Tables:** `samples` per tier and bucket (last heartbeat wins), `generations` (with repo and run), `events`.
+  - **Pruning:** every 5 minutes, per tier.
+  - **Reads:** the finest tier covering the range.
+- **Node:**
+  - `Node::with_recorder` records each new generation and each heartbeat.
+  - Events from VM status changes between heartbeats: `worker_seen`, `vm_started`, `vm_failed`, `vm_recovered`, `vm_gone`. Health transitions: `health_failing` (detail `<service>: <output>`), `health_recovered`.
+- **Guest data:** `VmSample` carries health (`HealthSample`) and proxy counters (`EndpointSample`); `getClusterStatus` returns both per VM; the store keeps request totals per VM in `requests` (per tier), read by `getRequestSeries`.
+- **Assignments carry routes:** `getAssignment` copies each stored spec's `routes` (the worker's ingress, `../worker/ingress.md`) with its id and config.
+- **State line:** `cluster` carries `repo` and `run` of the deploying CI run (the console's VM origin).
+- **Wiring:** `embedded::start` and the standalone `main` both open the store, spawn the recorder and give the store to the server. NixOS: `services.procurator.control-plane.metrics.*`.

@@ -8,7 +8,7 @@ NixOS modules under `nix/modules/` for the five Procurator services. Each module
 
 | Module (`services.procurator.<name>`) | Unit                    | Binary        | Config file                       |
 | ------------------------------------- | ----------------------- | ------------- | --------------------------------- |
-| `control-plane`                       | `procurator-control-plane` | `bin/control_plane` | JSON (`procurator-control-plane-config.json`) |
+| `control-plane`                       | `procurator-control-plane` | `bin/control_plane` | TOML (`procurator-control-plane.toml`) |
 | `worker`                              | `procurator-worker`     | `bin/worker`  | JSON (`procurator-worker-config.json`) |
 | `cache`                               | `procurator-cache`      | `bin/cache`   | TOML (`procurator-cache.toml`)    |
 | `ci`                                  | `procurator-ci`         | `bin/ci_service` | TOML (`procurator-ci.toml`)    |
