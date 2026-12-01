@@ -16,7 +16,7 @@ const BACKOFF: [Duration; 4] = [
     Duration::from_secs(30),
     Duration::from_secs(120),
     Duration::from_secs(600),
-    Duration::from_secs(1800),
+    Duration::from_mins(30),
 ];
 /// Waits between deploy attempts; the last repeats forever.
 /// Why: a lost deploy means the cluster never converges.
@@ -24,7 +24,7 @@ const DEPLOY_BACKOFF: [Duration; 4] = [
     Duration::from_secs(30),
     Duration::from_secs(120),
     Duration::from_secs(600),
-    Duration::from_secs(1800),
+    Duration::from_mins(30),
 ];
 
 /// The HTTP client both notifiers use.
@@ -255,7 +255,7 @@ mod tests {
         );
         assert_eq!(
             deploy.retry_delay(&target, 99),
-            Some(Duration::from_secs(1800))
+            Some(Duration::from_mins(30))
         );
     }
 
@@ -271,7 +271,7 @@ mod tests {
                 Some(Duration::from_secs(30)),
                 Some(Duration::from_secs(120)),
                 Some(Duration::from_secs(600)),
-                Some(Duration::from_secs(1800)),
+                Some(Duration::from_mins(30)),
                 None
             ]
         );

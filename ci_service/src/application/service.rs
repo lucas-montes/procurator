@@ -21,9 +21,10 @@ use super::ports::{
     Access, Builder, Clock, ConfigSource, Notifier, RunQuery, RunStore, StoreError,
 };
 use crate::domain::access::{Credential, HookToken, Principal};
-use crate::domain::check::Check;
+use crate::domain::check::{Check, CheckStatus};
 use crate::domain::event::{EventKind, EventPayload, deliveries};
 use crate::domain::log::NewLogLine;
+use crate::domain::record::{DeploymentRecord, PushRecord};
 use crate::domain::repo_config::{CachePolicy, Limits, RepoSettings, Retention};
 use crate::domain::run::{NewRun, RepoName, Run, RunId, RunStatus};
 
@@ -206,9 +207,7 @@ where
     /// # Errors
     ///
     /// [`ServiceError::Internal`] when the store fails.
-    fn claim_next(
-        &self,
-    ) -> impl Future<Output = Result<Option<Run>, ServiceError>> + Send + '_ {
+    fn claim_next(&self) -> impl Future<Output = Result<Option<Run>, ServiceError>> + Send + '_ {
         async move { Ok(self.store.claim_next(self.clock.now()).await?) }
     }
 
@@ -298,6 +297,70 @@ where
         async move {
             self.readable(credential, run).await?;
             Ok(self.store.checks(run).await?)
+        }
+    }
+
+    /// How many checks of each status each of `runs` (as [`Service::runs`]
+    /// returned them for `repo`) has.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::runs`].
+    pub fn check_counts<'a>(
+        &'a self,
+        credential: Credential<'a>,
+        repo: &'a RepoName,
+        runs: &'a [Run],
+    ) -> impl Future<Output = Result<Vec<(RunId, CheckStatus, u32)>, ServiceError>> + Send + 'a
+    {
+        async move {
+            let principal = self.access.authenticate(credential).await?;
+            self.authorize(&principal, repo).await?;
+            // Why: only runs of the repo just authorized are counted.
+            let ids: Vec<RunId> = runs
+                .iter()
+                .filter(|run| run.request().repo() == repo)
+                .map(Run::id)
+                .collect();
+            Ok(self.store.check_counts(&ids).await?)
+        }
+    }
+
+    /// What a run uploaded to caches, in order.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::run`].
+    pub fn pushes<'a>(
+        &'a self,
+        credential: Credential<'a>,
+        run: RunId,
+    ) -> impl Future<Output = Result<Vec<PushRecord>, ServiceError>> + Send + 'a {
+        async move {
+            self.readable(credential, run).await?;
+            Ok(self.store.pushes(run).await?)
+        }
+    }
+
+    /// A page of the deployments runs of `repo` sent, newest first.
+    ///
+    /// # Errors
+    ///
+    /// As [`Service::runs`].
+    pub fn deployments<'a>(
+        &'a self,
+        credential: Credential<'a>,
+        repo: &'a RepoName,
+        before: Option<i64>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<DeploymentRecord>, ServiceError>> + Send + 'a {
+        async move {
+            let principal = self.access.authenticate(credential).await?;
+            self.authorize(&principal, repo).await?;
+            Ok(self
+                .store
+                .deployments(repo, before, limit.clamp(1, MAX_PAGE))
+                .await?)
         }
     }
 }

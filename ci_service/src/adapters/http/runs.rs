@@ -1,5 +1,7 @@
 //! Run endpoints: the hook enqueues, UIs read.
 
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -59,6 +61,9 @@ struct RunBody<'a> {
     created_at: i64,
     started_at: Option<i64>,
     finished_at: Option<i64>,
+    /// Checks per status; only in listings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checks: Option<BTreeMap<&'static str, u32>>,
 }
 
 impl<'a> From<&'a Run> for RunBody<'a> {
@@ -75,6 +80,7 @@ impl<'a> From<&'a Run> for RunBody<'a> {
             created_at: times.created_at(),
             started_at: times.started_at(),
             finished_at: times.finished_at(),
+            checks: None,
         }
     }
 }
@@ -161,8 +167,25 @@ where
         .service()
         .runs(credential, &repo, before, limit)
         .await?;
+    let counts = shared
+        .service()
+        .check_counts(credential, &repo, &runs)
+        .await?;
     let body = RunsBody {
-        runs: runs.iter().map(RunBody::from).collect(),
+        runs: runs
+            .iter()
+            .map(|run| {
+                let mut body = RunBody::from(run);
+                body.checks = Some(
+                    counts
+                        .iter()
+                        .filter(|(of, _, _)| *of == run.id())
+                        .map(|(_, status, count)| (status.as_str(), *count))
+                        .collect(),
+                );
+                body
+            })
+            .collect(),
     };
     Ok(Json(body).into_response())
 }
@@ -434,7 +457,11 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(list["runs"].as_array().unwrap().len(), 1);
         let (_, other) = send(&app, get("/api/repos/lucas/other/runs")).await;
-        assert!(other["runs"].as_array().unwrap().is_empty());
+        assert!(
+            other["runs"].as_array().unwrap().is_empty(),
+            "{:?}",
+            other["runs"].as_array().unwrap()
+        );
     }
 
     #[tokio::test]

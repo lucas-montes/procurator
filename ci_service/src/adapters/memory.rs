@@ -8,6 +8,7 @@ use crate::application::ports::{NextAttempt, RunQuery, RunStore, StoreError};
 use crate::domain::check::{Check, CheckId, CheckStatus, NewCheck};
 use crate::domain::event::{Delivery, EventPayload, Target};
 use crate::domain::log::{LogLine, LogOrigin, NewLogLine};
+use crate::domain::record::{DeliveryState, DeploymentRecord, PushRecord};
 use crate::domain::run::{GitRef, NewRun, RepoName, Run, RunId, RunStatus};
 
 /// Everything stored, in id order.
@@ -15,7 +16,7 @@ use crate::domain::run::{GitRef, NewRun, RepoName, Run, RunId, RunStatus};
 struct State {
     runs: Vec<Run>,
     checks: Vec<Check>,
-    /// Why: checks of requeued runs are dropped, so ids are not positions.
+    /// Why: checks of re.filter(|queued| queued.state == `DeliveryState::Pending` && `queued.next_at` <= now) runs are dropped, so ids are not positions.
     last_check: i64,
     log: Vec<(RunId, LogLine)>,
     /// Why: lines of requeued or expired runs are dropped, so numbers are
@@ -25,14 +26,17 @@ struct State {
     /// When each finished run's logs expire.
     expiries: Vec<(RunId, i64)>,
     outbox: Vec<Queued>,
+    pushes: Vec<(RunId, PushRecord)>,
 }
 
-/// A delivery and when it is next due.
+/// A delivery, when it is next due, and how it went.
 #[derive(Debug)]
 struct Queued {
     delivery: Delivery,
     next_at: i64,
-    pending: bool,
+    state: DeliveryState,
+    last_error: Option<String>,
+    created_at: i64,
 }
 
 impl State {
@@ -42,7 +46,9 @@ impl State {
             self.outbox.push(Queued {
                 delivery: Delivery::new(id, target.clone(), payload.clone(), 0),
                 next_at: now,
-                pending: true,
+                state: DeliveryState::Pending,
+                last_error: None,
+                created_at: now,
             });
         }
     }
@@ -190,7 +196,7 @@ impl RunStore for MemoryRunStore {
         let due = state
             .outbox
             .iter()
-            .filter(|queued| queued.pending && queued.next_at <= now)
+            .filter(|queued| queued.state == DeliveryState::Pending && queued.next_at <= now)
             .take(limit)
             .map(|queued| queued.delivery.clone())
             .collect();
@@ -201,7 +207,7 @@ impl RunStore for MemoryRunStore {
         &self,
         id: i64,
         next: NextAttempt,
-        _error: Option<&str>,
+        error: Option<&str>,
     ) -> impl Future<Output = Result<(), StoreError>> + Send {
         let mut state = self.state();
         if let Some(queued) = state
@@ -210,8 +216,10 @@ impl RunStore for MemoryRunStore {
             .find(|queued| queued.delivery.id() == id)
         {
             queued.delivery.attempted();
+            queued.last_error = error.map(String::from);
             match next {
-                NextAttempt::Delivered | NextAttempt::GiveUp => queued.pending = false,
+                NextAttempt::Delivered => queued.state = DeliveryState::Delivered,
+                NextAttempt::GiveUp => queued.state = DeliveryState::GivenUp,
                 NextAttempt::RetryAt(at) => queued.next_at = at,
             }
         }
@@ -392,6 +400,85 @@ impl RunStore for MemoryRunStore {
             .map(|(_, line)| line.clone())
             .collect();
         ready(Ok(lines))
+    }
+
+    fn record_push<'a>(
+        &'a self,
+        run: RunId,
+        push: &'a PushRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send + 'a {
+        self.state().pushes.push((run, push.clone()));
+        ready(Ok(()))
+    }
+
+    fn pushes(
+        &self,
+        run: RunId,
+    ) -> impl Future<Output = Result<Vec<PushRecord>, StoreError>> + Send {
+        let pushes = self
+            .state()
+            .pushes
+            .iter()
+            .filter(|(of, _)| *of == run)
+            .map(|(_, push)| push.clone())
+            .collect();
+        ready(Ok(pushes))
+    }
+
+    fn deployments<'a>(
+        &'a self,
+        repo: &'a RepoName,
+        before: Option<i64>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<DeploymentRecord>, StoreError>> + Send + 'a {
+        let state = self.state();
+        let records = state
+            .outbox
+            .iter()
+            .rev()
+            .filter(|queued| matches!(queued.delivery.target(), Target::Deploy(_)))
+            .filter(|queued| before.is_none_or(|before| queued.delivery.id() < before))
+            .filter(|queued| queued.delivery.payload().repo() == repo.as_str())
+            .filter_map(|queued| {
+                let payload = queued.delivery.payload();
+                let deployment = payload.deployment()?.clone();
+                Some(DeploymentRecord::new(
+                    queued.delivery.id(),
+                    payload.run(),
+                    String::from(payload.commit()),
+                    queued.created_at,
+                    queued.state,
+                    queued.delivery.attempts(),
+                    queued.last_error.clone(),
+                    deployment,
+                ))
+            })
+            .take(usize::try_from(limit).unwrap_or(usize::MAX))
+            .collect();
+        ready(Ok(records))
+    }
+
+    fn check_counts<'a>(
+        &'a self,
+        runs: &'a [RunId],
+    ) -> impl Future<Output = Result<Vec<(RunId, CheckStatus, u32)>, StoreError>> + Send + 'a {
+        let state = self.state();
+        let mut counts: Vec<(RunId, CheckStatus, u32)> = Vec::new();
+        for check in state
+            .checks
+            .iter()
+            .filter(|check| runs.contains(&check.run()))
+        {
+            match counts
+                .iter_mut()
+                .find(|(run, status, _)| *run == check.run() && *status == check.status())
+            {
+                Some((_, _, count)) => *count += 1,
+                None => counts.push((check.run(), check.status(), 1)),
+            }
+        }
+        counts.sort_by_key(|(run, status, _)| (run.get(), status.as_str()));
+        ready(Ok(counts))
     }
 }
 

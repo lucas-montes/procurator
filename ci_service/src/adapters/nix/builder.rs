@@ -161,6 +161,12 @@ fn run(
 }
 
 /// `nix-store --query <flag>` over `paths`, in batches; every printed path.
+/// Ask the cache what it holds on every push.
+/// Why: Nix remembers which paths a cache URL had, and `nix copy` skips
+/// them. After the cache is wiped or replaced at the same URL, those paths
+/// would never be uploaded again, and a worker could not boot the deployment.
+const FRESH_CACHE_LOOKUPS: [&str; 3] = ["--option", "narinfo-cache-positive-ttl", "0"];
+
 fn store_query<'a>(
     flag: &'a str,
     paths: &'a [&'a str],
@@ -678,11 +684,36 @@ impl Builder for NixBuilder {
             let url = format!("{}/{cache}", target.base);
             let mut copy = Command::new("nix");
             copy.args(["copy", "--no-recursive", "--stdin", "--to", &url]);
+            copy.args(FRESH_CACHE_LOOKUPS);
             if let Some(netrc) = &target.netrc {
                 copy.arg("--option").arg("netrc-file").arg(netrc);
             }
             run(&mut copy, lines(push.iter().copied())).await?;
             Ok(push.len())
+        }
+    }
+
+    fn push_closure(
+        &self,
+        path: &str,
+        cache: &str,
+    ) -> impl Future<Output = Result<usize, BuilderError>> + Send {
+        async move {
+            let Some(target) = &self.cache else {
+                return Err(BuilderError::Unavailable(String::from(
+                    "no cache_base_url configured",
+                )));
+            };
+            let closure = store_query("--requisites", &[path]).await?;
+            let url = format!("{}/{cache}", target.base);
+            let mut copy = Command::new("nix");
+            copy.args(["copy", "--to", &url, path]);
+            copy.args(FRESH_CACHE_LOOKUPS);
+            if let Some(netrc) = &target.netrc {
+                copy.arg("--option").arg("netrc-file").arg(netrc);
+            }
+            run(&mut copy, String::new()).await?;
+            Ok(closure.len())
         }
     }
 }

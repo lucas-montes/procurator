@@ -6,6 +6,7 @@ use crate::domain::check::{Check, CheckStatus, Derivation, NewCheck, Systems};
 use crate::domain::deploy::{DeploySettings, Deployment};
 use crate::domain::event::{EventKind, EventPayload, Target, deploy_delivery};
 use crate::domain::log::{LogLine, LogOrigin, NewLogLine};
+use crate::domain::record::{DeliveryState, PushKind, PushRecord};
 use crate::domain::run::{CommitHash, GitRef, NewRun, Pusher, RepoName, Run, RunId, RunStatus};
 
 fn request(repo: &str, pusher: Option<&str>) -> NewRun {
@@ -67,13 +68,8 @@ async fn retention<S: RunStore>(store: &S) {
     assert_eq!(store.delete_expired_logs(250).await.unwrap(), 1);
     let (expired, expired_check) = runs[0];
     assert_eq!(lines(expired).await, 0);
-    assert!(
-        store
-            .linked_derivations(expired_check)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let linked = store.linked_derivations(expired_check).await.unwrap();
+    assert!(linked.is_empty(), "{linked:?}");
     assert_eq!(
         store.checks(expired).await.unwrap().len(),
         1,
@@ -132,14 +128,22 @@ async fn outbox<S: RunStore>(store: &S) {
         .record_attempt(id, NextAttempt::RetryAt(100), Some("connection refused"))
         .await
         .unwrap();
-    assert!(store.due_deliveries(99, 10).await.unwrap().is_empty());
+    assert!(
+        store.due_deliveries(99, 10).await.unwrap().is_empty(),
+        "{:?}",
+        store.due_deliveries(99, 10).await.unwrap()
+    );
     let retried = store.due_deliveries(100, 10).await.unwrap();
     assert_eq!(retried[0].attempts(), 1);
     store
         .record_attempt(id, NextAttempt::Delivered, None)
         .await
         .unwrap();
-    assert!(store.due_deliveries(i64::MAX, 10).await.unwrap().is_empty());
+    assert!(
+        store.due_deliveries(i64::MAX, 10).await.unwrap().is_empty(),
+        "{:?}",
+        store.due_deliveries(i64::MAX, 10).await.unwrap()
+    );
 
     store
         .queue_deliveries(&[(hook.clone(), failed.clone())], 80)
@@ -151,7 +155,11 @@ async fn outbox<S: RunStore>(store: &S) {
         .record_attempt(queued[0].id(), NextAttempt::GiveUp, Some("404"))
         .await
         .unwrap();
-    assert!(store.due_deliveries(i64::MAX, 10).await.unwrap().is_empty());
+    assert!(
+        store.due_deliveries(i64::MAX, 10).await.unwrap().is_empty(),
+        "{:?}",
+        store.due_deliveries(i64::MAX, 10).await.unwrap()
+    );
     deploys(store, &run).await;
 
     // An errored run is no verdict: the failure before it still counts.
@@ -199,6 +207,41 @@ async fn deploys<S: RunStore>(store: &S, run: &Run) {
         .record_attempt(queued[0].id(), NextAttempt::Delivered, None)
         .await
         .unwrap();
+
+    // The deployment stays readable after delivery, newest first, per repo.
+    let repo = run.request().repo();
+    let records = store.deployments(repo, None, 10).await.unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].run(), run.id().get());
+    assert_eq!(records[0].state(), DeliveryState::Delivered);
+    assert_eq!(
+        records[0].deployment(),
+        &deploy.1.deployment().unwrap().clone()
+    );
+    assert!(
+        store
+            .deployments(repo, Some(records[0].id()), 10)
+            .await
+            .unwrap()
+            .is_empty(),
+        "paging stops below the first id"
+    );
+    let other = RepoName::parse(String::from("someone/else")).unwrap();
+    let deployments = store.deployments(&other, None, 10).await.unwrap();
+    assert!(deployments.is_empty(), "{deployments:?}");
+
+    // Uploads are kept per run, in order.
+    let built = PushRecord::new(PushKind::Built, String::from("public"), 26, None, 80);
+    let closure = PushRecord::new(
+        PushKind::Closure,
+        String::from("public"),
+        0,
+        Some(String::from("cache down")),
+        81,
+    );
+    store.record_push(run.id(), &built).await.unwrap();
+    store.record_push(run.id(), &closure).await.unwrap();
+    assert_eq!(store.pushes(run.id()).await.unwrap(), [built, closure]);
 }
 
 async fn retries_and_closing<S: RunStore>(store: &S) {
@@ -271,6 +314,19 @@ async fn retries_and_closing<S: RunStore>(store: &S) {
     );
     assert_eq!(closed[0].tries(), 2);
     assert_eq!(closed[1].id(), open);
+    assert_eq!(
+        store.check_counts(&[run]).await.unwrap(),
+        [
+            (run, CheckStatus::Passed, 1),
+            (run, CheckStatus::TimedOut, 2)
+        ],
+        "counted per status, ordered by status name"
+    );
+    assert!(
+        store.check_counts(&[]).await.unwrap().is_empty(),
+        "{:?}",
+        store.check_counts(&[]).await.unwrap()
+    );
     assert!(store.finish(run, RunStatus::TimedOut, 62).await.unwrap());
 }
 
@@ -314,7 +370,11 @@ async fn checks_and_logs<S: RunStore>(store: &S) {
         inserted,
         "round trip, in order"
     );
-    assert!(store.checks(other).await.unwrap().is_empty());
+    assert!(
+        store.checks(other).await.unwrap().is_empty(),
+        "{:?}",
+        store.checks(other).await.unwrap()
+    );
 
     check_updates(store, run, &inserted, &drv).await;
     logs_and_requeue(store, run, other, &drv, &inserted).await;
@@ -404,13 +464,8 @@ async fn logs_and_requeue<S: RunStore>(
         [dep],
         "linking twice is linking once"
     );
-    assert!(
-        store
-            .linked_derivations(inserted[1].id())
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    let linked = store.linked_derivations(inserted[1].id()).await.unwrap();
+    assert!(linked.is_empty(), "{linked:?}");
     let unit_log = store
         .log(
             run,
@@ -426,9 +481,21 @@ async fn logs_and_requeue<S: RunStore>(
 
     // An interrupted attempt leaves nothing behind once requeued.
     assert_eq!(store.requeue_running().await.unwrap(), 1);
-    assert!(store.checks(run).await.unwrap().is_empty());
-    assert!(store.log(run, &[]).await.unwrap().is_empty());
-    assert!(store.linked_derivations(unit).await.unwrap().is_empty());
+    assert!(
+        store.checks(run).await.unwrap().is_empty(),
+        "{:?}",
+        store.checks(run).await.unwrap()
+    );
+    assert!(
+        store.log(run, &[]).await.unwrap().is_empty(),
+        "{:?}",
+        store.log(run, &[]).await.unwrap()
+    );
+    assert!(
+        store.linked_derivations(unit).await.unwrap().is_empty(),
+        "{:?}",
+        store.linked_derivations(unit).await.unwrap()
+    );
     assert_eq!(text(store.log(other, &[]).await.unwrap()), ["elsewhere"]);
     let again = store.claim_next(52).await.unwrap().unwrap();
     assert_eq!(again.id(), run);

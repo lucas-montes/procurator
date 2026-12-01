@@ -10,6 +10,7 @@ use crate::application::ports::{NextAttempt, RunQuery, RunStore, StoreError};
 use crate::domain::check::{Check, CheckId, CheckStatus, Derivation, NewCheck};
 use crate::domain::event::{Delivery, EventPayload, Target};
 use crate::domain::log::{LogLine, LogOrigin, NewLogLine};
+use crate::domain::record::{DeliveryState, DeploymentRecord, PushKind, PushRecord};
 use crate::domain::run::{
     CommitHash, GitRef, NewRun, Pusher, RepoName, Run, RunId, RunStatus, RunTimes,
 };
@@ -17,7 +18,7 @@ use crate::domain::run::{
 /// Tables and indexes, created on open.
 /// Why: the table is `runs`, not the scaffold's `builds`, so an old database
 /// opens cleanly; the old tables are simply ignored.
-const SCHEMA: [&str; 9] = [
+const SCHEMA: [&str; 11] = [
     "CREATE TABLE IF NOT EXISTS runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         repo TEXT NOT NULL,
@@ -73,6 +74,17 @@ const SCHEMA: [&str; 9] = [
         created_at INTEGER NOT NULL
     )",
     "CREATE INDEX IF NOT EXISTS deliveries_due ON deliveries (state, next_at, id)",
+    // Why: what each run uploaded to a cache; repohub shows it per run.
+    "CREATE TABLE IF NOT EXISTS pushes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        run_id INTEGER NOT NULL REFERENCES runs (id),
+        kind TEXT NOT NULL,
+        cache TEXT NOT NULL,
+        paths INTEGER NOT NULL,
+        error TEXT,
+        at INTEGER NOT NULL
+    )",
+    "CREATE INDEX IF NOT EXISTS pushes_run ON pushes (run_id, id)",
 ];
 
 /// Stored kind of a webhook target.
@@ -714,6 +726,142 @@ impl RunStore for SqliteRunStore {
                 .collect())
         }
     }
+
+    fn record_push<'a>(
+        &'a self,
+        run: RunId,
+        push: &'a PushRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send + 'a {
+        async move {
+            sqlx::query(
+                "INSERT INTO pushes (run_id, kind, cache, paths, error, at) VALUES (?, ?, ?, ?, ?, ?)",
+            )
+            .bind(run.get())
+            .bind(push.kind().as_str())
+            .bind(push.cache())
+            .bind(i64::try_from(push.paths()).unwrap_or(i64::MAX))
+            .bind(push.error())
+            .bind(push.at())
+            .execute(&self.pool)
+            .await
+            .map_err(StoreError::new)?;
+            Ok(())
+        }
+    }
+
+    fn pushes(
+        &self,
+        run: RunId,
+    ) -> impl Future<Output = Result<Vec<PushRecord>, StoreError>> + Send {
+        async move {
+            let rows = sqlx::query(
+                "SELECT kind, cache, paths, error, at FROM pushes WHERE run_id = ? ORDER BY id",
+            )
+            .bind(run.get())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::new)?;
+            rows.iter()
+                .map(|row| {
+                    let kind: String = row.try_get("kind").map_err(StoreError::new)?;
+                    let kind = PushKind::parse(&kind)
+                        .ok_or_else(|| StoreError::new(format!("unknown push kind {kind}")))?;
+                    let paths: i64 = row.try_get("paths").map_err(StoreError::new)?;
+                    Ok(PushRecord::new(
+                        kind,
+                        row.try_get("cache").map_err(StoreError::new)?,
+                        u64::try_from(paths).unwrap_or_default(),
+                        row.try_get("error").map_err(StoreError::new)?,
+                        row.try_get("at").map_err(StoreError::new)?,
+                    ))
+                })
+                .collect()
+        }
+    }
+
+    fn deployments<'a>(
+        &'a self,
+        repo: &'a RepoName,
+        before: Option<i64>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<DeploymentRecord>, StoreError>> + Send + 'a {
+        async move {
+            let rows = sqlx::query(
+                "SELECT d.id, d.payload, d.state, d.attempts, d.last_error, d.created_at
+                 FROM deliveries d JOIN runs r ON r.id = d.run_id
+                 WHERE d.target_kind = ? AND r.repo = ? AND (? IS NULL OR d.id < ?)
+                 ORDER BY d.id DESC LIMIT ?",
+            )
+            .bind(DEPLOY)
+            .bind(repo.as_str())
+            .bind(before)
+            .bind(before)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(StoreError::new)?;
+            rows.iter().map(deployment_from_row).collect()
+        }
+    }
+
+    fn check_counts<'a>(
+        &'a self,
+        runs: &'a [RunId],
+    ) -> impl Future<Output = Result<Vec<(RunId, CheckStatus, u32)>, StoreError>> + Send + 'a {
+        async move {
+            if runs.is_empty() {
+                return Ok(Vec::new());
+            }
+            let marks = vec!["?"; runs.len()].join(", ");
+            let sql = format!(
+                "SELECT run_id, status, COUNT(*) AS n FROM checks
+                 WHERE run_id IN ({marks}) GROUP BY run_id, status ORDER BY run_id, status"
+            );
+            let mut query = sqlx::query(&sql);
+            for run in runs {
+                query = query.bind(run.get());
+            }
+            let rows = query.fetch_all(&self.pool).await.map_err(StoreError::new)?;
+            rows.iter()
+                .map(|row| {
+                    let run: i64 = row.try_get("run_id").map_err(StoreError::new)?;
+                    let status: String = row.try_get("status").map_err(StoreError::new)?;
+                    let status = CheckStatus::parse(&status).map_err(StoreError::new)?;
+                    let count: i64 = row.try_get("n").map_err(StoreError::new)?;
+                    Ok((
+                        RunId::new(run),
+                        status,
+                        u32::try_from(count).unwrap_or(u32::MAX),
+                    ))
+                })
+                .collect()
+        }
+    }
+}
+
+/// A deploy delivery read back as a deployment record.
+fn deployment_from_row(row: &SqliteRow) -> Result<DeploymentRecord, StoreError> {
+    let payload: String = row.try_get("payload").map_err(StoreError::new)?;
+    let payload: EventPayload = serde_json::from_str(&payload).map_err(StoreError::new)?;
+    let state: String = row.try_get("state").map_err(StoreError::new)?;
+    let state = DeliveryState::parse(&state)
+        .ok_or_else(|| StoreError::new(format!("unknown delivery state {state}")))?;
+    let attempts: i64 = row.try_get("attempts").map_err(StoreError::new)?;
+    let run = payload.run();
+    let commit = String::from(payload.commit());
+    let deployment = payload
+        .into_deployment()
+        .ok_or_else(|| StoreError::new("a deploy delivery without a deployment"))?;
+    Ok(DeploymentRecord::new(
+        row.try_get("id").map_err(StoreError::new)?,
+        run,
+        commit,
+        row.try_get("created_at").map_err(StoreError::new)?,
+        state,
+        u32::try_from(attempts).unwrap_or(u32::MAX),
+        row.try_get("last_error").map_err(StoreError::new)?,
+        deployment,
+    ))
 }
 
 #[cfg(test)]

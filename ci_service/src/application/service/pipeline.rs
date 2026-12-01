@@ -19,6 +19,7 @@ use crate::domain::check::{Check, CheckId, CheckStatus, LOCAL_MACHINE, NewCheck}
 use crate::domain::deploy::{DEPLOYMENT_ATTR, Deployment, MAX_DEPLOYMENT_BYTES};
 use crate::domain::event::{EventKind, EventPayload, deliveries, deploy_delivery};
 use crate::domain::log::{LogOrigin, NewLogLine};
+use crate::domain::record::{PushKind, PushRecord};
 use crate::domain::repo_config::{RepoSettings, RunSettings, Timeouts};
 use crate::domain::run::{Run, RunId, RunStatus};
 
@@ -320,6 +321,7 @@ where
         }
         match self.deployment(id).await? {
             Ok(deployment) => {
+                self.push_deployment(run, &deployment, repo).await?;
                 let message = format!(
                     "deploying {} vms from {}",
                     deployment.vms().len(),
@@ -398,29 +400,92 @@ where
         built: &[String],
         settings: &RepoSettings,
     ) -> Result<(), StoreError> {
-        let Some(policy) = &self.cache else {
+        let Some(cache) = self.cache_for(run, settings).await? else {
             return Ok(());
         };
-        let id = run.id();
+        let drvs: Vec<&str> = built.iter().map(String::as_str).collect();
+        let result = self.builder.push(&drvs, &cache).await;
+        let message = match &result {
+            Ok(paths) => format!("pushed {paths} paths to cache {cache}"),
+            Err(error) => format!("warning: push to cache {cache} failed: {error}"),
+        };
+        self.log_text(run.id(), LogOrigin::Run, &message).await?;
+        self.record_push(run, PushKind::Built, cache, result).await
+    }
+
+    /// Keep what an upload did, for repohub.
+    async fn record_push(
+        &self,
+        run: &Run,
+        kind: PushKind,
+        cache: String,
+        result: Result<usize, BuilderError>,
+    ) -> Result<(), StoreError> {
+        let (paths, error) = match result {
+            Ok(paths) => (u64::try_from(paths).unwrap_or(u64::MAX), None),
+            Err(error) => (0, Some(error.to_string())),
+        };
+        let push = PushRecord::new(kind, cache, paths, error, self.clock.now());
+        self.store.record_push(run.id(), &push).await
+    }
+
+    /// Upload the deployment's whole closure to the repo's cache, so a
+    /// worker can boot it from that cache alone. Failures are logged and
+    /// never fail the run.
+    /// Why the whole closure, unlike `push`: a deployment that was cached
+    /// or prebuilt was never built in this run, and a worker cannot
+    /// substitute a path whose references are missing from the cache.
+    async fn push_deployment(
+        &self,
+        run: &Run,
+        deployment: &Deployment,
+        settings: &RepoSettings,
+    ) -> Result<(), StoreError> {
+        let Some(cache) = self.cache_for(run, settings).await? else {
+            return Ok(());
+        };
+        let result = self.builder.push_closure(deployment.path(), &cache).await;
+        let message = match &result {
+            Ok(paths) => {
+                format!("pushed the deployment's closure ({paths} paths) to cache {cache}")
+            }
+            Err(error) => format!("warning: deployment push to cache {cache} failed: {error}"),
+        };
+        self.log_text(run.id(), LogOrigin::Run, &message).await?;
+        self.record_push(run, PushKind::Closure, cache, result)
+            .await
+    }
+
+    /// The cache a run uploads to, or `None` (logged as a warning when
+    /// the repo has none it may use).
+    async fn cache_for(
+        &self,
+        run: &Run,
+        settings: &RepoSettings,
+    ) -> Result<Option<String>, StoreError> {
+        let Some(policy) = &self.cache else {
+            return Ok(None);
+        };
         let repo = run.request().repo();
         let visibility = match self.access.visibility(repo).await {
             Ok(visibility) => visibility,
-            Err(error) => {
-                let message = format!("warning: not pushed to a cache: {error}");
-                return self.log_text(id, LogOrigin::Run, &message).await;
-            }
+            Err(error) => return self.without_cache(run, &error).await,
         };
-        let message = match policy.choose(repo.owner(), visibility, settings.cache()) {
-            Err(error) => format!("warning: not pushed to a cache: {error}"),
-            Ok(cache) => {
-                let drvs: Vec<&str> = built.iter().map(String::as_str).collect();
-                match self.builder.push(&drvs, &cache).await {
-                    Ok(paths) => format!("pushed {paths} paths to cache {cache}"),
-                    Err(error) => format!("warning: push to cache {cache} failed: {error}"),
-                }
-            }
-        };
-        self.log_text(id, LogOrigin::Run, &message).await
+        match policy.choose(repo.owner(), visibility, settings.cache()) {
+            Ok(cache) => Ok(Some(cache)),
+            Err(error) => self.without_cache(run, &error).await,
+        }
+    }
+
+    /// Log why a run pushes to no cache.
+    async fn without_cache(
+        &self,
+        run: &Run,
+        error: &(dyn std::fmt::Display + Sync),
+    ) -> Result<Option<String>, StoreError> {
+        let message = format!("warning: not pushed to a cache: {error}");
+        self.log_text(run.id(), LogOrigin::Run, &message).await?;
+        Ok(None)
     }
 
     /// Store why checks failed to evaluate or were skipped.

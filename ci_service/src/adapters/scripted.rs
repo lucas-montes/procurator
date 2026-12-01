@@ -30,6 +30,8 @@ pub struct ScriptedBuilder {
     built: Mutex<Vec<String>>,
     asked: Mutex<Vec<(CheckSelection, Option<Timeouts>)>>,
     pushed: Mutex<Vec<(String, Vec<String>)>>,
+    /// Each closure push: the cache and the store path.
+    closures: Mutex<Vec<(String, String)>>,
     /// `.drv` paths and the derivations they need.
     requisites: Vec<(String, Vec<String>)>,
     /// Store paths and their contents, for `read_output`.
@@ -116,6 +118,11 @@ impl ScriptedBuilder {
         lock(&self.pushed).clone()
     }
 
+    /// Each closure push: the cache and the store path.
+    pub fn closures_pushed(&self) -> Vec<(String, String)> {
+        lock(&self.closures).clone()
+    }
+
     /// The selection evaluated and the timeouts of each build, in order.
     pub fn asked(&self) -> Vec<(CheckSelection, Option<Timeouts>)> {
         lock(&self.asked).clone()
@@ -184,8 +191,7 @@ impl Builder for ScriptedBuilder {
             .requisites
             .iter()
             .find(|(path, _)| path == drv.path())
-            .map(|(_, deps)| deps.clone())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |(_, deps)| deps.clone());
         std::future::ready(Ok(deps))
     }
 
@@ -230,6 +236,15 @@ impl Builder for ScriptedBuilder {
         let count = drvs.len();
         lock(&self.pushed).push((String::from(cache), drvs));
         std::future::ready(Ok(count))
+    }
+
+    fn push_closure(
+        &self,
+        path: &str,
+        cache: &str,
+    ) -> impl Future<Output = Result<usize, BuilderError>> + Send {
+        lock(&self.closures).push((String::from(cache), String::from(path)));
+        std::future::ready(Ok(1))
     }
 }
 

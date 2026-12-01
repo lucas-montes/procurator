@@ -144,6 +144,12 @@ impl EventPayload {
         self.deployment.as_ref()
     }
 
+    /// The deployment it carries, moved out.
+    #[must_use]
+    pub fn into_deployment(self) -> Option<Deployment> {
+        self.deployment
+    }
+
     /// The run's id.
     #[must_use]
     pub fn run(&self) -> i64 {

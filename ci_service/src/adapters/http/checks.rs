@@ -29,6 +29,8 @@ struct CheckBody<'a> {
     system: &'a str,
     status: &'static str,
     drv_path: Option<&'a str>,
+    /// The output store paths, once evaluated.
+    outputs: &'a [String],
     machine: Option<&'a str>,
     tries: u32,
 }
@@ -40,6 +42,7 @@ impl<'a> From<&'a Check> for CheckBody<'a> {
             system: check.system(),
             status: check.status().as_str(),
             drv_path: check.derivation().map(Derivation::path),
+            outputs: check.derivation().map_or(&[], Derivation::outputs),
             machine: check.machine(),
             tries: check.tries(),
         }

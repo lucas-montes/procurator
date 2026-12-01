@@ -8,7 +8,7 @@ use axum::Router;
 use axum::routing::{get, post};
 
 use super::shared::Shared;
-use super::{checks, runs};
+use super::{checks, records, runs};
 use crate::application::Service;
 use crate::application::ports::{Access, Builder, Clock, ConfigSource, Notifier, RunStore};
 
@@ -42,6 +42,14 @@ where
         .route(
             "/api/repos/{owner}/{name}/runs",
             get(runs::list::<S, C, B, R, N, A>),
+        )
+        .route(
+            "/api/repos/{owner}/{name}/deployments",
+            get(records::deployments::<S, C, B, R, N, A>),
+        )
+        .route(
+            "/api/runs/{id}/pushes",
+            get(records::pushes::<S, C, B, R, N, A>),
         )
         .with_state(Shared::new(service))
 }

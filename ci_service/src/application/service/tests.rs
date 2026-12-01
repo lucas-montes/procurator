@@ -13,6 +13,7 @@ use crate::domain::check::{CheckStatus, LOCAL_MACHINE};
 use crate::domain::deploy::{DEPLOYMENT_ATTR, DeploySettings};
 use crate::domain::event::{EventKind, EventPayload, Target, Webhook};
 use crate::domain::log::LogOrigin;
+use crate::domain::record::PushKind;
 use crate::domain::repo_config::{
     CachePolicy, CheckSelection, Limits, RepoSettings, Retention, RunSettings, Timeouts,
 };
@@ -313,7 +314,11 @@ async fn nothing_built_means_nothing_pushed() {
     let (service, _) = with_cache(builder, FixedConfig::default(), limits(), Some(policy()));
     service.enqueue(request("lucas/dummy")).await.unwrap();
     assert!(service.work_next().await.unwrap());
-    assert!(service.builder.pushed().is_empty());
+    assert!(
+        service.builder.pushed().is_empty(),
+        "{:?}",
+        service.builder.pushed()
+    );
 }
 
 #[tokio::test]
@@ -626,7 +631,11 @@ async fn all_cached_passes_without_building() {
         service.run(ANYONE, id).await.unwrap().status(),
         RunStatus::Passed
     );
-    assert!(service.builder.built().is_empty());
+    assert!(
+        service.builder.built().is_empty(),
+        "{:?}",
+        service.builder.built()
+    );
 }
 
 #[tokio::test]
@@ -645,7 +654,11 @@ async fn a_broken_flake_fails_and_a_broken_builder_errors() {
         let id = service.enqueue(request("lucas/dummy")).await.unwrap();
         assert!(service.work_next().await.unwrap());
         assert_eq!(service.run(ANYONE, id).await.unwrap().status(), status);
-        assert!(service.checks(ANYONE, id).await.unwrap().is_empty());
+        assert!(
+            service.checks(ANYONE, id).await.unwrap().is_empty(),
+            "{:?}",
+            service.checks(ANYONE, id).await.unwrap()
+        );
         let log = service.run_log(ANYONE, id).await.unwrap();
         assert_eq!(log.len(), 1, "the reason is logged");
     }
@@ -802,7 +815,11 @@ async fn a_follower_gets_every_line_once_then_the_end() {
     assert!(worked.unwrap());
     let stored = service.run_log(ANYONE, id).await.unwrap();
     assert_eq!(seen, stored, "each stored line exactly once, in order");
-    assert!(!seen.is_empty());
+    assert!(
+        !seen.is_empty(),
+        "expected {} not to be empty",
+        stringify!(seen)
+    );
 
     // A run that is over replays its log and ends at once.
     let mut after = service
@@ -823,14 +840,22 @@ async fn logs_are_deleted_after_the_repos_retention_but_runs_stay() {
     let service = service.with_retention(Retention::new(30, 90));
     let id = service.enqueue(request("lucas/dummy")).await.unwrap();
     assert!(service.work_next().await.unwrap());
-    assert!(!service.run_log(ANYONE, id).await.unwrap().is_empty());
+    assert!(
+        !service.run_log(ANYONE, id).await.unwrap().is_empty(),
+        "expected {} not to be empty",
+        stringify!(service.run_log(ANYONE, id).await.unwrap())
+    );
 
     let day = 86_400;
     clock.0.fetch_add(2 * day - 1, Ordering::Relaxed);
     assert_eq!(service.delete_expired_logs().await.unwrap(), 0);
     clock.0.fetch_add(1, Ordering::Relaxed);
     assert!(service.delete_expired_logs().await.unwrap() > 0);
-    assert!(service.run_log(ANYONE, id).await.unwrap().is_empty());
+    assert!(
+        service.run_log(ANYONE, id).await.unwrap().is_empty(),
+        "{:?}",
+        service.run_log(ANYONE, id).await.unwrap()
+    );
     assert_eq!(
         service.run(ANYONE, id).await.unwrap().status(),
         RunStatus::Failed
@@ -896,6 +921,39 @@ async fn a_passed_run_on_the_deploy_branch_deploys_what_it_built() {
 }
 
 #[tokio::test]
+async fn a_deploy_pushes_the_deployments_whole_closure_even_when_cached() {
+    let evaluation = vec![
+        derivation("checks.x86_64-linux.pass", "x86_64-linux", PASS, true),
+        derivation(DEPLOYMENT_ATTR, "x86_64-linux", DEPLOYMENT_DRV, true),
+    ];
+    let builder = ScriptedBuilder::new(&["x86_64-linux"], Ok(evaluation))
+        .with_file(DEPLOYMENT_OUT, DEPLOYMENT_FILE);
+    let (service, _) = with_cache(builder, deploying("main"), limits(), Some(policy()));
+    let id = service.enqueue(request("lucas/dummy")).await.unwrap();
+    assert!(service.work_next().await.unwrap());
+
+    assert!(service.builder.pushed().is_empty(), "nothing was built");
+    assert_eq!(
+        service.builder.closures_pushed(),
+        [(String::from("private-lucas"), String::from(DEPLOYMENT_OUT))]
+    );
+    let log = service.run_log(ANYONE, id).await.unwrap();
+    assert!(
+        lines(&log)
+            .iter()
+            .any(|line| line.starts_with("pushed the deployment's closure"))
+    );
+    let pushes = service.pushes(ANYONE, id).await.unwrap();
+    assert_eq!(pushes.len(), 1, "the closure push is kept on the run");
+    assert_eq!(pushes[0].kind(), PushKind::Closure);
+    assert_eq!(pushes[0].cache(), "private-lucas");
+    let repo = RepoName::parse(String::from("lucas/dummy")).unwrap();
+    let deployments = service.deployments(ANYONE, &repo, None, 10).await.unwrap();
+    assert_eq!(deployments.len(), 1);
+    assert_eq!(deployments[0].run(), id.get());
+}
+
+#[tokio::test]
 async fn other_branches_do_not_deploy() {
     let (service, _) = with_config(
         deploying_builder(DEPLOYMENT_FILE),
@@ -932,7 +990,11 @@ async fn a_broken_deployment_fails_the_run_and_deploys_nothing() {
         "{log:?}"
     );
     service.deliver_due().await.unwrap();
-    assert!(service.notifier.delivered().is_empty());
+    assert!(
+        service.notifier.delivered().is_empty(),
+        "{:?}",
+        service.notifier.delivered()
+    );
 }
 
 #[tokio::test]
@@ -952,5 +1014,9 @@ async fn a_failed_run_deploys_nothing() {
         RunStatus::Failed
     );
     service.deliver_due().await.unwrap();
-    assert!(service.notifier.delivered().is_empty());
+    assert!(
+        service.notifier.delivered().is_empty(),
+        "{:?}",
+        service.notifier.delivered()
+    );
 }

@@ -183,7 +183,11 @@ post-receive ──► POST /api/runs ──► RunStore (queued)
 7. **Reruns.** Failed checks are built again, up to `reruns` times. Each try is
    recorded, so flaky checks show up as "failed then passed".
 8. **Push.** `nix copy --to <cache-url>` the outputs that were built (not the
-   ones downloaded), using the service token.
+   ones downloaded), using the service token. A run that deploys also pushes
+   the deployment's whole closure, downloaded paths included, so a worker
+   can boot it from our cache alone
+   ([../decisions/ci-deploy-push-scope.md](../decisions/ci-deploy-push-scope.md)).
+   A failed push is a logged warning, never a failed run.
 9. **Finish.** Write the run result and the events in one transaction (see
    Events).
 

@@ -56,10 +56,25 @@ impl std::error::Error for StartError {}
 
 /// A started CI service: its workers, dispatcher and retention task run
 /// until this is dropped.
-#[derive(Debug)]
-pub struct Runtime {
+pub struct Runtime<A, D> {
     router: Router,
     config: Config,
+    /// The use cases, for embedders that read runs without HTTP (the
+    /// monolith's repohub).
+    #[allow(
+        clippy::type_complexity,
+        reason = "the wiring spelled out: the project uses no type aliases"
+    )]
+    service: Arc<
+        Service<
+            SqliteRunStore,
+            SystemClock,
+            NixBuilder,
+            GitConfigSource,
+            Routed<WebhookNotifier<FileSecretStore>, D>,
+            A,
+        >,
+    >,
     /// Why: dropping the set aborts the tasks; a run cut off this way is
     /// requeued at the next start.
     #[expect(
@@ -69,7 +84,15 @@ pub struct Runtime {
     tasks: JoinSet<()>,
 }
 
-impl Runtime {
+impl<A, D> fmt::Debug for Runtime<A, D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Runtime")
+            .field("bind_address", &self.config.bind_address())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<A: Access, D: Notifier> Runtime<A, D> {
     /// Open the store, requeue interrupted runs and start
     /// `max_concurrent_runs` workers, the outbox dispatcher and log
     /// retention. Reads of runs and logs are checked with `access`, and
@@ -81,7 +104,7 @@ impl Runtime {
     ///
     /// [`StartError`] when the store, the recovery or the webhook client
     /// fails.
-    pub fn start<A: Access, D: Notifier>(
+    pub fn start(
         config: Config,
         access: A,
         deploys: D,
@@ -160,8 +183,9 @@ impl Runtime {
             tasks.spawn(async move { retention.expire_logs(RETENTION_SWEEP).await });
             tracing::info!(workers = config.max_concurrent_runs(), "CI service started");
             Ok(Self {
-                router: router(service),
+                router: router(Arc::clone(&service)),
                 config,
+                service,
                 tasks,
             })
         }
@@ -170,6 +194,27 @@ impl Runtime {
     /// The HTTP API. Serve it, or merge it into a larger router.
     pub fn router(&self) -> Router {
         self.router.clone()
+    }
+
+    /// The use cases (runs, checks, pushes, deployments), to call in process.
+    #[must_use]
+    #[allow(
+        clippy::type_complexity,
+        reason = "the wiring spelled out: the project uses no type aliases"
+    )]
+    pub fn service(
+        &self,
+    ) -> Arc<
+        Service<
+            SqliteRunStore,
+            SystemClock,
+            NixBuilder,
+            GitConfigSource,
+            Routed<WebhookNotifier<FileSecretStore>, D>,
+            A,
+        >,
+    > {
+        Arc::clone(&self.service)
     }
 
     /// Where the config says to serve the API.

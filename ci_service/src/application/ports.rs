@@ -12,6 +12,7 @@ use crate::domain::access::{Credential, Principal, Visibility};
 use crate::domain::check::{Check, CheckId, CheckStatus, Derivation, NewCheck, Systems};
 use crate::domain::event::{Delivery, EventPayload, Target};
 use crate::domain::log::{LogLine, LogOrigin, NewLogLine};
+use crate::domain::record::{DeploymentRecord, PushRecord};
 use crate::domain::repo_config::{CheckSelection, RepoSettings, RunSettings, Timeouts};
 use crate::domain::run::{GitRef, NewRun, RepoName, Run, RunId, RunStatus};
 
@@ -220,6 +221,35 @@ pub trait RunStore: Send + Sync + 'static {
         run: RunId,
         origins: &[LogOrigin<'_>],
     ) -> impl Future<Output = Result<Vec<LogLine>, StoreError>> + Send;
+
+    /// Keep what one upload of `run` to a cache did.
+    fn record_push<'a>(
+        &'a self,
+        run: RunId,
+        push: &'a PushRecord,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send + 'a;
+
+    /// A run's uploads, in order.
+    fn pushes(
+        &self,
+        run: RunId,
+    ) -> impl Future<Output = Result<Vec<PushRecord>, StoreError>> + Send;
+
+    /// A page of the deployments runs of `repo` sent, newest first, with
+    /// ids below `before`.
+    /// Why: they are the deploy deliveries of the outbox, kept after delivery.
+    fn deployments<'a>(
+        &'a self,
+        repo: &'a RepoName,
+        before: Option<i64>,
+        limit: u32,
+    ) -> impl Future<Output = Result<Vec<DeploymentRecord>, StoreError>> + Send + 'a;
+
+    /// How many checks of each status each of `runs` has.
+    fn check_counts<'a>(
+        &'a self,
+        runs: &'a [RunId],
+    ) -> impl Future<Output = Result<Vec<(RunId, CheckStatus, u32)>, StoreError>> + Send + 'a;
 }
 
 /// Why a builder could not do its job.
@@ -346,6 +376,17 @@ pub trait Builder: Send + Sync + 'static {
     fn push(
         &self,
         drvs: &[&str],
+        cache: &str,
+    ) -> impl Future<Output = Result<usize, BuilderError>> + Send;
+
+    /// Upload to `cache` the whole closure of store path `path`, downloaded
+    /// dependencies included (the cache skips what it has). Returns how many
+    /// paths the closure holds.
+    /// Why: a worker substitutes a deployment from this cache alone, and a
+    /// binary cache refuses a path whose references it lacks.
+    fn push_closure(
+        &self,
+        path: &str,
         cache: &str,
     ) -> impl Future<Output = Result<usize, BuilderError>> + Send;
 }

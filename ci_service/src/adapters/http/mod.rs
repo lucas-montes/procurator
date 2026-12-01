@@ -3,6 +3,7 @@
 mod checks;
 mod credential;
 mod error;
+mod records;
 mod router;
 mod runs;
 mod shared;
