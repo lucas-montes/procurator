@@ -1,5 +1,6 @@
 {
-  "rpc_listen_addr": "127.0.0.1:8090",
+  "rpc_listen_addr": "127.0.0.1:7101",
+  "ingress": { "listen_addr": "127.0.0.1:18101", "domain": "apps.local" },
   "health_tick_millis": 1000,
   "worker_id": "worker-1",
   "master_addr": "127.0.0.1:7001",

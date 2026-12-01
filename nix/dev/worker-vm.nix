@@ -2,8 +2,12 @@
 # (dev/procurator.toml). Not part of the product: each VM stands in for a
 # remote server.
 #
-#   nix run .#dev-worker-1
-#   nix run .#dev-worker-2      (another terminal)
+#   nix run .#dev-worker-2
+#   nix run .#dev-worker-3      (another terminal)
+#
+# Which workers exist and their specs (cores, memory, disk): `devWorkers`
+# in flake.nix, one line each. Worker-1 is usually the worker on the host
+# (dev/worker.json); `dev-worker-1` is its no-root stand-in, never both.
 #
 # Isolated like a remote server:
 #   - Its own /nix/store (a store image plus a writable overlay on its disk),
@@ -33,7 +37,15 @@
 {
   pkgs,
   nixpkgs,
-}: index: let
+}: {
+  index,
+  # The QEMU machine: what the worker has for itself and the VMs it boots
+  # (nested), like a server's size.
+  cores,
+  memoryMiB,
+  # The store overlay plus a root disk copy per deployed VM (sparse).
+  diskMiB,
+}: let
   n = toString index;
   workerId = "worker-${n}";
 
@@ -64,10 +76,9 @@
         networking.hostName = "dev-worker-${n}";
 
         virtualisation = {
-          cores = 2;
-          memorySize = 4096;
-          # The store overlay plus a root disk copy per deployed VM.
-          diskSize = 20480;
+          inherit cores;
+          memorySize = memoryMiB;
+          diskSize = diskMiB;
           graphics = false;
           # Why: a remote server has its own store. The store image holds
           # this VM's own system; the overlay on the disk takes what the

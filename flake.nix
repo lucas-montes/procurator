@@ -140,11 +140,19 @@
           );
           inherit nixpkgs;
         };
-        # dev/control-plane.toml declares worker-1 and worker-2.
-        devWorkers = map (index: {
-          name = "dev-worker-${toString index}";
-          value = devWorker index;
-        }) [1 2];
+        # One line per worker, each sized like a different server. A new
+        # one also goes in dev/control-plane.toml (`[[workers]]`, or it gets
+        # no VMs), dev/console*.toml and dev/repohub.toml (`worker_addrs`).
+        # dev-worker-1 is the no-root stand-in for the host worker
+        # (dev/worker.json, also worker-1): run one or the other.
+        devWorkers = map (spec: {
+          name = "dev-worker-${toString spec.index}";
+          value = devWorker spec;
+        }) [
+          { index = 1; cores = 2; memoryMiB = 4096; diskMiB = 20480; }
+          { index = 2; cores = 2; memoryMiB = 3072; diskMiB = 15360; }
+          { index = 3; cores = 4; memoryMiB = 6144; diskMiB = 40960; }
+        ];
       in
       {
         nixosModules.procurator = import ./nix/modules;

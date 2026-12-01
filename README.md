@@ -213,24 +213,33 @@ The VMs keep no state between runs (`--keep-vm-state` keeps their disks).
 ### Workers in QEMU for the `cargo run` monolith
 
 ```nu
-nix run .#dev-worker-1
-nix run .#dev-worker-2     # optional, in another terminal
+nix run .#dev-worker-2
+nix run .#dev-worker-3     # optional, in another terminal
 ```
 
 These VMs are for testing only, not part of Procurator. Each stands in for a remote server, isolated from your machine:
 - **Inside each VM:** the worker, its VM bridge and cloud-hypervisor (nested KVM). They don't need root and don't touch your host's network.
 - **Its own `/nix/store`:** deployed VMs are substituted from the monolith's cache (`http://10.0.2.2:8081/public`), then cache.nixos.org. So a deploy shows up as cache traffic.
-- **Only the network reaches your machine:** the worker polls the control plane at `10.0.2.2:7001`, which is your host as seen from QEMU, as `worker-<n>`. `dev/control-plane.toml` declares `worker-1` and `worker-2`.
+- **Only the network reaches your machine:** the worker polls the control plane at `10.0.2.2:7001`, which is your host as seen from QEMU, as `worker-<n>`. `dev/control-plane.toml` declares `worker-1` to `worker-3`.
+- **Sizes:** one line per worker in `devWorkers` (`flake.nix`), each like a different server; a new worker is one more line there, plus its id in `dev/control-plane.toml`, `dev/console*.toml` and `dev/repohub.toml`.
+
+| Worker | Cores | Memory | Disk |
+|---|---|---|---|
+| `dev-worker-1` | 2 | 4 GiB | 20 GiB |
+| `dev-worker-2` | 2 | 3 GiB | 15 GiB |
+| `dev-worker-3` | 4 | 6 GiB | 40 GiB |
+
+`worker-1` is usually the worker on your host (`dev/worker.json`, root and `br0`, see below), with the same API and ingress ports as `dev-worker-1`, its no-root stand-in. Run one or the other. The console reads the host's worker-1 and the QEMU worker-2 and worker-3 with `dev/console.toml`, and all three in QEMU with `dev/console-qemu.toml`.
 
 Worker `n` forwards these ports to localhost:
 
-| Port | worker-1 | worker-2 | What |
-|---|---|---|---|
-| 19530+n | 19531 | 19532 | its journal, for `dev/console-qemu.toml` |
-| 18000+n | 18001 | 18002 | the first deployed VM's port 8000 |
-| 18100+n | 18101 | 18102 | its app ingress: `curl -H 'Host: api.prod.shop.apps.local' localhost:18101/health` |
-| 7100+n | 7101 | 7102 | its Cap'n Proto API (VM logs for repohub, `worker_addrs` in `dev/repohub.toml`); loopback only |
-| 2222+n | 2223 | 2224 | ssh as `root`, password `dev` |
+| Port | worker-1 | worker-2 | worker-3 | What |
+|---|---|---|---|---|
+| 19530+n | 19531 | 19532 | 19533 | its journal, for the console |
+| 18000+n | 18001 | 18002 | 18003 | the first deployed VM's port 8000 |
+| 18100+n | 18101 | 18102 | 18103 | its app ingress: `curl -H 'Host: api.prod.shop.apps.local' localhost:18101/health` |
+| 7100+n | 7101 | 7102 | 7103 | its Cap'n Proto API (VM logs for repohub, `worker_addrs` in `dev/repohub.toml`); loopback only |
+| 2222+n | 2223 | 2224 | 2225 | ssh as `root`, password `dev` |
 
 Its state is under `~/.local/state/procurator/`: the disk `dev-worker-<n>.qcow2` and QEMU's scratch directory `dev-worker-<n>/`, which holds the store image rebuilt each boot. The full loop is in [hello-python's "The whole loop on your machine"](examples/hello-python/README.md#the-whole-loop-on-your-machine).
 

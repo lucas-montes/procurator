@@ -8,7 +8,7 @@
 # nothing: it rebuilds its whole view (machines, VMs, the messages between
 # services) by reading each service's own JSON logs, following the
 # convention in context/specs/log-events.md. Worker on this machine
-# instead: dev/console.toml.
+# instead of worker-1 in QEMU: dev/console.toml.
 
 # Where the web UI listens. It has no authentication: keep it on loopback.
 http_addr = "127.0.0.1:8095"
@@ -61,4 +61,11 @@ name = "worker-2"
 service = "worker:worker-2"
 kind = "journal_gateway"
 url = "http://127.0.0.1:19532"
+unit = "procurator-worker.service"
+
+[[sources]]
+name = "worker-3"
+service = "worker:worker-3"
+kind = "journal_gateway"
+url = "http://127.0.0.1:19533"
 unit = "procurator-worker.service"

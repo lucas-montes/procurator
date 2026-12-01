@@ -18,10 +18,10 @@ fallback built into the code (decision: [decisions/dev-configs.md](../decisions/
 | `dev/ci.toml` | CI on 127.0.0.1:8082. DB `/tmp/procurator-dev-ci.db`, repos `/tmp/procurator-dev/git`, `cache_base_url` 127.0.0.1:8081, `netrc_file = /tmp/procurator-dev-ci.netrc` (read at push time, so it can be written after start), `allowed_uris` = defaults + `path:/nix/store/` |
 | `dev/repohub.toml` | repohub on 127.0.0.1:8083, DB `/tmp/procurator-dev-repohub.db`, same repos dir |
 | `dev/cache.toml` | cache on 127.0.0.1:8081, cache `public` (anonymous read, token write), admin token literal `dev-admin-token`, sign key `cache/cache-private.pem` (throwaway dev key) |
-| `dev/control-plane.toml` | embedded control plane on 127.0.0.1:7001, inventory `worker-1`, `worker-2` |
-| `dev/worker.json` | host worker (root): master 127.0.0.1:7001, RPC 8090, proxy 8443, bridge `br0` 10.0.0.1, pool 10.0.0.2–254, state under `/tmp/procurator-dev/worker/`, log `/tmp/procurator-dev-worker.log`, TLS from `worker/tests/data/dev-tls/` (gitignored, generated with openssl) |
-| `dev/console.toml` | console on 127.0.0.1:8095: monolith log file (as `control_plane`) + host worker log file |
-| `dev/console-qemu.toml` | same, but the workers through the QEMU workers' journal gateways (127.0.0.1:19531, 19532) |
+| `dev/control-plane.toml` | embedded control plane on 127.0.0.1:7001, inventory `worker-1` to `worker-3` |
+| `dev/worker.json` | host worker `worker-1` (root): master 127.0.0.1:7001, API 7101 and ingress 18101 (the same ports as QEMU `dev-worker-1`, so repohub and the docs work with either), proxy 8443, bridge `br0` 10.0.0.1, pool 10.0.0.2–254, state under `/tmp/procurator-dev/worker/`, log `/tmp/procurator-dev-worker.log`, TLS from `worker/tests/data/dev-tls/` (gitignored, generated with openssl) |
+| `dev/console.toml` | console on 127.0.0.1:8095: monolith log file (as `control_plane`), host worker-1 log file, QEMU worker-2 and worker-3 journal gateways (19532, 19533) |
+| `dev/console-qemu.toml` | same, but worker-1 to worker-3 all through QEMU journal gateways (127.0.0.1:19531–19533) |
 
 - **Facts behind the paths:**
   - SQLite DBs sit directly in `/tmp` because the CI and repohub don't create a database's parent directory.
@@ -40,7 +40,7 @@ fallback built into the code (decision: [decisions/dev-configs.md](../decisions/
 
 ## 2. Workers in QEMU for that monolith: `nix run .#dev-worker-<n>`
 
-`nix/dev/worker-vm.nix`, a function of the worker number `n`. Flake: `packages`/`apps` `dev-worker-1` and `dev-worker-2` (`devWorkers` in `flake.nix`). Test-only: each VM stands in for a remote server (decision: [decisions/dev-worker-qemu.md](../decisions/dev-worker-qemu.md)).
+`nix/dev/worker-vm.nix`, a function of `{index, cores, memoryMiB, diskMiB}`. Flake: `packages`/`apps` `dev-worker-<n>` from `devWorkers` in `flake.nix`, one line per worker: 1 (2 cores, 4 GiB, 20 GiB), 2 (2, 3 GiB, 15 GiB), 3 (4, 6 GiB, 40 GiB). Usual layout: worker-1 on the host (`dev/worker.json`), worker-2 and worker-3 in QEMU; `dev-worker-1` is the no-root stand-in for the host worker, never both. A new worker: a line in `devWorkers`, plus its id in `dev/control-plane.toml`, `dev/console*.toml`, `dev/repohub.toml` `worker_addrs`. Test-only: each VM stands in for a remote server (decision: [decisions/dev-worker-qemu.md](../decisions/dev-worker-qemu.md)).
 
 - **NixOS VM** from `qemu-vm.nix` with the worker, `vmm` bridge (external `eth0`, /24), and journal gateway modules. Worker id `worker-<n>`, hostname `dev-worker-<n>`.
 - **No root:** QEMU user networking. The host is `10.0.2.2` inside the VM, so the worker's master is `10.0.2.2:7001`; this works with the monolith bound to 127.0.0.1.
@@ -54,9 +54,9 @@ fallback built into the code (decision: [decisions/dev-configs.md](../decisions/
   - 18000+n: socat inside the VM to the first VM, `10.0.0.2:8000`.
   - 2222+n: ssh as root, password `dev`.
 - **Disks, never in `/tmp`:** an 8 GB tmpfs filled up twice.
-  - `~/.local/state/procurator/dev-worker-<n>.qcow2`: the store overlay and the VMs' root disk copies (20 GB, sparse).
+  - `~/.local/state/procurator/dev-worker-<n>.qcow2`: the store overlay and the VMs' root disk copies (`diskMiB`, sparse; created once, so a new size needs the file deleted).
   - `~/.local/state/procurator/dev-worker-<n>/`: QEMU's `$TMPDIR` (the wrapper sets `USE_TMPDIR=1`). The run script rebuilds the store image there (about 2.2 GB) on every boot.
-- **Inventory:** `dev/control-plane.toml` declares `worker-1` and `worker-2`. A worker the control plane doesn't declare still polls, and gets an empty assignment. Placement is the deployment's `worker` field.
+- **Inventory:** `dev/control-plane.toml` declares `worker-1` to `worker-3`. A worker the control plane doesn't declare still polls, and gets an empty assignment. Placement is the deployment's `worker` field.
 
 ## 3. The dev cluster: `checks.nixos-dev-cluster` / `nix run .#dev-cluster`
 

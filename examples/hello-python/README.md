@@ -72,7 +72,7 @@ nix develop -c sh -c 'cargo run -- --config dev/procurator.toml | tee /tmp/procu
   - 18001: the deployed app.
   - 2223: ssh as root, password `dev`.
 - **State:** `~/.local/state/procurator/dev-worker-1.qcow2` (its store and the VMs' root disk copies) and `dev-worker-1/` (QEMU's scratch files). Delete them to start over.
-- **A second worker:** `nix run .#dev-worker-2` in another terminal, on ports 19532, 18002 and 2224. A VM lands on it when the deployment says `worker = "worker-2"`.
+- **More workers:** `nix run .#dev-worker-2` and `.#dev-worker-3` in other terminals (ports in the root README's "Workers in QEMU"; sizes in `devWorkers`, `flake.nix`). A VM lands on one when the deployment says `worker = "worker-2"`.
 
 ```nu
 nix run .#dev-worker-1          # the VM's serial console; log in as root/dev, or stop it with Ctrl-a x
@@ -80,7 +80,7 @@ nix run .#dev-worker-1          # the VM's serial console; log in as root/dev, o
 
 **Terminal 2, the worker: on your host** (`dev/worker.json`), instead of QEMU. It polls the control plane at 127.0.0.1:7001 as `worker-1`. It needs:
 - **Root and a bridge:** root for the tap devices, and a `br0` bridge at `10.0.0.1`, which `services.procurator.vmm` sets up on NixOS.
-- **Ports:** 8090 for RPC and 8443 for its TLS proxy.
+- **Ports:** 7101 for its API (repohub reads VM logs there), 18101 for the app ingress (both as QEMU worker-1), and 8443 for its TLS proxy.
 - **State:** its log is `/tmp/procurator-dev-worker.log`, and VM state is under `/tmp/procurator-dev/worker/`.
 - **The VM's files:** it boots the VM from your own `/nix/store`, where the CI built it.
 
@@ -93,8 +93,8 @@ nix develop -c sh -c 'cargo build -q -p worker && sudo env PATH="$PATH" ./target
 ```
 
 **Terminal 3, the console.** Then open http://127.0.0.1:8095. It reads the monolith's log file and the worker's logs:
-- **QEMU workers:** `dev/console-qemu.toml` reads each worker through its VM's journal gateway, on localhost:19531 and 19532.
-- **Host worker:** `dev/console.toml` reads the worker's log file.
+- **QEMU workers:** `dev/console-qemu.toml` reads worker-1 to worker-3 through their VMs' journal gateways, on localhost:19531 to 19533.
+- **Host worker:** `dev/console.toml` reads worker-1's log file, and the QEMU worker-2 and worker-3.
 
 ```nu
 nix develop -c cargo run -p console -- dev/console-qemu.toml    # QEMU worker
