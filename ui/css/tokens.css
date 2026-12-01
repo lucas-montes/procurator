@@ -1,0 +1,86 @@
+/* Procurator design system "Ledger": tokens.
+ *
+ * Calm, dense, tabular. IBM Plex Sans for the interface, IBM Plex Mono for
+ * data (ids, hashes, store paths, numbers). One accent (teal) for
+ * Procurator's own actions and links; semantic colours carry state.
+ *
+ * Themes: light by default; dark follows the OS, and an explicit
+ * data-theme="light" | "dark" on <html> overrides it both ways.
+ * Components use these tokens only, never literal colours.
+ */
+:root {
+  /* Surfaces and text */
+  --bg: #f4f6f7;          /* page */
+  --panel: #ffffff;       /* panels, tables, app bar */
+  --ink: #17202a;         /* text */
+  --muted: #5b6875;       /* secondary text, labels */
+  --line: #dde3e8;        /* borders, rules */
+
+  /* Accent: links, the active tab, Procurator's own actions */
+  --accent: #0f766e;
+  --accent-soft: #d8efec;
+
+  /* State. Each has a strong colour (text, dot, stroke) and a soft one (fill). */
+  --ok: #18804a;          /* running, passed, built, healthy */
+  --ok-soft: #dcf1e4;
+  --pend: #a26a05;        /* missing, queued, orphan, warming */
+  --pend-soft: #f6ead0;
+  --bad: #c0392b;         /* failed, error, unhealthy, rejected */
+  --bad-soft: #f7dfdc;
+  --cached: #3d5a80;      /* cached: done before, reused */
+  --cached-soft: #e1e8f2;
+  --idle: #8b96a3;        /* unknown, never seen, skipped */
+  --idle-soft: #eceff2;
+  --warn: var(--pend);
+
+  /* Message kinds (the console's map and feeds) */
+  --k-poll: #2f6fd6;
+  --k-heartbeat: #0f8f80;
+  --k-publish: #7c4dcc;
+  --k-status: #6b7686;
+  --k-rpc: #c96a1f;
+  --k-vmm: #b8408f;
+
+  /* Type */
+  --font-ui: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --text-xs: 11px;        /* column headers, eyebrows (uppercase) */
+  --text-sm: 12.5px;      /* data, pills, notes */
+  --text-md: 14px;        /* body */
+  --text-lg: 16px;        /* panel titles */
+  --text-xl: 20px;        /* page titles */
+
+  /* Shape and space */
+  --radius: 6px;          /* panels, inputs */
+  --radius-pill: 4px;     /* pills, chips: small and square, not round */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1416; --panel: #151d20; --ink: #e1e9ec; --muted: #8b9ba3; --line: #253238;
+    --accent: #4fb8a8; --accent-soft: #173733;
+    --ok: #4cc07f; --ok-soft: #15301f; --pend: #e0a53a; --pend-soft: #33270f;
+    --bad: #ef6f62; --bad-soft: #3a1b18; --cached: #8fb0d8; --cached-soft: #1c2938;
+    --idle: #6c7a83; --idle-soft: #1d262a;
+    --k-poll: #6b9bf0; --k-heartbeat: #39c2b0; --k-publish: #a988ec;
+    --k-status: #8d97a5; --k-rpc: #e39456; --k-vmm: #e07ab8;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1416; --panel: #151d20; --ink: #e1e9ec; --muted: #8b9ba3; --line: #253238;
+  --accent: #4fb8a8; --accent-soft: #173733;
+  --ok: #4cc07f; --ok-soft: #15301f; --pend: #e0a53a; --pend-soft: #33270f;
+  --bad: #ef6f62; --bad-soft: #3a1b18; --cached: #8fb0d8; --cached-soft: #1c2938;
+  --idle: #6c7a83; --idle-soft: #1d262a;
+  --k-poll: #6b9bf0; --k-heartbeat: #39c2b0; --k-publish: #a988ec;
+  --k-status: #8d97a5; --k-rpc: #e39456; --k-vmm: #e07ab8;
+  color-scheme: dark;
+}

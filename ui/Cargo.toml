@@ -1,0 +1,10 @@
+[package]
+name = "ui"
+version = "0.1.0"
+edition = "2024"
+description = "Procurator's shared stylesheet (design system \"Ledger\") for the console and repohub"
+
+[dependencies]
+
+[lints]
+workspace = true

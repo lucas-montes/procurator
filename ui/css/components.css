@@ -1,0 +1,259 @@
+/* Procurator design system "Ledger": components.
+ * Shared by the console and repohub. Every colour comes from tokens.css.
+ */
+
+/* ── Base ─────────────────────────────────────────────────────────────── */
+* { box-sizing: border-box; }
+html { background: var(--bg); }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: var(--text-md)/1.45 var(--font-ui);
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, h3 { margin: 0; font-weight: 600; line-height: 1.25; text-wrap: balance; }
+h1 { font-size: var(--text-xl); }
+h2 { font-size: var(--text-lg); }
+h3 { font-size: var(--text-md); }
+code, .mono { font-family: var(--font-data); font-size: var(--text-sm); }
+.muted { color: var(--muted); }
+.sub { color: var(--muted); margin: 0 0 var(--space-4); }
+.note { color: var(--muted); font-size: var(--text-sm); }
+.empty { color: var(--muted); padding: var(--space-4) 0; }
+/* Uppercase labels: column headers, stat labels, lineage stages. */
+.eyebrow {
+  font: 500 var(--text-xs)/1.2 var(--font-data);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+
+/* ── App bar: brand, app name, tabs, status on the right ──────────────── */
+.app-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  padding: 10px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.app-bar .brand { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.app-bar .brand b { color: var(--accent); font-weight: 600; }
+.app-bar .brand:hover { text-decoration: none; }
+.app-bar nav { display: flex; flex-wrap: wrap; gap: 2px; }
+.app-bar nav a {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+}
+.app-bar nav a:hover { color: var(--ink); text-decoration: none; }
+.app-bar nav a.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.app-bar .end { margin-left: auto; display: flex; align-items: center; gap: var(--space-3); }
+
+/* Live connection indicator: .live, .live.on, .live.off */
+.live { font: var(--text-sm)/1 var(--font-data); color: var(--muted); white-space: nowrap; }
+.live::before {
+  content: "";
+  display: inline-block;
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  margin-right: 6px;
+  background: var(--idle);
+  vertical-align: 1px;
+}
+.live.on::before { background: var(--ok); }
+.live.off::before { background: var(--bad); }
+
+/* ── Page and panels ──────────────────────────────────────────────────── */
+.page { padding: var(--space-4) 20px 40px; max-width: 1400px; margin: 0 auto; }
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  min-width: 0;
+}
+.panel > h2 { margin-bottom: 10px; }
+.grid {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  margin-bottom: var(--space-4);
+}
+
+/* Key figures in a row: .stats > .stat > .label + .value */
+.stats { display: flex; flex-wrap: wrap; gap: 10px 28px; margin-bottom: var(--space-4); }
+.stat .label {
+  display: block;
+  font: 500 var(--text-xs)/1.2 var(--font-data);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.stat .value { font: 600 18px/1.3 var(--font-ui); font-variant-numeric: tabular-nums; }
+
+/* ── Tables: hairline rows, mono data ─────────────────────────────────── */
+.table-wrap { overflow-x: auto; min-width: 0; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th {
+  font: 500 var(--text-xs)/1.2 var(--font-data);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+tr:last-child td { border-bottom: 0; }
+td.num, th.num { text-align: right; font-family: var(--font-data); font-size: var(--text-sm); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover td { background: var(--bg); }
+
+/* ── Pill: one state, the same words in both apps ─────────────────────── */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  font: 500 var(--text-sm)/1.2 var(--font-ui);
+  white-space: nowrap;
+  color: var(--idle);
+  background: var(--idle-soft);
+}
+.pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.pill.ok, .pill.running, .pill.passed, .pill.built, .pill.healthy, .pill.public,
+.pill.passing, .pill.delivered {
+  color: var(--ok); background: var(--ok-soft);
+}
+.pill.pend, .pill.missing, .pill.queued, .pill.building, .pill.orphan, .pill.warming, .pill.pending,
+.pill.retrying {
+  color: var(--pend); background: var(--pend-soft);
+}
+.pill.bad, .pill.failed, .pill.error, .pill.errored, .pill.unhealthy, .pill.rejected, .pill.timed_out,
+.pill.failing {
+  color: var(--bad); background: var(--bad-soft);
+}
+.pill.cached, .pill.private { color: var(--cached); background: var(--cached-soft); }
+
+/* ── Chip buttons: toggles in a toolbar ───────────────────────────────── */
+.chipbtn {
+  font: var(--text-sm)/1.4 var(--font-ui);
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  border-radius: var(--radius-pill);
+  padding: 2px 10px;
+  cursor: pointer;
+}
+.chipbtn.on { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+
+/* ── Buttons and inputs ───────────────────────────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 var(--text-md)/1.2 var(--font-ui);
+  padding: 7px 14px;
+  border-radius: var(--radius);
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--panel);
+  cursor: pointer;
+}
+.btn:hover { filter: brightness(1.08); text-decoration: none; }
+.btn.secondary, .btn.btn-secondary { background: var(--panel); color: var(--ink); border-color: var(--line); }
+.btn.secondary:hover, .btn.btn-secondary:hover { border-color: var(--muted); filter: none; }
+input, textarea, select {
+  font: var(--text-md)/1.4 var(--font-ui);
+  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 7px 10px;
+}
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+/* ── Lineage: push → run → cache → generation → VM ────────────────────── */
+/* .lineage > .step(.ok|.bad|.pend|.cache|.gen) > .k + .v + .s */
+.lineage { display: flex; flex-wrap: wrap; }
+.lineage .step {
+  display: grid;
+  gap: 2px;
+  flex: 1 1 130px;
+  min-width: 0;
+  padding: 8px 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+.lineage .step + .step { border-left: 0; }
+.lineage .step:first-child { border-radius: var(--radius) 0 0 var(--radius); }
+.lineage .step:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+.lineage .k {
+  font: 500 10.5px/1.2 var(--font-data);
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: var(--muted);
+}
+.lineage .v { font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.lineage .s { font: var(--text-sm)/1.3 var(--font-data); color: var(--muted); overflow-wrap: anywhere; }
+.lineage .step.ok { box-shadow: inset 0 3px 0 var(--ok); }
+.lineage .step.bad { box-shadow: inset 0 3px 0 var(--bad); }
+.lineage .step.pend { box-shadow: inset 0 3px 0 var(--pend); }
+.lineage .step.cache { box-shadow: inset 0 3px 0 var(--cached); }
+.lineage .step.gen { box-shadow: inset 0 3px 0 var(--accent); }
+
+/* ── Meter: used of a quota ───────────────────────────────────────────── */
+.meter {
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.meter > span { display: block; height: 100%; background: var(--cached); }
+
+/* ── Log: build and run output ────────────────────────────────────────── */
+.log {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font: 12px/1.55 var(--font-data);
+  color: var(--ink);
+  overflow-x: auto;
+  white-space: pre;
+}
+.log .dim { color: var(--muted); }
+.log .err { color: var(--bad); }
+
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; animation: none !important; }
+}
+
+/* Charts (ui/js/charts.js draws into these). */
+.chart { min-height: 180px; width: 100%; }
+.chart-empty { display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: var(--text-sm); border: 1px dashed var(--line); border-radius: 6px; }
+.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.charts h3 { font: 500 var(--text-sm)/1.4 var(--font-ui); color: var(--muted); margin: 0 0 6px; }
+
+/* Service map (an SVG drawn by the server). */
+.map svg { width: 100%; height: auto; }
+.map .node rect { fill: var(--panel); stroke: var(--line); stroke-width: 1; rx: 6; }
+.map .node.ok rect { stroke: var(--ok); }
+.map .node.bad rect { stroke: var(--bad); stroke-width: 2; }
+.map .node.pend rect { stroke: var(--pend); }
+.map .node text { fill: var(--ink); font: 500 13px var(--font-ui); }
+.map .node text.sub { fill: var(--muted); font: 11px var(--font-data); }
+.map .edge { stroke: var(--muted); stroke-width: 1.2; fill: none; marker-end: url(#arrow); }
+.map a:hover rect { fill: var(--accent-soft); }
+
+/* Long store paths and hashes: break anywhere, copy whole. */
+.path { font-family: var(--font-data); font-size: var(--text-sm); word-break: break-all; }
+details > summary { cursor: pointer; color: var(--muted); font-size: var(--text-sm); }
