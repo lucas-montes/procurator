@@ -72,6 +72,168 @@ nix flake check                 # Nix eval tests (and VM tests with KVM)
 
 Start with [`examples/`](examples/README.md): `hello-python` for the build → check → deploy loop, `python-workload` for the worker.
 
+### The monolith with `cargo run`
+
+```nu
+nix develop -c cargo run -- --config dev/procurator.toml
+```
+
+`nix develop` puts `nix-eval-jobs` on `PATH`; the CI needs it to evaluate checks. One process starts four services, each on the address its own file in `dev/` names:
+
+| Service | Address | What it does |
+|---|---|---|
+| repohub | http://127.0.0.1:8083 | Web UI and JSON API for users, projects and repos. Creating a repo runs `git init --bare` in `/tmp/procurator-dev/git/<user>/<repo>.git`. Owns API tokens and repo visibility. |
+| CI | http://127.0.0.1:8082 | `POST /api/runs` queues a run. The CI clones the commit, evaluates `checks` with `nix-eval-jobs`, builds them, then pushes the outputs to the cache. Run reads ask repohub who may see the repo. |
+| cache | http://127.0.0.1:8081/public | A Nix binary cache (`public`: anyone reads, a write token uploads), signed with the dev key in `cache/`. Admin token: `dev-admin-token`. |
+| control plane | 127.0.0.1:7001 | Cap'n Proto, not HTTP; you can't curl it. Workers poll it for desired state. A passing run of a flake with `procuratorDeployment` publishes the next generation here. For a worker (`dev/worker.json`, as root) and the console (`dev/console.toml`) next to it, follow [hello-python's "The whole loop on your machine"](examples/hello-python/README.md#the-whole-loop-on-your-machine). |
+
+There's no git server and no hook locally. You push to the bare repo by path and queue the run yourself, which is the request the hook would send. State lives in `/tmp/procurator-dev`, `/tmp/procurator-dev-ci.db`, `/tmp/procurator-dev-repohub.db` and `/tmp/procurator-dev-ci.netrc`; delete them to start over.
+
+Test every endpoint from a second [nushell](https://www.nushell.sh) at the repo root:
+
+```nu
+let repohub = "http://127.0.0.1:8083"
+let ci = "http://127.0.0.1:8082"
+let cache = "http://127.0.0.1:8081"
+let admin = "Authorization: Bearer dev-admin-token"
+let json = "Content-Type: application/json"
+
+# --- cache: probes (no auth), the Nix endpoints, admin endpoints
+curl -s $"($cache)/healthz"                          # ok
+curl -s $"($cache)/readyz"                           # ok
+curl -s $"($cache)/public/nix-cache-info"            # StoreDir, Priority
+curl -s -H $admin $"($cache)/metrics"                # Prometheus text; 401 without the token
+# Mint a write token for the CI. The CI reads the netrc when it pushes, so no restart is needed.
+let minted = (curl -s -X POST -H $admin -H $json $"($cache)/_api/v1/tokens" -d '{"name":"ci","grants":[{"cache":"public","permission":"write"}]}' | from json)
+$"machine 127.0.0.1 password ($minted.token)\n" | save -f /tmp/procurator-dev-ci.netrc
+curl -s -H $admin $"($cache)/_api/v1/tokens" | from json | get tokens
+
+# --- repohub: create user dev, project hello, repo hello (JSON API)
+curl -s -H $json $"($repohub)/users" -d '{"username":"dev"}'                  # {"id":1}
+curl -s -H $json $"($repohub)/dev/projects" -d '{"name":"hello"}'
+curl -s -H $json $"($repohub)/dev/hello/repositories" -d '{"name":"hello"}'
+# Repos start private. Make this one public so anonymous reads work; or mint a token: `token create dev laptop`.
+cargo run -q -p repohub -- --config dev/repohub.toml repo visibility dev hello public
+# HTML pages (open them in a browser too)
+for p in ["/" "/dev" "/dev/hello" "/dev/hello/hello" "/dev/hello/hello/flake"
+          "/dev/hello/testing" "/dev/hello/configuration" "/dev/hello/agents"
+          "/dev/hello/documentation" "/dev/hello/stats" "/dev/hello/milestones"
+          "/gerrit/dev/hello/hello/changes" "/gerrit/dev/hello/hello/changes/ui"] {
+  print $"(curl -s -o /dev/null -w '%{http_code}' $'($repohub)($p)') ($p)"
+}
+
+# --- a flake with one check, pushed to the bare repo
+# The nonce keeps the check new. If its output is already in your store, the check reports `cached` and nothing is pushed.
+let nonce = (random chars)
+let work = (mktemp -d)
+cd $work
+git init -q -b main
+$'{
+  outputs = { self }: {
+    checks.x86_64-linux.hello = derivation {
+      name = "hello-check"; system = "x86_64-linux";
+      builder = "/bin/sh"; args = [ "-c" "echo ($nonce) > $out" ];
+    };
+  };
+}' | save flake.nix
+git add -A
+git -c user.name=dev -c user.email=dev@example.org commit -qm hello
+git push -q /tmp/procurator-dev/git/dev/hello.git HEAD:refs/heads/main
+let commit = (git rev-parse HEAD | str trim)
+cd -
+
+# --- CI: queue the run (what the git hook sends), then read it
+curl -s $"($ci)/health"                                                     # OK
+let run = (curl -s -H $json $"($ci)/api/runs" -d ({repo: "dev/hello", commit: $commit, ref: "refs/heads/main", pusher: "dev"} | to json) | from json)
+sleep 15sec
+curl -s $"($ci)/api/runs/($run.id)" | from json                             # status: passed
+curl -s $"($ci)/api/repos/dev/hello/runs?limit=5" | from json | get runs    # newest first; page with &before=<id>
+curl -s $"($ci)/api/runs/($run.id)/checks" | from json | get checks
+curl -s $"($ci)/api/runs/($run.id)/checks/checks.x86_64-linux.hello/log"    # the build log
+curl -s $"($ci)/api/runs/($run.id)/log"                                     # ends with "pushed 1 paths to cache public"
+
+# --- cache: the check's output is now in it
+let out = (nix-store -q --outputs (curl -s $"($ci)/api/runs/($run.id)/checks" | from json | get checks.0.drv_path) | str trim)
+curl -s $"($cache)/public/($out | path basename | split row '-' | first).narinfo"
+nix path-info --store $"($cache)/public" $out
+
+# --- cache: revoke the token
+let id = (curl -s -H $admin $"($cache)/_api/v1/tokens" | from json | get tokens.0.id)
+curl -s -o /dev/null -w "%{http_code}\n" -X DELETE -H $admin $"($cache)/_api/v1/tokens/($id)"   # 204
+```
+
+A private repo reads with a repohub token: `curl -s -H $"Authorization: Bearer ($token)" $"($ci)/api/runs/1"`, where `$token` comes from `cargo run -q -p repohub -- --config dev/repohub.toml token create dev laptop`. Without one, reads answer 403.
+
+### Test everything: the dev cluster
+
+Every service, wired the way a real install is (the NixOS modules in `nix/modules/`), on two QEMU VMs. Needs `/dev/kvm` with nested virtualisation (`cat /sys/module/kvm_*/parameters/nested` → `1`/`Y`); no root.
+
+| VM | Runs |
+|---|---|
+| `monolith` | git server, the monolith (`procurator`: CI, repohub, cache, embedded control plane), the console |
+| `worker1` | the worker (id `worker-1`) with its VM bridge; boots deployed VMs with cloud-hypervisor (nested); fetches them from the monolith's public cache |
+
+The scripted run, the same as CI would do it:
+
+```sh
+nix build .#checks.x86_64-linux.nixos-dev-cluster -L
+```
+
+It pushes a sample app (`nix/tests/dev-cluster/app.nix`) to the git server, waits for the CI run to pass, for the control plane to publish the deploy, for the worker to boot the VM and answer on port 8000, and for the console to show both machines and the VM.
+
+To play with it:
+
+```sh
+nix run .#dev-cluster        # a Python REPL that drives the VMs
+>>> start_all()              # boot monolith and worker1
+>>> test_script()            # optional: the scripted run above (push, CI, deploy)
+>>> monolith.shell_interact()   # a root shell in a VM (Ctrl-D to leave)
+```
+
+| What | Where (from your host) |
+|---|---|
+| Console (machines, VMs, live messages) | http://localhost:18095 |
+| Repohub (users, projects, repos) | http://localhost:18083 |
+| CI API (`/api/repos/<owner>/<repo>/runs`, `/api/runs/<id>/log`) | http://localhost:18082 |
+| Cache (`/public/nix-cache-info`) | http://localhost:18081 |
+| Git over SSH (root, password `dev`) | `ssh://root@localhost:2222/var/lib/git-server/<owner>/<repo>.git` |
+
+What to look at after `test_script()`:
+
+- CI: `curl localhost:18082/api/repos/dev/hello/runs`, then the run's `/log` and `/checks`.
+- Cache: the deploy's paths, e.g. `curl localhost:18081/public/<hash>.narinfo`.
+- Control plane and worker: `monolith.succeed("journalctl -u procurator | grep -i deploy")`, `worker1.succeed("journalctl -u procurator-worker | tail -50")`.
+- The deployed VM: `worker1.succeed("curl -s 10.0.0.2:8000")`.
+- The console: the map shows `worker-1` with the `hello` VM and the polls and heartbeats between it and the control plane.
+
+Pushing your own project: in the REPL the VMs reach the internet, and the CI allows `github:` inputs. Create a bare repo (`monolith.succeed("git init -q --bare --shared=group /var/lib/git-server/me/app.git && chgrp -R git /var/lib/git-server/me")`), add a `procurator.nix` like `examples/hello-python/procurator.nix` with `ci.cache = "public"`, deploy to worker `worker-1`, and `git push ssh://root@localhost:2222/var/lib/git-server/me/app.git HEAD:main`. A project whose `procurator` input comes from GitHub needs this checkout pushed first (see `examples/hello-python/README.md`).
+
+The VMs keep no state between runs (`--keep-vm-state` keeps their disks).
+
+### Workers in QEMU for the `cargo run` monolith
+
+```nu
+nix run .#dev-worker-1
+nix run .#dev-worker-2     # optional, in another terminal
+```
+
+These VMs are for testing only, not part of Procurator. Each stands in for a remote server, isolated from your machine:
+- **Inside each VM:** the worker, its VM bridge and cloud-hypervisor (nested KVM). They don't need root and don't touch your host's network.
+- **Its own `/nix/store`:** deployed VMs are substituted from the monolith's cache (`http://10.0.2.2:8081/public`), then cache.nixos.org. So a deploy shows up as cache traffic.
+- **Only the network reaches your machine:** the worker polls the control plane at `10.0.2.2:7001`, which is your host as seen from QEMU, as `worker-<n>`. `dev/control-plane.toml` declares `worker-1` and `worker-2`.
+
+Worker `n` forwards these ports to localhost:
+
+| Port | worker-1 | worker-2 | What |
+|---|---|---|---|
+| 19530+n | 19531 | 19532 | its journal, for `dev/console-qemu.toml` |
+| 18000+n | 18001 | 18002 | the first deployed VM's port 8000 |
+| 18100+n | 18101 | 18102 | its app ingress: `curl -H 'Host: api.prod.shop.apps.local' localhost:18101/health` |
+| 7100+n | 7101 | 7102 | its Cap'n Proto API (VM logs for repohub, `worker_addrs` in `dev/repohub.toml`); loopback only |
+| 2222+n | 2223 | 2224 | ssh as `root`, password `dev` |
+
+Its state is under `~/.local/state/procurator/`: the disk `dev-worker-<n>.qcow2` and QEMU's scratch directory `dev-worker-<n>/`, which holds the store image rebuilt each boot. The full loop is in [hello-python's "The whole loop on your machine"](examples/hello-python/README.md#the-whole-loop-on-your-machine).
+
 ### The worker
 
 ```sh

@@ -110,6 +110,41 @@
           inherit pkgs flake-utils workerLib;
           packages = packageSet;
         };
+
+        # Every service on two VMs (needs KVM, nested on the worker):
+        # push → CI → cache → control plane → worker → VM → console.
+        # The check runs it; `nix run .#dev-cluster` boots it to play with.
+        devCluster =
+          let
+            overlaidPkgs = pkgs.extend (
+              final: _: import ./nix/flake/overlay.nix {
+                pkgs = final;
+                src = ./.;
+                inherit naersk;
+              }
+            );
+          in
+          overlaidPkgs.testers.runNixOSTest (import ./nix/tests/dev-cluster {
+            pkgs = overlaidPkgs;
+            inherit nixpkgs;
+          });
+        # `nix run .#dev-worker-<n>`: test-only workers in QEMU, each an
+        # isolated stand-in for a remote server, for the `cargo run` monolith.
+        devWorker = import ./nix/dev/worker-vm.nix {
+          pkgs = pkgs.extend (
+            final: _: import ./nix/flake/overlay.nix {
+              pkgs = final;
+              src = ./.;
+              inherit naersk;
+            }
+          );
+          inherit nixpkgs;
+        };
+        # dev/control-plane.toml declares worker-1 and worker-2.
+        devWorkers = map (index: {
+          name = "dev-worker-${toString index}";
+          value = devWorker index;
+        }) [1 2];
       in
       {
         nixosModules.procurator = import ./nix/modules;
@@ -120,9 +155,22 @@
 
         packages = packageSet // {
           default = packageSet.worker;
-        };
+        } // builtins.listToAttrs devWorkers;
 
-        apps = appSet.apps;
+        apps = appSet.apps // {
+          dev-cluster = {
+            type = "app";
+            program = "${devCluster.driverInteractive}/bin/nixos-test-driver";
+            meta.description = "Boot the dev cluster (monolith + worker VMs) in the test driver's REPL";
+          };
+        } // builtins.listToAttrs (map (worker: {
+          inherit (worker) name;
+          value = {
+            type = "app";
+            program = "${worker.value}/bin/procurator-${worker.name}";
+            meta.description = "Boot ${worker.name}, a test-only worker in an isolated QEMU VM, for the `cargo run` monolith (dev/)";
+          };
+        }) devWorkers);
 
         devShells.default = import ./nix/flake/shell.nix {
           inherit pkgs rust-bin-custom;
@@ -161,25 +209,20 @@
                 };
               } "touch $out";
 
-            rust-lints = pkgs.stdenv.mkDerivation {
-              name = "procurator-rust-lints";
+            # rustfmt and clippy over the whole workspace. Why naersk: the
+            # sandbox has no network, and naersk vendors the crates from
+            # Cargo.lock, as for the packages.
+            rust-lints = (pkgs.callPackage naersk {}).buildPackage {
+              pname = "procurator-rust-lints";
+              version = "0.1.0";
               src = workspaceRoot;
-
-              nativeBuildInputs = [
-                pkgs.rustPackages.cargo
-                pkgs.rustPackages.rustfmt
-                pkgs.rustPackages.clippy
-              ];
-
-              buildPhase = ''
-                cd "$src"
+              mode = "clippy";
+              cargoBuildOptions = opts: opts ++ ["--workspace" "--all-targets" "--all-features"];
+              cargoClippyOptions = _: ["-D" "warnings"];
+              nativeBuildInputs = [pkgs.pkg-config pkgs.capnproto pkgs.rustfmt];
+              buildInputs = [pkgs.openssl];
+              preBuild = ''
                 cargo fmt --all -- --check
-                cargo clippy --all-targets --all-features -- -D warnings
-              '';
-
-              installPhase = ''
-                mkdir -p "$out"
-                touch "$out"/.ok
               '';
             };
           in
@@ -191,6 +234,11 @@
             vm-eval = pkgs.runCommand "vm-eval" {
               result = import ./nix/tests/vm-eval.nix { inherit nixpkgs system; };
             } "touch $out";
+
+            # mkSystem release format 2 (nix/lib/system/release.nix); eval only.
+            system-release = pkgs.runCommand "system-release" {
+              result = import ./nix/tests/system-release.nix { inherit nixpkgs system; };
+            } "touch \$out";
 
             nixos-worker-fast = fastTest "nixos-worker-fast" ./nix/tests/worker-service-fast.nix;
             nixos-cache-fast = fastTest "nixos-cache-fast" ./nix/tests/cache-fast.nix;
@@ -212,6 +260,9 @@
                 }
               );
             };
+
+            # Slow (two VMs, a nested one, real deploy); build it on its own.
+            nixos-dev-cluster = devCluster;
 
             # The monolith composed as a NixOS system (eval only).
             nixos-monolith-eval =
