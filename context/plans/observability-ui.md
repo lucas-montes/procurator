@@ -197,7 +197,7 @@ This plan takes over these system-model tasks:
   - Evidence (2026-12-01):
     - **Tests:** every crate passes, `autonix` included (46): its 7 failures were a real bug, `Scan` walked directories in `read_dir` order; entries are now sorted (`autonix/src/repo/scan.rs`) and the tests expect path order.
     - **Lints:** `cargo fmt --check` and `cargo clippy --workspace --all-targets --all-features -- -D warnings` are clean under clippy 1.99 (nixpkgs) and 1.100 (rustup), across every crate. Mostly mechanical (`--fix`, `# Errors` docs, asserts that print the value); structural exceptions are `allow`s with a reason (test fakes, one-statement-per-table schema, wiring types without aliases).
-    - **`rust-lints` check:** it ran cargo in the sandbox without crates and could never pass; it now uses naersk's clippy mode (vendored from Cargo.lock) with `cargo fmt --check` first. Passes.
+    - **`rust-lints` check:** it ran cargo in the sandbox without crates and could never pass; it now builds in the sandbox with crates vendored from Cargo.lock (crane's `cargoClippy` since 2026-12-02, [decisions/nix-crane.md](../decisions/nix-crane.md)) with `cargo fmt --check` first. Passes.
     - **Compatibility:** code must build with nixpkgs' rustc (1.99): `Option::map_or_default` (1.100) is not used.
     - **Flake checks:** all fast checks, `system-release`, `vm-eval`, `rust-lints` pass; `nixos-dev-cluster` passes with KVM.
     - **Committed:** decision records, `context/dev/` and `dev/*.toml` (6516688, f86e1a9).

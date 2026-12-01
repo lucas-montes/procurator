@@ -16,7 +16,7 @@
   - Worker heartbeat wire metrics stay zeroed. Real metrics only go to the state lines.
   - Cloud Hypervisor message lines use the factory-minted VM id, not the desired key.
   - T16 uses a pure-eval test, following the repo's pattern, rather than a VM test.
-  - The `console` package was not built through Nix (naersk). It was only built with cargo.
+  - The `console` package was not built through Nix at the time (the flake now builds it with crane, `nix/flake/packages.nix`). It was only built with cargo.
 - **Still open:** the restart-wipe bug described in §6.
 
 ## 1) Change summary
