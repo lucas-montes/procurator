@@ -23,7 +23,7 @@ let
       {
         services.procurator.monolith = {
           enable = true;
-          controlPlaneConfig = "/etc/procurator/control-plane.json";
+          controlPlaneConfig = "/etc/procurator/control-plane.toml";
         };
         services.procurator.ci.hookTokenSha256 =
           "b7ff8f415fc04e0c9781a901017fec23e51ae03c5a041b9d69c0447b4cefa22d";

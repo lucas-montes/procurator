@@ -34,9 +34,9 @@ in {
     controlPlaneConfig = mkOption {
       type = types.nullOr types.str;
       default = null;
-      example = "/etc/procurator/control-plane.json";
+      example = "/etc/procurator/control-plane.toml";
       description = ''
-        The control plane's JSON config. Set, the control plane runs in the
+        The control plane's TOML config. Set, the control plane runs in the
         monolith and deploys go to it directly; unset, deploys are POSTed to
         each repo's deploy.url.
       '';
@@ -82,8 +82,9 @@ in {
       after = [ "network.target" ];
 
       # Why: the same tools and environment the CI unit runs with.
+      # PATH is left out: systemd derives it from `path` again here.
       path = config.systemd.services.procurator-ci.path;
-      environment = config.systemd.services.procurator-ci.environment;
+      environment = removeAttrs config.systemd.services.procurator-ci.environment ["PATH"];
 
       serviceConfig = {
         Type = "simple";

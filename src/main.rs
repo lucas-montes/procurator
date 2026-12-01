@@ -10,12 +10,12 @@
 
 mod access;
 mod config;
+mod delivery;
 mod deploy;
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::Router;
 use cache::adapters::fs::FsBlobStore;
@@ -31,7 +31,8 @@ use repohub::AccessService;
 
 use self::access::RepohubAccess;
 use self::config::{Config, ConfigError};
-use self::deploy::ControlPlaneDeploy;
+use self::delivery::{InProcessCache, InProcessCi};
+use self::deploy::{ControlPlaneDeploy, Deploys};
 
 /// Startup and serving failures, by service.
 #[derive(Debug)]
@@ -102,26 +103,16 @@ async fn shutdown_signal() {
     tracing::info!("shutdown signal received");
 }
 
-/// Run cache GC on a fixed interval for as long as the process lives.
-async fn gc_loop(
-    service: Arc<cache::application::Service<FsBlobStore, SqliteIndex, SystemEnv>>,
-    every: Duration,
-) {
-    let mut ticker = tokio::time::interval(every);
-    loop {
-        ticker.tick().await;
-        match service.collect_garbage().await {
-            Ok(report) => tracing::info!(?report, "cache gc pass finished"),
-            Err(error) => tracing::error!(%error, "cache gc pass failed"),
-        }
-    }
-}
-
 /// Open the cache's storage and start its GC.
-async fn start_cache(path: &std::path::Path) -> Result<(Started, JoinHandle<()>), MainError> {
+/// Also returns the cache's use cases for repohub's pages.
+async fn start_cache(
+    path: &std::path::Path,
+) -> Result<(Started, JoinHandle<()>, InProcessCache), MainError> {
     let config = cache::config::Config::from_file(path).map_err(MainError::CacheConfig)?;
     let address = config.addr().to_string();
     let gc_interval = config.gc_interval();
+    let stats_flush = config.stats_flush();
+    let stats_tiers = config.stats_tiers().to_vec();
     let orphan_grace_secs = config.orphan_grace_secs();
     let admin_token = config.admin_token();
     std::fs::create_dir_all(config.storage_dir()).map_err(|e| MainError::Bind("cache", e))?;
@@ -134,14 +125,17 @@ async fn start_cache(path: &std::path::Path) -> Result<(Started, JoinHandle<()>)
             "cache: no admin_token_sha256 configured: tokens can only be used, not created"
         );
     }
-    let service = Arc::new(cache::application::Service::new(
-        blobs,
-        index,
-        SystemEnv,
-        config.into_caches(),
-        admin_token,
-        orphan_grace_secs,
-    ));
+    let service = Arc::new(
+        cache::application::Service::new(
+            blobs,
+            index,
+            SystemEnv,
+            config.into_caches(),
+            admin_token,
+            orphan_grace_secs,
+        )
+        .with_stats(stats_tiers),
+    );
     for spec in service.caches() {
         tracing::info!(
             cache = spec.name().as_str(),
@@ -150,7 +144,12 @@ async fn start_cache(path: &std::path::Path) -> Result<(Started, JoinHandle<()>)
             "serving cache"
         );
     }
-    let gc = tokio::spawn(gc_loop(Arc::clone(&service), gc_interval));
+    let gc = tokio::spawn(cache::application::maintain(
+        Arc::clone(&service),
+        gc_interval,
+        stats_flush,
+    ));
+    let reads = InProcessCache::new(Arc::clone(&service));
     let router = cache::adapters::http::router(service);
     Ok((
         Started {
@@ -159,21 +158,39 @@ async fn start_cache(path: &std::path::Path) -> Result<(Started, JoinHandle<()>)
             address,
         },
         gc,
+        reads,
     ))
 }
 
-/// Build repohub's web UI on its already open database.
-fn start_repohub(config: &repohub::Config, db: repohub::Database) -> Started {
+/// Build repohub's web UI on its already open database. Its delivery
+/// pages read the CI and the cache in process (D8), the cluster over
+/// Cap'n Proto.
+fn start_repohub(
+    config: &repohub::Config,
+    db: repohub::Database,
+    ci: InProcessCi,
+    cache: InProcessCache,
+) -> Result<Started, MainError> {
     let github = repohub::GithubAppState::new(db.clone(), config);
-    let gerrit = repohub::GerritAppState::new(db);
+    let gerrit = repohub::GerritAppState::new(db.clone());
+    let mut delivery = repohub::DeliveryState::new(db, config.repos_base_path())
+        .with_ci(ci)
+        .with_cache(cache)
+        .with_insights(config.insights());
+    if let Some(addr) = config.control_plane_addr() {
+        let cluster = repohub::ClusterClient::spawn(addr, config.worker_addrs().to_vec())
+            .map_err(|e| MainError::Bind("repohub", e))?;
+        delivery = delivery.with_cluster(cluster);
+    }
     let router = repohub::github_routes()
         .with_state(github)
-        .merge(Router::new().nest("/gerrit", repohub::gerrit_routes().with_state(gerrit)));
-    Started {
+        .merge(Router::new().nest("/gerrit", repohub::gerrit_routes().with_state(gerrit)))
+        .merge(repohub::delivery_routes().with_state(Arc::new(delivery)));
+    Ok(Started {
         name: "repohub",
         router,
         address: config.bind_address().to_owned(),
-    }
+    })
 }
 
 /// Start the CI service, reading access from `access`. With a control plane
@@ -183,19 +200,23 @@ async fn start_ci(
     config: ci_service::config::Config,
     access: RepohubAccess,
     control_plane: Option<&std::path::Path>,
-) -> Result<Runtime, MainError> {
+) -> Result<Runtime<RepohubAccess, Deploys>, MainError> {
     let Some(path) = control_plane else {
         let deploys = HttpDeploy::new().map_err(|e| MainError::CiStart(StartError::Notifier(e)))?;
-        return Runtime::start(config, access, deploys)
+        return Runtime::start(config, access, Deploys::Http(deploys))
             .await
             .map_err(MainError::CiStart);
     };
     let plane = control_plane::config::Config::read(path).map_err(MainError::ControlPlane)?;
     let publisher =
         control_plane::start(&plane).map_err(|e| MainError::ControlPlane(e.to_string()))?;
-    Runtime::start(config, access, ControlPlaneDeploy::new(publisher))
-        .await
-        .map_err(MainError::CiStart)
+    Runtime::start(
+        config,
+        access,
+        Deploys::ControlPlane(ControlPlaneDeploy::new(publisher)),
+    )
+    .await
+    .map_err(MainError::CiStart)
 }
 
 /// Serve one service until `stop` fires.
@@ -223,14 +244,19 @@ async fn run(config: Config) -> Result<(), MainError> {
     // Why: repohub owns users, tokens and visibility; CI asks it directly.
     let repohub_config =
         repohub::Config::from_file(config.repohub()).map_err(MainError::RepohubConfig)?;
-    let repohub_db = repohub::Database::new(&repohub_config.database_url())
+    let repohub_db = repohub::Database::new(repohub_config.database_url())
         .await
         .map_err(MainError::RepohubDatabase)?;
     let access = RepohubAccess::new(AccessService::new(repohub_db.clone()));
     // Why: held to the end; dropping it stops the CI workers.
     let runtime = start_ci(ci_config, access, config.control_plane()).await?;
-    let repohub = start_repohub(&repohub_config, repohub_db);
-    let (cache, gc) = start_cache(config.cache()).await?;
+    let (cache, gc, cache_reads) = start_cache(config.cache()).await?;
+    let repohub = start_repohub(
+        &repohub_config,
+        repohub_db,
+        InProcessCi::new(runtime.service()),
+        cache_reads,
+    )?;
 
     let (stop, stopped) = watch::channel(false);
     tokio::spawn(async move {
