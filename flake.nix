@@ -5,7 +5,8 @@
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
     rust-overlay.url = "github:oxalica/rust-overlay";
     flake-utils.url = "github:numtide/flake-utils";
-    naersk.url = "github:nix-community/naersk";
+    # v0.23: the last release line for nixpkgs-25.11 (0.24 needs 26.05).
+    crane.url = "github:ipetkov/crane/v0.23.4";
     sce.url = "github:crocoder-dev/shared-context-engineering";
   };
 
@@ -15,7 +16,7 @@
       nixpkgs,
       rust-overlay,
       flake-utils,
-      naersk,
+      crane,
       sce,
       ...
     }:
@@ -26,7 +27,7 @@
       overlays.default = final: _: import ./nix/flake/overlay.nix {
         pkgs = final;
         src = self;
-        inherit naersk;
+        inherit crane;
       };
 
       stack = {
@@ -100,14 +101,15 @@
           extensions = [ "rust-src" ];
         };
 
-        packageSet = import ./nix/flake/packages.nix {
-          inherit pkgs workspaceRoot naersk;
+        # crane: the dependencies are built once for every package and the
+        # lints (nix/flake/packages.nix).
+        rustSet = import ./nix/flake/packages.nix {
+          inherit pkgs workspaceRoot crane;
         };
-
-        workerLib = import ./nix/lib/worker.nix { inherit pkgs; };
+        packageSet = rustSet.packages;
 
         appSet = import ./nix/flake/apps.nix {
-          inherit pkgs flake-utils workerLib;
+          inherit pkgs flake-utils;
           packages = packageSet;
         };
 
@@ -120,7 +122,7 @@
               final: _: import ./nix/flake/overlay.nix {
                 pkgs = final;
                 src = ./.;
-                inherit naersk;
+                inherit crane;
               }
             );
           in
@@ -135,7 +137,7 @@
             final: _: import ./nix/flake/overlay.nix {
               pkgs = final;
               src = ./.;
-              inherit naersk;
+              inherit crane;
             }
           );
           inherit nixpkgs;
@@ -206,7 +208,7 @@
                   final: _: import ./nix/flake/overlay.nix {
                     pkgs = final;
                     src = ./.;
-                    inherit naersk;
+                    inherit crane;
                   }
                 );
               in
@@ -216,26 +218,11 @@
                   pkgs = overlaidPkgs;
                 };
               } "touch $out";
-
-            # rustfmt and clippy over the whole workspace. Why naersk: the
-            # sandbox has no network, and naersk vendors the crates from
-            # Cargo.lock, as for the packages.
-            rust-lints = (pkgs.callPackage naersk {}).buildPackage {
-              pname = "procurator-rust-lints";
-              version = "0.1.0";
-              src = workspaceRoot;
-              mode = "clippy";
-              cargoBuildOptions = opts: opts ++ ["--workspace" "--all-targets" "--all-features"];
-              cargoClippyOptions = _: ["-D" "warnings"];
-              nativeBuildInputs = [pkgs.pkg-config pkgs.capnproto pkgs.rustfmt];
-              buildInputs = [pkgs.openssl];
-              preBuild = ''
-                cargo fmt --all -- --check
-              '';
-            };
           in
           {
-            inherit rust-lints services-system-eval;
+            inherit services-system-eval;
+            # rustfmt and clippy over the whole workspace (nix/flake/packages.nix).
+            inherit (rustSet) rust-lints;
 
             # mkVm in both root modes (disk, store image) with volumes;
             # NixOS eval only, no image built.
@@ -264,7 +251,7 @@
                 final: _: import ./nix/flake/overlay.nix {
                   pkgs = final;
                   src = ./.;
-                  inherit naersk;
+                  inherit crane;
                 }
               );
             };
@@ -279,7 +266,7 @@
                   final: _: import ./nix/flake/overlay.nix {
                     pkgs = final;
                     src = ./.;
-                    inherit naersk;
+                    inherit crane;
                   }
                 );
               in

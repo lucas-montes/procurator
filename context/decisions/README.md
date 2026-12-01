@@ -13,3 +13,4 @@ Durable decisions, one file each: what, why, how to apply. Status `open` means w
 | [control-plane-reads-capnp.md](control-plane-reads-capnp.md) | Readers use `Master` (status and history over Cap'n Proto); no HTTP API on the control plane | done |
 | [worker-app-ingress.md](worker-app-ingress.md) | Apps reach VMs through the worker's ingress by Host, which counts requests | done |
 | [repohub-delivery-reads.md](repohub-delivery-reads.md) | Repohub reads CI and cache through ports (in process in the monolith, HTTP apart); access follows the repo; uPlot charts; health checks in the guest | done |
+| [nix-crane.md](nix-crane.md) | The Rust crates build with crane: dependencies once for all packages and lints, source filtered to what the build reads; pinned to v0.23 for nixpkgs-25.11 | done |

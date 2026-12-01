@@ -4,8 +4,8 @@
 # resolve for consumers of `nixosModules.procurator` without extra wiring:
 #
 #   overlays = [ procurator.overlays.default ];
-{ pkgs, src, naersk ? null }:
+{ pkgs, src, crane }:
 let
   workspaceRoot = import ./workspaceRoot.nix { inherit pkgs src; };
 in
-import ./packages.nix { inherit pkgs workspaceRoot naersk; }
+(import ./packages.nix { inherit pkgs workspaceRoot crane; }).packages

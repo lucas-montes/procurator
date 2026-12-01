@@ -82,7 +82,7 @@ services don't know it exists. Committed as `6817a90`. Plan:
 - Manual e2e: real CP + worker logging to files; real journal-gatewayd
   (incl. disconnect + cursor resume); Chromium via puppeteer (map pulses,
   feeds update, no JS errors, repeated reloads don't stall).
-- Not done: building `console` through Nix/naersk, `nix flake check`.
+- Not done: building `console` through Nix/crane, `nix flake check`.
 
 ## Lessons
 - Three SSE streams per page exhausted Chrome's six HTTP/1.1 connections per
