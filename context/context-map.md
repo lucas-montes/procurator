@@ -93,6 +93,7 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
 
 ## Current Work
+- **Plan:** `plans/manual-flow-test.md` (the user, 2026-12-01): test push → deployment by hand on the monolith + three workers (host worker-1, QEMU `dev-worker-2`/`-3`, different sizes) with the shop; log what is missing or broken in its Findings table, then turn them into tasks (T09).
 - **Plan:** `plans/system-model.md`
   - **In progress:**
     - T12, the local dev bundle: the git-push loop works; QEMU workers are now isolated (`nix run .#dev-worker-<n>`), and a full deploy onto one is not rerun yet; the `pcr cp` path waits on T11.
