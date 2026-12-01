@@ -14,7 +14,7 @@ use axum::routing::get;
 
 use super::auth::authenticate;
 use super::request_log::log_request;
-use super::{admin, nix, ops};
+use super::{admin, nix, ops, stats};
 use crate::application::Service;
 use crate::application::ports::{BlobStore, Clock, Entropy, Index};
 
@@ -30,6 +30,7 @@ where
         .route("/metrics", get(ops::metrics::<B, I, E>))
         .merge(admin::routes())
         .merge(nix::routes())
+        .merge(stats::routes())
         // Why: `route_layer` runs only for matched routes, so unknown paths
         // stay 404 instead of turning into a credentials check.
         .route_layer(middleware::from_fn_with_state(

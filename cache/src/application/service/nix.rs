@@ -68,6 +68,9 @@ where
             let hash = StoreHash::parse(hash)?.as_str();
             let cache = spec.name().as_str();
             let body = self.index.narinfo(cache, hash).await?;
+            if let Some(counters) = self.counters(cache) {
+                counters.lookup(body.is_some());
+            }
             if body.is_some() {
                 let now = self.env.now();
                 self.index
@@ -113,7 +116,13 @@ where
                 .put_narinfo(cache, hash.as_str(), file, &signed, self.env.now())
                 .await?;
             // Why: GC may have dropped the NAR between the lookup and the insert.
-            stored.then_some(()).ok_or(ServiceError::NarNotUploaded)
+            if !stored {
+                return Err(ServiceError::NarNotUploaded);
+            }
+            if let Some(counters) = self.counters(cache) {
+                counters.upload(nar.size());
+            }
+            Ok(())
         }
     }
 

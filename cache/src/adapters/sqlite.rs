@@ -10,9 +10,10 @@ use crate::application::ports::{Index, IndexError, NarRecord, Usage};
 use crate::domain::access::{Grant, Permission, TokenRecord};
 use crate::domain::cache::CacheName;
 use crate::domain::digest::Digest;
+use crate::domain::stats::StatsPoint;
 
 /// Tables and indexes, created on open.
-const SCHEMA: [&str; 7] = [
+const SCHEMA: [&str; 8] = [
     "CREATE TABLE IF NOT EXISTS tokens (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -47,6 +48,17 @@ const SCHEMA: [&str; 7] = [
     "CREATE INDEX IF NOT EXISTS nars_digest ON nars (digest)",
     "CREATE INDEX IF NOT EXISTS narinfos_access ON narinfos (cache, last_access)",
     "CREATE INDEX IF NOT EXISTS narinfos_nar ON narinfos (cache, nar_file)",
+    // Lookups and uploads per cache, tier and bucket (domain::stats).
+    "CREATE TABLE IF NOT EXISTS stats (
+        cache TEXT NOT NULL,
+        resolution INTEGER NOT NULL,
+        bucket INTEGER NOT NULL,
+        hits INTEGER NOT NULL,
+        misses INTEGER NOT NULL,
+        uploads INTEGER NOT NULL,
+        upload_bytes INTEGER NOT NULL,
+        PRIMARY KEY (cache, resolution, bucket)
+    )",
 ];
 
 /// An index stored in one `SQLite` file.
@@ -462,6 +474,86 @@ impl Index for SqliteIndex {
                 .fetch_one(&self.pool)
                 .await
                 .map_err(IndexError::new)
+        }
+    }
+
+    fn add_stats(
+        &self,
+        cache: &str,
+        resolution: i64,
+        point: StatsPoint,
+    ) -> impl Future<Output = Result<(), IndexError>> + Send {
+        async move {
+            sqlx::query(
+                "INSERT INTO stats (cache, resolution, bucket, hits, misses, uploads, upload_bytes)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)
+                 ON CONFLICT (cache, resolution, bucket) DO UPDATE SET
+                   hits = hits + excluded.hits,
+                   misses = misses + excluded.misses,
+                   uploads = uploads + excluded.uploads,
+                   upload_bytes = upload_bytes + excluded.upload_bytes",
+            )
+            .bind(cache)
+            .bind(resolution)
+            .bind(point.at())
+            .bind(signed(point.hits()))
+            .bind(signed(point.misses()))
+            .bind(signed(point.uploads()))
+            .bind(signed(point.upload_bytes()))
+            .execute(&self.pool)
+            .await
+            .map_err(IndexError::new)?;
+            Ok(())
+        }
+    }
+
+    fn stats(
+        &self,
+        cache: &str,
+        resolution: i64,
+        since: i64,
+    ) -> impl Future<Output = Result<Vec<StatsPoint>, IndexError>> + Send {
+        async move {
+            let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+                "SELECT bucket, hits, misses, uploads, upload_bytes FROM stats
+                 WHERE cache = ? AND resolution = ? AND bucket >= ? ORDER BY bucket",
+            )
+            .bind(cache)
+            .bind(resolution)
+            .bind(since)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(IndexError::new)?;
+            Ok(rows
+                .into_iter()
+                .map(|(at, hits, misses, uploads, bytes)| {
+                    StatsPoint::new(
+                        at,
+                        unsigned(hits),
+                        unsigned(misses),
+                        unsigned(uploads),
+                        unsigned(bytes),
+                    )
+                })
+                .collect())
+        }
+    }
+
+    fn prune_stats(
+        &self,
+        resolution: i64,
+        before: i64,
+    ) -> impl Future<Output = Result<u64, IndexError>> + Send {
+        async move {
+            Ok(
+                sqlx::query("DELETE FROM stats WHERE resolution = ? AND bucket < ?")
+                    .bind(resolution)
+                    .bind(before)
+                    .execute(&self.pool)
+                    .await
+                    .map_err(IndexError::new)?
+                    .rows_affected(),
+            )
         }
     }
 }

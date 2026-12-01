@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::domain::cache::{CacheName, CacheSpec, Visibility};
 use crate::domain::digest::Digest;
 use crate::domain::nix::SigningKey;
+use crate::domain::stats::StatsTier;
 
 /// Why the config was refused.
 #[derive(Debug)]
@@ -44,6 +45,8 @@ pub struct Config {
     admin_token: Option<Digest>,
     gc_interval: Duration,
     orphan_grace_secs: i64,
+    stats_flush: Duration,
+    stats_tiers: Vec<StatsTier>,
     caches: Vec<CacheSpec>,
 }
 
@@ -60,8 +63,41 @@ struct FileConfig {
     admin_token_sha256: Option<String>,
     #[serde(default)]
     gc: GcSection,
+    /// Lookup and upload counts (`domain::stats`); none: counted, not kept.
+    #[serde(default)]
+    stats: StatsSection,
     #[serde(default)]
     caches: BTreeMap<String, CacheSection>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatsSection {
+    /// Seconds between writes of the counts to the index.
+    #[serde(default = "default_stats_flush")]
+    flush_secs: u64,
+    #[serde(default)]
+    retention: Vec<TierSection>,
+}
+
+impl Default for StatsSection {
+    fn default() -> Self {
+        Self {
+            flush_secs: default_stats_flush(),
+            retention: Vec::new(),
+        }
+    }
+}
+
+fn default_stats_flush() -> u64 {
+    60
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TierSection {
+    resolution_secs: i64,
+    keep_secs: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,6 +262,18 @@ impl Config {
                 "gc.interval_secs must be positive",
             )));
         }
+        if file.stats.flush_secs == 0 {
+            return Err(ConfigError::Invalid(String::from(
+                "stats.flush_secs must be positive",
+            )));
+        }
+        let stats_tiers = file
+            .stats
+            .retention
+            .iter()
+            .map(|tier| StatsTier::new(tier.resolution_secs, tier.keep_secs))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| ConfigError::Invalid(String::from(e)))?;
         let caches = file
             .caches
             .into_iter()
@@ -237,8 +285,22 @@ impl Config {
             admin_token,
             gc_interval: Duration::from_secs(file.gc.interval_secs),
             orphan_grace_secs: i64::from(file.gc.orphan_grace_secs),
+            stats_flush: Duration::from_secs(file.stats.flush_secs),
+            stats_tiers,
             caches,
         })
+    }
+
+    /// How often lookup and upload counts are written.
+    #[must_use]
+    pub fn stats_flush(&self) -> Duration {
+        self.stats_flush
+    }
+
+    /// Where lookup and upload counts are kept.
+    #[must_use]
+    pub fn stats_tiers(&self) -> &[StatsTier] {
+        &self.stats_tiers
     }
 
     /// Address to listen on.

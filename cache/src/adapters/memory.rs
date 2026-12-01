@@ -15,6 +15,7 @@ use crate::application::ports::{
 };
 use crate::domain::access::TokenRecord;
 use crate::domain::digest::Digest;
+use crate::domain::stats::StatsPoint;
 
 /// Blobs held in a map.
 #[derive(Debug, Default)]
@@ -133,6 +134,8 @@ struct Tables {
     tokens: Vec<TokenRecord>,
     nars: BTreeMap<(String, String), NarRow>,
     narinfos: BTreeMap<(String, String), NarinfoRow>,
+    /// (cache, resolution, bucket) to its counts.
+    stats: BTreeMap<(String, i64, i64), StatsPoint>,
 }
 
 impl Tables {
@@ -380,5 +383,55 @@ impl Index for MemoryIndex {
             .values()
             .any(|row| row.nar.digest() == digest);
         ready(Ok(referenced))
+    }
+
+    fn add_stats(
+        &self,
+        cache: &str,
+        resolution: i64,
+        point: StatsPoint,
+    ) -> impl Future<Output = Result<(), IndexError>> + Send {
+        let mut tables = lock(&self.tables);
+        let kept = tables
+            .stats
+            .entry((cache.to_owned(), resolution, point.at()))
+            .or_insert_with(|| StatsPoint::default().at_bucket(point.at()));
+        *kept = StatsPoint::new(
+            point.at(),
+            kept.hits() + point.hits(),
+            kept.misses() + point.misses(),
+            kept.uploads() + point.uploads(),
+            kept.upload_bytes() + point.upload_bytes(),
+        );
+        ready(Ok(()))
+    }
+
+    fn stats(
+        &self,
+        cache: &str,
+        resolution: i64,
+        since: i64,
+    ) -> impl Future<Output = Result<Vec<StatsPoint>, IndexError>> + Send {
+        let points = lock(&self.tables)
+            .stats
+            .iter()
+            .filter(|((c, r, bucket), _)| c == cache && *r == resolution && *bucket >= since)
+            .map(|(_, point)| *point)
+            .collect();
+        ready(Ok(points))
+    }
+
+    fn prune_stats(
+        &self,
+        resolution: i64,
+        before: i64,
+    ) -> impl Future<Output = Result<u64, IndexError>> + Send {
+        let mut tables = lock(&self.tables);
+        let size = tables.stats.len();
+        tables
+            .stats
+            .retain(|(_, r, bucket), _| *r != resolution || *bucket >= before);
+        let removed = size - tables.stats.len();
+        ready(Ok(u64::try_from(removed).unwrap_or(u64::MAX)))
     }
 }

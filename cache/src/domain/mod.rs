@@ -4,3 +4,4 @@ pub mod access;
 pub mod cache;
 pub mod digest;
 pub mod nix;
+pub mod stats;

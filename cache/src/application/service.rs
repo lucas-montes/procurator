@@ -4,6 +4,7 @@
 
 mod gc;
 mod nix;
+mod stats;
 #[cfg(test)]
 mod tests;
 mod tokens;
@@ -14,6 +15,7 @@ use tokio::sync::RwLock;
 
 pub use gc::GcReport;
 pub use nix::CacheInfo;
+pub use stats::StatsSeries;
 pub use tokens::NewToken;
 
 use super::ServiceError;
@@ -21,6 +23,7 @@ use super::ports::{BlobStore, Clock, Entropy, Index, Usage};
 use crate::domain::access::{Action, Principal};
 use crate::domain::cache::CacheSpec;
 use crate::domain::digest::Digest;
+use crate::domain::stats::StatsTier;
 
 /// Largest NAR file accepted when no quota is tighter.
 const DEFAULT_MAX_NAR_BYTES: u64 = 8 * 1024 * 1024 * 1024;
@@ -38,6 +41,10 @@ pub struct Service<B, I, E> {
     /// never run between those two steps or it would delete a live blob.
     /// Uploads share the gate, the sweep takes it exclusively per blob.
     commit_gate: RwLock<()>,
+    /// Lookups and uploads since the last flush, one per cache, in order.
+    counters: Vec<stats::Counters>,
+    /// Where flushed counts are kept (none: not kept).
+    stats_tiers: Vec<StatsTier>,
 }
 
 impl<B, I, E> Service<B, I, E>
@@ -60,6 +67,7 @@ where
         root_token: Option<Digest>,
         orphan_grace_secs: i64,
     ) -> Self {
+        let counters = caches.iter().map(|_| stats::Counters::default()).collect();
         Self {
             blobs,
             index,
@@ -68,6 +76,8 @@ where
             root_token,
             orphan_grace_secs,
             max_nar_bytes: DEFAULT_MAX_NAR_BYTES,
+            counters,
+            stats_tiers: Vec::new(),
             commit_gate: RwLock::new(()),
         }
     }
@@ -107,6 +117,14 @@ where
             let spec = self.spec(cache)?;
             Ok(self.index.usage(spec.name().as_str()).await?)
         }
+    }
+
+    /// The counters of the cache named `cache`.
+    fn counters(&self, cache: &str) -> Option<&stats::Counters> {
+        self.caches
+            .iter()
+            .position(|spec| spec.name().as_str() == cache)
+            .and_then(|index| self.counters.get(index))
     }
 
     /// Find a configured cache by name.

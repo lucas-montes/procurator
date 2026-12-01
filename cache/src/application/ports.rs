@@ -12,6 +12,7 @@ use tokio::io::AsyncRead;
 
 use crate::domain::access::TokenRecord;
 use crate::domain::digest::Digest;
+use crate::domain::stats::StatsPoint;
 
 /// A blob written to staging, hashed, and not yet visible.
 #[derive(Debug)]
@@ -318,6 +319,31 @@ pub trait Index: Send + Sync + 'static {
         &self,
         digest: &Digest,
     ) -> impl Future<Output = Result<bool, IndexError>> + Send;
+
+    /// Adds `point`'s counts to `cache`'s bucket `point.at()` of the tier
+    /// `resolution` (seconds).
+    fn add_stats(
+        &self,
+        cache: &str,
+        resolution: i64,
+        point: StatsPoint,
+    ) -> impl Future<Output = Result<(), IndexError>> + Send;
+
+    /// `cache`'s buckets of the tier `resolution` from `since`, oldest first.
+    fn stats(
+        &self,
+        cache: &str,
+        resolution: i64,
+        since: i64,
+    ) -> impl Future<Output = Result<Vec<StatsPoint>, IndexError>> + Send;
+
+    /// Drops the tier `resolution`'s buckets older than `before`; returns how
+    /// many.
+    fn prune_stats(
+        &self,
+        resolution: i64,
+        before: i64,
+    ) -> impl Future<Output = Result<u64, IndexError>> + Send;
 }
 
 /// Wall clock.

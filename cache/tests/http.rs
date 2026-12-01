@@ -209,7 +209,7 @@ async fn public_cache_access_matrix() {
     .await;
     assert_eq!(head.status, StatusCode::OK);
     assert_eq!(head.length.as_deref(), Some("10"));
-    assert!(head.body.is_empty());
+    assert!(head.body.is_empty(), "{:?}", head.body);
     let head = send(
         &app,
         Method::HEAD,

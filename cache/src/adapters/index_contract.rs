@@ -6,6 +6,7 @@ use crate::application::ports::{Index, NarRecord, Usage};
 use crate::domain::access::{Grant, Permission, TokenRecord};
 use crate::domain::cache::CacheName;
 use crate::domain::digest::Digest;
+use crate::domain::stats::StatsPoint;
 
 const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -142,12 +143,9 @@ async fn check_lifecycle<I: Index>(index: &I) {
         index.stale_narinfos("one", Some(150), 10).await.unwrap(),
         [A]
     );
-    assert!(
-        index
-            .stale_narinfos("one", Some(50), 10)
-            .await
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        index.stale_narinfos("one", Some(50), 10).await.unwrap(),
+        [] as [std::string::String; 0]
     );
     // Touch only moves entries older than the threshold.
     index.touch_narinfo("one", A, 300, 50).await.unwrap();
@@ -192,6 +190,37 @@ async fn check_lifecycle<I: Index>(index: &I) {
         .await
         .unwrap();
     assert_eq!(index.prune_unlinked_nars(800).await.unwrap(), 0);
+
+    // Stats: buckets add up, stay per cache and resolution, and prune by age.
+    for point in [
+        StatsPoint::new(60, 1, 2, 0, 0),
+        StatsPoint::new(60, 3, 0, 1, 10),
+    ] {
+        index.add_stats("one", 60, point).await.unwrap();
+    }
+    index
+        .add_stats("one", 60, StatsPoint::new(120, 1, 0, 0, 0))
+        .await
+        .unwrap();
+    index
+        .add_stats("one", 3600, StatsPoint::new(0, 9, 9, 9, 9))
+        .await
+        .unwrap();
+    index
+        .add_stats("two", 60, StatsPoint::new(60, 7, 7, 7, 7))
+        .await
+        .unwrap();
+    assert_eq!(
+        index.stats("one", 60, 0).await.unwrap(),
+        [
+            StatsPoint::new(60, 4, 2, 1, 10),
+            StatsPoint::new(120, 1, 0, 0, 0)
+        ]
+    );
+    assert_eq!(index.stats("one", 60, 100).await.unwrap().len(), 1);
+    assert_eq!(index.prune_stats(60, 100).await.unwrap(), 2);
+    assert_eq!(index.stats("one", 60, 0).await.unwrap().len(), 1);
+    assert_eq!(index.stats("one", 3600, 0).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

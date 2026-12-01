@@ -4,14 +4,13 @@
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
 
 use cache::adapters::fs::FsBlobStore;
 use cache::adapters::http::router;
 use cache::adapters::sqlite::SqliteIndex;
 use cache::adapters::system::SystemEnv;
-use cache::application::Service;
 use cache::application::ports::{BlobError, IndexError};
+use cache::application::{Service, maintain};
 use cache::config::{Config, ConfigError};
 
 /// Startup failures.
@@ -64,22 +63,11 @@ async fn shutdown_signal() {
     tracing::info!("shutting down");
 }
 
-/// Run GC on a fixed interval for as long as the process lives.
-async fn gc_loop(service: Arc<Service<FsBlobStore, SqliteIndex, SystemEnv>>, every: Duration) {
-    let mut ticker = tokio::time::interval(every);
-    // Why: the first tick fires immediately, cleaning up after a restart.
-    loop {
-        ticker.tick().await;
-        match service.collect_garbage().await {
-            Ok(report) => tracing::info!(?report, "gc pass finished"),
-            Err(error) => tracing::error!(%error, "gc pass failed"),
-        }
-    }
-}
-
 async fn run(config: Config) -> Result<(), MainError> {
     let addr = config.addr();
     let gc_interval = config.gc_interval();
+    let stats_flush = config.stats_flush();
+    let stats_tiers = config.stats_tiers().to_vec();
     let orphan_grace_secs = config.orphan_grace_secs();
     let admin_token = config.admin_token();
     std::fs::create_dir_all(config.storage_dir()).map_err(MainError::Bind)?;
@@ -90,14 +78,17 @@ async fn run(config: Config) -> Result<(), MainError> {
     if admin_token.is_none() {
         tracing::warn!("no admin_token_sha256 configured: tokens can only be used, not created");
     }
-    let service = Arc::new(Service::new(
-        blobs,
-        index,
-        SystemEnv,
-        config.into_caches(),
-        admin_token,
-        orphan_grace_secs,
-    ));
+    let service = Arc::new(
+        Service::new(
+            blobs,
+            index,
+            SystemEnv,
+            config.into_caches(),
+            admin_token,
+            orphan_grace_secs,
+        )
+        .with_stats(stats_tiers),
+    );
     for spec in service.caches() {
         tracing::info!(
             cache = spec.name().as_str(),
@@ -106,7 +97,7 @@ async fn run(config: Config) -> Result<(), MainError> {
             "serving cache"
         );
     }
-    let gc = tokio::spawn(gc_loop(Arc::clone(&service), gc_interval));
+    let gc = tokio::spawn(maintain(Arc::clone(&service), gc_interval, stats_flush));
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .map_err(MainError::Bind)?;

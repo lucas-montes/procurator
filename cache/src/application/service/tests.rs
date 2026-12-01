@@ -313,7 +313,11 @@ async fn uploads_are_validated() {
             .await,
         Err(ServiceError::HashMismatch)
     ));
-    assert!(service.blobs.list().await.unwrap().is_empty());
+    assert!(
+        service.blobs.list().await.unwrap().is_empty(),
+        "{:?}",
+        service.blobs.list().await.unwrap()
+    );
     assert!(matches!(
         service
             .put_nar(&who, "pub", "../../etc/passwd", None, body(b"x"))
@@ -612,5 +616,62 @@ async fn gc_removes_nars_whose_narinfo_never_arrived() {
     env.now.fetch_add(DAY, Ordering::Relaxed);
     let report = service.collect_garbage().await.unwrap();
     assert_eq!((report.unlinked_nars(), report.blobs_deleted()), (1, 1));
-    assert!(service.blobs.list().await.unwrap().is_empty());
+    assert!(
+        service.blobs.list().await.unwrap().is_empty(),
+        "{:?}",
+        service.blobs.list().await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn lookups_and_uploads_are_counted_for_the_owner() {
+    use crate::domain::stats::StatsTier;
+
+    let (service, env) = service_with(0, None);
+    let service = service.with_stats(vec![StatsTier::new(60, DAY).unwrap()]);
+    let anyone = Principal::Anonymous;
+    push(&service, &writer("pub"), "pub", 'a', b"nar-a").await;
+    for letter in ['a', 'a', 'z'] {
+        service
+            .narinfo(&anyone, "pub", &store_hash(letter))
+            .await
+            .unwrap();
+    }
+    service.flush_stats().await.unwrap();
+    // A second flush with nothing new adds nothing.
+    service.flush_stats().await.unwrap();
+
+    let series = service.stats(&writer("pub"), "pub", Some(0)).await.unwrap();
+    assert_eq!(series.resolution_secs(), 60);
+    let [point] = series.points() else {
+        panic!("one bucket expected: {:?}", series.points())
+    };
+    assert_eq!(point.at(), env.now() - env.now() % 60);
+    assert_eq!(
+        (
+            point.hits(),
+            point.misses(),
+            point.uploads(),
+            point.upload_bytes()
+        ),
+        (2, 1, 1, 5)
+    );
+
+    // Owners only: reading the public cache is not enough.
+    assert!(matches!(
+        service.stats(&anyone, "pub", None).await,
+        Err(ServiceError::Unauthenticated)
+    ));
+    assert!(matches!(
+        service
+            .stats(&token("pub", Permission::Read), "pub", None)
+            .await,
+        Err(ServiceError::Forbidden)
+    ));
+
+    // Past the tier's retention the bucket is pruned.
+    env.now.fetch_add(2 * DAY, Ordering::Relaxed);
+    service.flush_stats().await.unwrap();
+    let series = service.stats(&writer("pub"), "pub", Some(0)).await.unwrap();
+    assert!(series.points().is_empty(), "{:?}", series.points());
 }

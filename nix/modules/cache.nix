@@ -13,6 +13,10 @@ let
       interval_secs = cfg.gc.intervalSecs;
       orphan_grace_secs = cfg.gc.orphanGraceSecs;
     };
+    stats = {
+      flush_secs = cfg.stats.flushSecs;
+      retention = map (t: { resolution_secs = t.resolutionSecs; keep_secs = t.keepSecs; }) cfg.stats.retention;
+    };
     caches = mapAttrs (_: c: {
       kind = c.kind;
       visibility = c.visibility;
@@ -123,6 +127,27 @@ in {
         type = types.ints.unsigned;
         default = 86400;
         description = "Seconds an uploaded NAR may wait for its narinfo before GC removes it.";
+      };
+    };
+
+    stats = {
+      flushSecs = mkOption {
+        type = types.ints.positive;
+        default = 60;
+        description = "Seconds between writes of the lookup and upload counts (hits, misses, uploads) to the index.";
+      };
+      retention = mkOption {
+        type = types.listOf (types.submodule {
+          options = {
+            resolutionSecs = mkOption { type = types.ints.positive; };
+            keepSecs = mkOption { type = types.ints.positive; };
+          };
+        });
+        default = [
+          { resolutionSecs = 60; keepSecs = 604800; }
+          { resolutionSecs = 3600; keepSecs = 7776000; }
+        ];
+        description = "Tiers of counts kept: a bucket every resolutionSecs, kept keepSecs. Owners read them at /_api/v1/caches/<cache>/stats. Empty: counted, not kept.";
       };
     };
 

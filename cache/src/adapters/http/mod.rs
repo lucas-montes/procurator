@@ -7,5 +7,6 @@ mod nix;
 mod ops;
 mod request_log;
 mod router;
+mod stats;
 
 pub use router::router;
