@@ -1,0 +1,12 @@
+# The monolith for local development, from the repository root:
+#   nix develop -c cargo run -- --config dev/procurator.toml
+# (the dev shell puts nix-eval-jobs, which the CI runs, on PATH).
+# Paths are relative to the repository root. State: /tmp/procurator-dev
+# (git repos, cache), /tmp/procurator-dev-{ci,repohub}.db and
+# /tmp/procurator-dev-ci.netrc (the CI's cache token); delete them
+# to start over.
+ci = "dev/ci.toml"
+repohub = "dev/repohub.toml"
+cache = "dev/cache.toml"
+# The control plane runs inside the monolith; CI deploys go to it directly.
+control_plane = "dev/control-plane.toml"

@@ -1,0 +1,27 @@
+{
+  "rpc_listen_addr": "127.0.0.1:8090",
+  "health_tick_millis": 1000,
+  "worker_id": "worker-1",
+  "master_addr": "127.0.0.1:7001",
+  "poll_interval_millis": 2000,
+  "heartbeat_interval_millis": 5000,
+  "log": { "format": "json", "file": { "path": "/tmp/procurator-dev-worker.log" } },
+  "proxy": {
+    "public_listen_addr": "127.0.0.1:8443",
+    "tls_cert_path": "worker/tests/data/dev-tls/server.crt",
+    "tls_key_path": "worker/tests/data/dev-tls/server.key",
+    "base_domain": "worker.local",
+    "jwt_hs256_secret": "change-me",
+    "upstream_request_timeout_millis": 30000
+  },
+  "vmm": {
+    "binary_path": "cloud-hypervisor",
+    "runtime_dir": "/tmp/procurator-dev/worker/run",
+    "state_dir": "/tmp/procurator-dev/worker/state",
+    "bridge_name": "br0",
+    "bridge_gateway": "10.0.0.1",
+    "ip_pool_start": "10.0.0.2",
+    "ip_pool_end": "10.0.0.254",
+    "ip_netmask": "255.0.0.0"
+  }
+}

@@ -1,0 +1,28 @@
+# The control plane embedded in the monolith (dev/procurator.toml).
+hostname = "local"
+# Workers poll this address for their assignments. From the QEMU workers
+# (`nix run .#dev-worker-<n>`) it is 10.0.2.2:7001.
+addr = "127.0.0.1:7001"
+# Repohub reads status and history from this address too, over Cap'n Proto
+# (Master.getClusterStatus, getGenerations, getEvents, get*Series).
+
+# Metric history (control_plane/src/metrics/): heartbeat rollups, the
+# generations published (with the CI run that deployed each), VM and worker
+# events. Delete the file to start over.
+[metrics]
+database = "/tmp/procurator-dev-metrics.db"
+# One tier per resolution: a point every resolution_secs, kept keep_secs.
+# Reads use the finest tier that covers the asked range.
+[[metrics.retention]]
+resolution_secs = 60
+keep_secs = 604800      # 7 days
+[[metrics.retention]]
+resolution_secs = 3600
+keep_secs = 7776000     # 90 days
+
+# The examples deploy to worker-1. worker-2 is the second QEMU worker.
+[[workers]]
+id = "worker-1"
+
+[[workers]]
+id = "worker-2"

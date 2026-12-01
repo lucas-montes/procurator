@@ -1,0 +1,13 @@
+# CI for `cargo run` (dev/procurator.toml).
+# Directly in /tmp: the CI does not create the database's directory.
+database_url = "sqlite:///tmp/procurator-dev-ci.db"
+bind_address = "127.0.0.1:8082"
+# Shared with repohub: it creates the bare repos, the CI reads them.
+repos_base_path = "/tmp/procurator-dev/git"
+# Outputs are pushed here, with the cache token in `netrc_file`. The file
+# is read at push time: write it after minting the token (see README).
+cache_base_url = "http://127.0.0.1:8081"
+netrc_file = "/tmp/procurator-dev-ci.netrc"
+# The defaults plus the store: the examples lock `procurator` to this
+# checkout's store copy (`path:/nix/store/…-source`), see examples/README.md.
+allowed_uris = ["github:", "gitlab:", "https://github.com/", "https://gitlab.com/", "path:/nix/store/"]

@@ -1,0 +1,30 @@
+# Cache for `cargo run` (dev/procurator.toml).
+addr = "127.0.0.1:8081"
+storage_dir = "/tmp/procurator-dev/cache"
+# sha256 of the literal string `dev-admin-token` (dev only).
+admin_token_sha256 = "1734d503f6aa6a047c36d113cbad769f719c93784b469b771c4c3e7c63adbefd"
+
+[gc]
+interval_secs = 3600
+orphan_grace_secs = 86400
+
+# Lookup and upload counts per cache (hits, misses, uploads), for owners at
+# /_api/v1/caches/<cache>/stats. One tier per resolution: a bucket every
+# resolution_secs, kept keep_secs.
+[stats]
+flush_secs = 60
+[[stats.retention]]
+resolution_secs = 60
+keep_secs = 604800      # 7 days
+[[stats.retention]]
+resolution_secs = 3600
+keep_secs = 7776000     # 90 days
+
+# http://127.0.0.1:8081/public: anyone reads, pushing needs a write token.
+[caches.public]
+visibility = "public"
+# Throwaway dev key committed in the repo.
+sign_key_file = "./cache/cache-private.pem"
+priority = 30
+max_size = "10G"
+retention_days = 0
