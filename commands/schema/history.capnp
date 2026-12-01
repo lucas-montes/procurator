@@ -1,0 +1,84 @@
+@0xc4e1f2a7b3d95e01;
+
+# What the control plane's metrics module keeps (control_plane/src/metrics/),
+# read through Master. Its own file so the module can become a service of
+# its own later without touching the rest of the schema.
+#
+# Times are unix seconds. Counters are cumulative since the VM started: the
+# reader derives rates from consecutive points. Optional numbers read 0 and
+# optional texts read "" when absent.
+
+# A generation the control plane published.
+struct GenerationRecord {
+  generation @0 :UInt64;
+  repo @1 :Text;                    # The repo whose CI run deployed it
+  run @2 :Int64;                    # The CI run id; 0 when not from the CI
+  commit @3 :Text;
+  intent @4 :Text;                  # The deployment file it came from
+  at @5 :Int64;
+}
+
+# A change the control plane saw: worker_seen, vm_started, vm_failed,
+# vm_recovered, vm_gone.
+struct ClusterEvent {
+  id @0 :Int64;
+  at @1 :Int64;
+  kind @2 :Text;
+  worker @3 :Text;
+  vm @4 :Text;
+  generation @5 :UInt64;
+  detail @6 :Text;
+}
+
+# A worker's host at one point.
+struct HostPoint {
+  at @0 :Int64;
+  memTotal @1 :UInt64;              # Bytes
+  memAvailable @2 :UInt64;
+  load1 @3 :Float32;
+  cpus @4 :UInt32;
+}
+
+# A VM at one point.
+struct VmPoint {
+  at @0 :Int64;
+  status @1 :Text;
+  uptime @2 :UInt64;                # Seconds
+  cpuMs @3 :UInt64;
+  rssBytes @4 :UInt64;
+  netRx @5 :UInt64;
+  netTx @6 :UInt64;
+  diskRead @7 :UInt64;
+  diskWrite @8 :UInt64;
+}
+
+# Lists wrapped in structs: Result's parameters must be structs.
+struct Generations {
+  items @0 :List(GenerationRecord);
+}
+
+struct Events {
+  items @0 :List(ClusterEvent);
+}
+
+struct HostSeries {
+  points @0 :List(HostPoint);
+}
+
+struct VmSeries {
+  points @0 :List(VmPoint);
+}
+
+# A VM's proxied requests at one point, summed over its paths; cumulative
+# since the worker started.
+struct RequestPoint {
+  at @0 :Int64;
+  requests @1 :UInt64;
+  clientErrors @2 :UInt64;
+  serverErrors @3 :UInt64;
+  latencyMsSum @4 :UInt64;
+}
+
+struct RequestSeries {
+  points @0 :List(RequestPoint);
+}

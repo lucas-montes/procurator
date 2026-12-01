@@ -25,4 +25,11 @@ interface Worker(BackendConfig) {
   # pauses the VM for consistency, copies, then resumes. Returns the
   # absolute path of the disk image once it is ready.
   backupDisk @7 (id :Text, destination :Text) -> (path :Text);
+
+  # The VM's journal as the worker keeps it (its last `guest_log_bytes`):
+  # up to `limit` entries after `after` (0: the oldest kept), oldest first.
+  # `next` is the seq to pass as `after` next time; `dropped` is true when
+  # entries after `after` were already evicted.
+  readLogs @8 (id :Text, after :UInt64, limit :UInt32)
+      -> (entries :List(Common.LogEntry), next :UInt64, dropped :Bool);
 }

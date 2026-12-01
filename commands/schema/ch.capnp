@@ -44,9 +44,26 @@ struct PayloadConfig {
 # When empty, CH falls back to magic-byte probing — which has been observed
 # to misidentify NixOS raw images as qcow on recent CH releases. The worker
 # therefore defaults this to "raw" if the field arrives empty.
+# Format 2 (release disks) adds the fields below; a format 1 spec sets only
+# path and imageType, and its one disk reads as a root disk.
+#
+# role:     "" or "root": copied per VM start into the VM directory, writable.
+#           "store": the VM's store image, attached in place from /nix/store,
+#           read-only, shared by every VM that uses it.
+#           "volume": a persistent disk the worker creates (sparse, sizeMiB)
+#           under its state directory and keeps across restarts; path unused.
+# readonly: attach read-only (always true for "store").
+# serial:   virtio-blk serial the guest finds the disk by
+#           (/dev/disk/by-id/virtio-<serial>); required for volumes, 1-20
+#           characters of [A-Za-z0-9_-].
+# sizeMiB:  size of a new volume.
 struct DiskConfig {
 	path @0 :Text;
 	imageType @1 :Text;
+	role @2 :Text;
+	readonly @3 :Bool;
+	serial @4 :Text;
+	sizeMiB @5 :UInt64;
 }
 
 # Only tap is used; CH fills in defaults for ip/mask/mac.

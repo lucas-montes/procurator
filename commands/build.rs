@@ -5,6 +5,7 @@ fn main() {
         .file("schema/ch.capnp")
         .file("schema/master.capnp")
         .file("schema/worker.capnp")
+        .file("schema/history.capnp")
         .run()
         .expect("compiling schema");
 }

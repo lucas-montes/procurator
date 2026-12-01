@@ -17,3 +17,8 @@ pub mod master_capnp {
 pub mod worker_capnp {
     include!(concat!(env!("OUT_DIR"), "/worker_capnp.rs"));
 }
+
+#[allow(clippy::all, clippy::pedantic, warnings)]
+pub mod history_capnp {
+    include!(concat!(env!("OUT_DIR"), "/history_capnp.rs"));
+}
