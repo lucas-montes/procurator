@@ -85,11 +85,7 @@ nix run .#dev-worker-1          # the VM's serial console; log in as root/dev, o
 - **The VM's files:** it boots the VM from your own `/nix/store`, where the CI built it.
 
 ```nu
-# Once: the proxy's self-signed TLS cert.
-mkdir worker/tests/data/dev-tls
-openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj "/CN=*.worker.local" -addext "subjectAltName=DNS:*.worker.local,DNS:worker.local" -keyout worker/tests/data/dev-tls/server.key -out worker/tests/data/dev-tls/server.crt
-# Build as you, run as root. PATH is kept for cloud-hypervisor and nix-store.
-nix develop -c sh -c 'cargo build -q -p worker && sudo env PATH="$PATH" ./target/debug/worker dev/worker.json'
+nix run .#dev-worker-host     # the Nix-built worker on dev/worker.json; sudo for the TAP devices, makes the dev TLS cert once
 ```
 
 **Terminal 3, the console.** Then open http://127.0.0.1:8095. It reads the monolith's log file and the worker's logs:

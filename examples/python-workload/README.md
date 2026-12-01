@@ -34,7 +34,7 @@ ssh root@10.0.0.33                 # password: nixos
 #   inside: bash /root/netest.sh   python3 /root/test.py
 
 # Through the worker: terminal 1 runs the worker (sudo, generates dev TLS)
-nix run .#worker
+nix run .#dev-worker-host
 # terminal 2: build the artifacts into ./result, then call the worker
 nix build ./examples/python-workload#artifacts
 nix run .#worker-test -- create

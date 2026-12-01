@@ -54,6 +54,6 @@ The proxy now uses **subdomain-based routing** (`https://<vm_id>.<base_domain>/<
 - `worker/src/proxy/mod.rs` — re-exports
 
 ### Dev tooling
-- `nix/flake/apps.nix` provides `nix run .#worker` (boots with auto-generated wildcard TLS cert), `nix run .#worker-curl -- <vm-id> <path>` (subdomain-based curl wrapper), and `nix run .#worker-token -- <vm-id>` (JWT minting).
+- `nix/flake/apps.nix` provides `nix run .#dev-worker-host` (worker-1 on `dev/worker.json` under sudo, auto-generated wildcard TLS cert), `nix run .#worker-curl -- <vm-id> <path>` (subdomain-based curl wrapper), and `nix run .#worker-token -- <vm-id>` (JWT minting).
 - Dev cert uses CN `*.worker.local` with SAN `DNS:*.worker.local, DNS:worker.local`.
 - Dev config sets `base_domain = "worker.local"`.

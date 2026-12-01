@@ -2,32 +2,33 @@
   pkgs,
   flake-utils,
   packages,
-  workerLib,
 }:
 let
   inherit (packages) worker cli;
-  inherit (workerLib) mkWorkerConfig defaults;
 
-  workerAddr = defaults.listenAddr;
+  # The host worker's config (worker-1, `nix run .#dev-worker-host`). The
+  # helpers below default to its addresses, TLS and secret, so they work
+  # against it with no flags.
+  devWorkerConfig = builtins.fromJSON (builtins.readFile ../../dev/worker.json);
 
-  # Local-dev TLS material. Generated on first run by the wrapper below;
-  # the worker config points at the same path so they cannot drift.
-  devTlsDir      = "worker/tests/data/dev-tls";
-  devTlsCertPath = "${devTlsDir}/server.crt";
-  devTlsKeyPath  = "${devTlsDir}/server.key";
+  workerAddr = devWorkerConfig.rpc_listen_addr;
 
-  # Dev defaults — match `nix/lib/worker.nix` so the curl helper Just Works
-  # against `nix run .#worker`. Override at runtime with environment vars
-  # (see `worker-curl` below).
-  devJwtSecret = defaults.proxy.jwtHs256Secret;   # "change-me"
+  # Local-dev TLS material, at the paths dev/worker.json names. Generated
+  # on first run by the dev-worker-host wrapper.
+  devTlsCertPath = devWorkerConfig.proxy.tls_cert_path;
+  devTlsKeyPath  = devWorkerConfig.proxy.tls_key_path;
+  devTlsDir      = builtins.dirOf devTlsCertPath;
+
+  # Override at runtime with environment vars (see `worker-curl` below).
+  devJwtSecret = devWorkerConfig.proxy.jwt_hs256_secret;
 
   # Dev hostname for the proxy. The self-signed cert uses a wildcard CN
   # `*.worker.local` so subdomain-based Host headers (`<vm-id>.worker.local`)
   # pass TLS verification. We tell curl to resolve the subdomain to 127.0.0.1
   # via `--resolve`, keeping TLS verification honest without a real DNS entry.
-  devProxyHost = "worker.local";
+  devProxyHost = devWorkerConfig.proxy.base_domain;
   devProxyPort = (builtins.elemAt
-    (pkgs.lib.splitString ":" defaults.proxy.publicListenAddr) 1);
+    (pkgs.lib.splitString ":" devWorkerConfig.proxy.public_listen_addr) 1);
 
   mkAppWithDescription =
     drv: description:
@@ -57,22 +58,21 @@ let
     TOKEN="$HEADER.$PAYLOAD.$SIG"
   '';
 
-  configFile = pkgs.writeText "procurator-worker-config.json" (
-    builtins.toJSON (mkWorkerConfig {
-      vmm = {
-        runtimeDir = "worker/tests/data";
-        stateDir   = "worker/tests/data";
-      };
-      proxy = {
-        baseDomain  = "worker.local";
-        tlsCertPath = devTlsCertPath;
-        tlsKeyPath  = devTlsKeyPath;
-      };
-    })
-  );
-
-  worker-wrapper = pkgs.writeShellScriptBin "procurator-worker" ''
+  # ── dev-worker-host ────────────────────────────────────────────────────
+  # worker-1 on this machine, for the `cargo run` monolith, next to the
+  # QEMU workers (`nix run .#dev-worker-<n>`). Run from the repo root: the
+  # config is dev/worker.json, read at start (edit it without a rebuild),
+  # and its paths are relative to the root.
+  # Why sudo: the worker creates a TAP device per VM on br0.
+  # Why an exact PATH: sudo resets PATH, and the worker runs
+  # `cloud-hypervisor` (binary_path) and `nix-store` (boot files) by name.
+  dev-worker-host-wrapper = pkgs.writeShellScriptBin "procurator-dev-worker-host" ''
     set -euo pipefail
+
+    if [ ! -f dev/worker.json ]; then
+      echo "[dev] run from the repository root (needs dev/worker.json)" >&2
+      exit 1
+    fi
 
     if [ ! -s "${devTlsCertPath}" ] || [ ! -s "${devTlsKeyPath}" ]; then
       echo "[dev] Generating self-signed TLS cert at ${devTlsDir}"
@@ -87,8 +87,10 @@ let
         2>/dev/null
     fi
 
-    echo "[dev] sudo is required so the worker can manage TAP devices."
-    exec sudo ${worker}/bin/worker ${configFile}
+    echo "[dev] sudo: the worker creates TAP devices on br0"
+    exec sudo ${pkgs.coreutils}/bin/env \
+      PATH=${pkgs.lib.makeBinPath [pkgs.cloud-hypervisor pkgs.nix pkgs.coreutils]} \
+      ${worker}/bin/worker dev/worker.json "$@"
   '';
 
   worker-test-wrapper = pkgs.writeShellScriptBin "procurator-worker-test" ''
@@ -147,7 +149,7 @@ let
   #     -H 'content-type: application/json' -d '{}'
   #   nix run .#worker-curl -- 019e16f4-... /event -N   # SSE
   #
-  # Env-var overrides (sensible defaults match `nix run .#worker`):
+  # Env-var overrides (defaults match `nix run .#dev-worker-host`):
   #   PCR_JWT_SECRET  HS256 secret              (default: dev "change-me")
   #   PCR_PROXY_HOST  Proxy hostname            (default: worker.local)
   #   PCR_PROXY_PORT  Proxy port                (default: 8443)
@@ -182,7 +184,7 @@ let
 
     if [ ! -s "$CACERT" ]; then
       echo "warning: CA bundle '$CACERT' is missing or empty;" >&2
-      echo "         start the worker once (nix run .#worker) to generate it," >&2
+      echo "         start the worker once (nix run .#dev-worker-host) to generate it," >&2
       echo "         or set PCR_CACERT to an existing file." >&2
     fi
 
@@ -248,8 +250,8 @@ in
   apps = {
     pcr = mkAppWithDescription pcr-wrapper
       "Run the Procurator CLI (pcr) from the current workspace build";
-    worker = mkAppWithDescription worker-wrapper
-      "Run the Procurator worker daemon (auto-generates dev TLS cert)";
+    dev-worker-host = mkAppWithDescription dev-worker-host-wrapper
+      "Run worker-1 on this machine for the `cargo run` monolith (dev/worker.json, sudo; generates dev TLS)";
     worker-test = mkAppWithDescription worker-test-wrapper
       "Run the test-only worker RPC CLI (read/list/create/delete)";
     worker-token = mkAppWithDescription worker-token-wrapper

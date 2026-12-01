@@ -247,7 +247,7 @@ Its state is under `~/.local/state/procurator/`: the disk `dev-worker-<n>.qcow2`
 
 ```sh
 # terminal 1: start the worker (sudo for TAP devices; generates dev TLS)
-nix run .#worker
+nix run .#dev-worker-host
 
 # terminal 2: build VM artifacts into ./result, then call the worker's RPCs
 nix build ./examples/python-workload#artifacts
@@ -257,7 +257,7 @@ nix run .#worker-test -- create
 nix run .#worker-test -- delete --id <vm-id>
 ```
 
-`worker-test` defaults to `--addr 0.0.0.0:8080` and accepts extra inline flags for `create` (kernel, initramfs, disk, cmdline, cpu, memory, console, serial).
+`worker-test` defaults to `--addr 127.0.0.1:7101` (the API in `dev/worker.json`) and accepts extra inline flags for `create` (kernel, initramfs, disk, cmdline, cpu, memory, console, serial).
 
 ### The worker's subdomain proxy
 

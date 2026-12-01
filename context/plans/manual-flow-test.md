@@ -35,7 +35,7 @@ The user, 2026-12-01: test the whole flow by hand, from push to deployment, and 
 - [ ] T02: `Start the services` (status:todo)
   - Steps:
     - Terminal 1: the monolith, `tee /tmp/procurator-dev-monolith.log`.
-    - Terminal 2: the host worker, `cargo build -p worker` then `sudo env PATH="$PATH" ./target/debug/worker dev/worker.json`.
+    - Terminal 2: the host worker, `nix run .#dev-worker-host` (the Nix-built worker on `dev/worker.json`, under sudo).
     - Terminals 3 and 4: `nix run .#dev-worker-2`, `nix run .#dev-worker-3`; each boots and polls `10.0.2.2:7001`.
     - Terminal 5: the console on `dev/console.toml`.
   - Expected: the console at http://127.0.0.1:8095 shows generation 0 and `worker-1` to `worker-3` healthy, each with its own size; repohub answers on 8083, CI on 8082, cache on 8081.

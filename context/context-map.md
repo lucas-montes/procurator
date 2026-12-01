@@ -61,6 +61,7 @@ Quick navigation for AI sessions working on Procurator.
   - `nix/lib/system/` (EXPERIMENTAL `libs.<system>.mkSystem`: services + VMs from one definition; example `examples/shop/`)
   - `nix/lib/mkVm.nix` + `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`, `kernel-modules`): VM artifacts from NixOS modules (`libs.<system>.mkVm`); `nix/lib/vmRunner.nix`: launcher generated from `vm.hypervisor`; check `vm-eval` (`nix/tests/vm-eval.nix`)
   - `nix/tests/dev-cluster/` (`default.nix` topology + test script, `app.nix` sample app): `checks.nixos-dev-cluster`, `nix run .#dev-cluster`
+  - `nix/flake/packages.nix`: the Rust packages and `rust-lints`, crane (shared dependency build, filtered source; [decisions/nix-crane.md](decisions/nix-crane.md)); `nix/flake/apps.nix`: dev apps, `dev-worker-host` (worker-1 on `dev/worker.json` under sudo)
   - `nix/dev/worker-vm.nix`: `nix run .#dev-worker-<n>`, test-only workers in QEMU (own store, substitute from the monolith's cache) for the `cargo run` monolith
 - `dev/` - local configs for `cargo run -- --config dev/procurator.toml` (CI, repohub, cache, control plane in TOML), the host worker and the console (JSON); see `dev/local-dev.md` in context
 - `examples/` - self-contained example projects, each shaped like a user repo (code, its own `flake.nix`, VM NixOS files, `procurator.nix`):
