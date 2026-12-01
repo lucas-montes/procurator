@@ -2,8 +2,9 @@
   description = "Shop example: the system-model schema on a real app (EXPERIMENTAL)";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
-    procurator.url = "path:../..";
+    procurator.url = "github:lucas-montes/procurator";
+    # Why: one nixpkgs for the app and the VMs mkSystem builds.
+    nixpkgs.follows = "procurator/nixpkgs";
   };
 
   outputs = {procurator, ...}: let
@@ -22,5 +23,12 @@
     };
 
     checks.${system}.procurator-system = shop.check;
+
+    # What the CI deploys (format 2, one file per environment): the VMs and
+    # the model (services, where they run, how they relate).
+    procuratorRelease = shop.releases;
+    # What a passing run on deploy.branch deploys (procurator.nix): the CI
+    # reads one file, and a release says which environment it is.
+    procuratorDeployment = shop.releases.prod;
   };
 }

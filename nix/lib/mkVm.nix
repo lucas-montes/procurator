@@ -12,6 +12,8 @@
 #   ./vm/dns-filter.nix   optional DNS allow-list (procurator.vm.dnsFilter)
 #   ./vm/kernel-modules.nix  only the kernel modules a VM can use
 #                         (procurator.vm.kernelModules.{slim,keep})
+#   ./vm/guest-agent.nix  the journal to the worker over vsock: logs and
+#                         health checks (procurator.vm.guestAgent)
 #
 #   vm = procurator.libs.${system}.mkVm { modules = [ ./vm.nix ]; };
 #   vm.nixos       # the NixOS system (what libs.deployment takes as `nixos`)
@@ -41,6 +43,7 @@
     ./vm/resources.nix
     ./vm/dns-filter.nix
     ./vm/kernel-modules.nix
+    ./vm/guest-agent.nix
   ];
 
   built =

@@ -7,7 +7,7 @@ directory is Procurator's own lib, modules and tests.
 
 | Example | What it is for | Status |
 |---------|----------------|--------|
-| [`hello-python/`](hello-python/) | Trying the whole loop today: checks, CI, a format 1 deploy, the VM on a worker | Works (checks pass locally) |
+| [`hello-python/`](hello-python/) | Trying the whole loop today: repohub, cache, CI, a format 1 deploy, the console; see its "The whole loop on your machine" | Works on the `cargo run` monolith (the VM boots only on the dev cluster) |
 | [`python-workload/`](python-workload/) | Testing the worker and its proxy: an opencode VM to create by RPC or boot by hand | Works |
 | [`shop/`](shop/) | Trying the system model (`mkSystem`): a Python API + worker + migration, postgres, redis, from one definition | Experimental |
 

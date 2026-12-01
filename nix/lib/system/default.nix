@@ -7,6 +7,7 @@
 #   shop.environments.<env>.config     # the evaluated services and vms
 #   shop.environments.<env>.vms.<vm>   # mkVm results (nixos, boot, runner, ...)
 #   shop.check                         # fails on schema errors in any environment
+#   shop.releases.<env>                # format 2 release file (./release.nix)
 {
   pkgs,
   mkVm,
@@ -67,8 +68,22 @@
   };
 
   built = lib.genAttrs environments build;
+
+  release = env:
+    import ./release.nix {inherit lib pkgs;} {
+      inherit name;
+      environment = env;
+      inherit (built.${env}) config vms;
+    };
+  released = lib.genAttrs environments release;
 in {
   environments = built;
+
+  # Format 2 release file per environment (./release.nix): what a repo's
+  # `procuratorRelease.<env>` flake output exposes for the CI.
+  releases = lib.mapAttrs (_: r: r.file) released;
+  # The same, as Nix data (tests, other tooling).
+  releaseData = lib.mapAttrs (_: r: r.data) released;
 
   # Forces every environment's schema checks and computed values (hosts,
   # ports), without building any VM.

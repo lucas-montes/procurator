@@ -101,6 +101,94 @@
       s.config
     ]);
 
+  # Health checks run in the guest, next to the service, Compose-style:
+  #   ["CMD" prog args...]  exec          ["CMD-SHELL" "script"]  sh -c
+  #   "script"              sh -c         ["NONE"]                no check
+  # Each run logs its result as journal fields; the guest agent streams the
+  # journal to the worker, which reports health in its heartbeats
+  # (worker/src/guest/journal.rs reads these exact field names).
+  healthCommand = test:
+    if lib.isList test
+    then
+      if test == [] || lib.head test == "NONE"
+      then null
+      else if lib.head test == "CMD"
+      then lib.escapeShellArgs (lib.tail test)
+      else if lib.head test == "CMD-SHELL"
+      then "sh -c ${lib.escapeShellArg (lib.concatStringsSep " " (lib.tail test))}"
+      else lib.escapeShellArgs test
+    else "sh -c ${lib.escapeShellArg test}";
+
+  # What a check finds on PATH: the service's tools, and for a ready-made
+  # service its package (pg_isready, redis-cli, ...).
+  readyPackage = s:
+    if s.version != null
+    then pkgs."${s.use}_${s.version}" or null
+    else pkgs.${s.use} or null;
+  checkTools = s:
+    s.packages
+    ++ lib.optional (s.package != null) s.package
+    ++ lib.optional (s.use != null && readyPackage s != null) (readyPackage s);
+
+  checked = lib.filterAttrs (_: s: s.healthcheck != null && healthCommand s.healthcheck.test != null) here;
+
+  healthUnit = name: s: let
+    hc = s.healthcheck;
+  in {
+    "pcr-health-${name}" = {
+      description = "Health check of ${name}";
+      after = [(unitOf name)];
+      path = checkTools s ++ [pkgs.bash pkgs.coreutils pkgs.util-linux];
+      environment = s.env;
+      serviceConfig =
+        {
+          Type = "oneshot";
+          # Consecutive failures, across runs.
+          RuntimeDirectory = "pcr-health-${name}";
+          RuntimeDirectoryPreserve = true;
+        }
+        // lib.optionalAttrs (s.use == null) {
+          User = "pcr-${name}";
+          Group = "pcr-${name}";
+        }
+        // lib.optionalAttrs (s.src != null) {WorkingDirectory = "${s.src}";};
+      # Why absolute paths for its own tools: the service's tools come first on
+      # PATH, and e.g. busybox's `logger` has no --journald.
+      script = ''
+        state="$RUNTIME_DIRECTORY/failures"
+        failures=$(${pkgs.coreutils}/bin/cat "$state" 2>/dev/null || echo 0)
+        if output=$(${pkgs.coreutils}/bin/timeout ${toString hc.timeout_secs} ${healthCommand hc.test} 2>&1); then
+          failures=0
+          status=passing
+        else
+          failures=$((failures + 1))
+          if [ "$failures" -ge ${toString hc.retries} ]; then status=failing; else status=retrying; fi
+        fi
+        echo "$failures" > "$state"
+        output=$(printf '%s' "$output" | ${pkgs.coreutils}/bin/tr '\n' ' ' | ${pkgs.coreutils}/bin/head -c 512)
+        ${pkgs.util-linux}/bin/logger --journald <<EOF
+        MESSAGE=health ${name} $status: $output
+        SYSLOG_IDENTIFIER=procurator-health
+        PROCURATOR_HEALTH_SERVICE=${name}
+        PROCURATOR_HEALTH_STATUS=$status
+        PROCURATOR_HEALTH_FAILURES=$failures
+        PROCURATOR_HEALTH_OUTPUT=$output
+        EOF
+      '';
+    };
+  };
+
+  healthTimer = name: s: {
+    "pcr-health-${name}" = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnBootSec = s.healthcheck.interval_secs;
+        OnUnitInactiveSec = s.healthcheck.interval_secs;
+        AccuracySec = "1s";
+      };
+    };
+  };
+
   apps = lib.filterAttrs (_: s: s.use == null) here;
   readies = lib.filterAttrs (_: s: s.use != null) here;
 
@@ -120,7 +208,8 @@ in {
   apps;
   users.groups = lib.mapAttrs' (n: _: lib.nameValuePair "pcr-${n}" {}) apps;
 
-  systemd.services = lib.mkMerge (lib.mapAttrsToList appUnit apps);
+  systemd.services = lib.mkMerge (lib.mapAttrsToList appUnit apps ++ lib.mapAttrsToList healthUnit checked);
+  systemd.timers = lib.mkMerge (lib.mapAttrsToList healthTimer checked);
 
   services = lib.mkMerge (lib.mapAttrsToList readyMade readies);
 

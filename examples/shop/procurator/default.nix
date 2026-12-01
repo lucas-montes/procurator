@@ -13,6 +13,8 @@
   # VMs needs cross-VM networking.
   vms.all = {
     services = ["api" "worker" "migrate" "db" "cache"];
+    # The worker the control plane places this VM on (dev/control-plane.toml).
+    worker = "worker-1";
     cpus = 2;
     memoryMiB = 2048;
 
