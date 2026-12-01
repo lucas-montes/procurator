@@ -130,7 +130,7 @@ dependencies.
   - Evidence (2026-11-25): `vm-eval` and `deployment-fast` pass. Probe VMs booted through their generated runners (cloud-hypervisor 52, no network, user in `kvm`): store image twice (volume counter 1 → 2, overlay, `nix-store --add`), full disk once (root copy in `STATE_DIR`, volume). Found and fixed: without `image_type=raw`, cloud-hypervisor 52 blocks sector-0 writes on auto-detected images, so `mkfs` of a new volume failed (the worker already defaults to raw, `worker/src/ch/dtos.rs`). Example: `runVm`, `runner`, `storeArtifacts` build; `procuratorDeployment` gets cpus 2 / 1024 MiB from `vm.nix`. Not run: `sudo nix run .#runVm` (root, `br0`).
   - Context synchronization: synced
 
-- [ ] T03: `Schema and release format in the spec` (status:in-review, written 2026-11-25 in `context/specs/system-model.md` "Schema (v1)"; waiting for user approval)
+- [ ] T03: `Schema and release format in the spec` (status:superseded 2026-12-01 by plans/observability-ui.md D1: format 2 uses the prototype schema)
   - Task ID: T03
   - Scope: In — every option of `model` and `deployment` (type, default, meaning), the assertions, the container → NixOS mapping, release format 2 field by field, in `context/specs/system-model.md`. Out — code.
   - Dependencies: none
@@ -138,7 +138,7 @@ dependencies.
   - Verify: inspection; the shop example from the spec uses only listed options.
   - Context synchronization: pending
 
-- [ ] T04: `mkSystem: options, assertions, model JSON` (status:todo)
+- [ ] T04: `mkSystem: options, assertions, model JSON` (status:superseded 2026-12-01: the release carries the model, plans/observability-ui.md T01)
   - Task ID: T04
   - Scope: In — `nix/lib/system/` (`lib.evalModules` over the T03 options), `libs.<system>.mkSystem`, outputs `model` and `check`, `nix/tests/system-fast.nix` with one failing case per assertion. Out — NixOS generation, VMs.
   - Dependencies: T03
@@ -146,7 +146,7 @@ dependencies.
   - Verify: `nix eval -f ./nix/tests/system-fast.nix --apply "f: f {}"`
   - Context synchronization: pending
 
-- [ ] T05: `Containers to NixOS` (status:todo)
+- [ ] T05: `Containers to NixOS` (status:superseded 2026-12-01: the prototype does it, nix/lib/system/vm.nix)
   - Task ID: T05
   - Scope: In — app containers to systemd units (`package` + `command`, or `src` with `command` and `packages` on `PATH`; env, ports, health, DynamicUser, restart), a service catalogue (`postgresql`, `redis`) mapped to NixOS `services.*`, relationships to `<NAME>_HOST`/`<NAME>_PORT`, container volumes to `procurator.vm.volumes`. Out — VMs, the release.
   - Dependencies: T04
@@ -154,17 +154,19 @@ dependencies.
   - Verify: `system-fast.nix` cases on the generated config (unit present, env values, firewall ports).
   - Context synchronization: pending
 
-- [ ] T06: `Nodes to VMs, release JSON, shop example` (status:todo)
+- [x] T06: `Nodes to VMs, release JSON, shop example` (status:done 2026-12-01 as plans/observability-ui.md T01)
   - Task ID: T06
   - Scope: In — each node built with `mkVm` (store image and volumes from T01), `releases.<env>` (format 2) and `procuratorRelease`, `examples/shop` (Python api + postgres), a NixOS boot test of the example. Out — CI and control plane changes.
+    - **Added 2026-12-01 (user: format 2 before the UI):** the release also carries the model as plain data: containers, relationships, which node each container instance runs on, and the health check and endpoint each declares. Repohub's per-project service map reads it ([../specs/observability-ui.md](../specs/observability-ui.md)).
   - Dependencies: T01, T05
   - Done when: the example's release builds and its boot test gets `/health` with a database answer.
   - Verify: `nix build ./examples/shop#procuratorRelease.prod`; `nix build .#checks.x86_64-linux.nixos-system-shop`
   - Context synchronization: pending
 
-- [ ] T07: `Release format 2 in CI and control plane` (status:todo)
+- [x] T07: `Release format 2 in CI and control plane` (status:done 2026-12-01 as plans/observability-ui.md T03)
   - Task ID: T07
   - Scope: In — `ci_service` reads and validates `procuratorRelease` (format 1 `procuratorDeployment` still accepted), the deploy event carries the release, the control plane stores the release's VMs with placement data and volumes, names, secrets, endpoints and health kept for the worker. Out — placement beyond a pinned worker (T08), worker use of the new fields (T10).
+    - **Added 2026-12-01:** the CI keeps each deployed release (with its model) per repo, so repohub can show deployments, history and the service map.
   - Dependencies: T03
   - Done when: a format 2 release with every VM pinned deploys end to end like format 1 does today.
   - Verify: `cargo test -p ci_service deploy`; `cargo test -p control_plane -- deploy embedded`
@@ -186,7 +188,7 @@ dependencies.
   - Verify: `cargo test -p control_plane persist`
   - Context synchronization: pending
 
-- [ ] T10: `Worker: store disk and volumes` (status:todo)
+- [x] T10: `Worker: store disk and volumes` (status:done 2026-12-01 as plans/observability-ui.md T02)
   - Task ID: T10
   - Scope: In — boot from the read-only store image without copying it (shared by every VM of the same system); create each declared volume once and reattach it on redeploy; optionally build the CH call from T02's arguments. Out — volume backups, moving volumes between workers.
   - Dependencies: T01, T07
@@ -202,21 +204,58 @@ dependencies.
   - Verify: `cargo test -p cli cp`; by hand against `nix run .#dev-host`
   - Context synchronization: pending
 
-- [ ] T12: `Local dev bundle and README` (status:todo)
+- [ ] T12: `Local dev bundle and README` (status:in-progress; the git-push path is done, the `pcr cp` path waits on T11)
   - Task ID: T12
-  - Scope: In — `dev/` with configs for the monolith and a worker, `nix run .#dev-host` starting them, the worker using the local cache as a substituter, and a README "Test it locally" section (start, `pcr cp deploy`, `pcr cp status`, the console). Out — remote hosts.
-  - Dependencies: T11 for `pcr cp`; the git-push path needs only T13's configs (started after T13, user request 2026-11-29)
+  - Scope: In — `dev/` with configs for the monolith and a worker, and a README section (start, `pcr cp deploy`, `pcr cp status`, the console). The worker uses the local cache as a substituter. Out — remote hosts.
+    - **Changed 2026-11-30:** separate terminals instead of one `nix run .#dev-host`. One terminal each for the monolith, the worker and the console; the worker is either `nix run .#dev-worker` (QEMU, no root) or `dev/worker.json` (host, root).
+    - **Why:** the user starts each service with `cargo run`.
+    - **Changed 2026-11-30, later:** the QEMU workers are test-only stand-ins for remote servers, isolated from the main machine. Each has its own store and substitutes deployments from the monolith's cache. `nix run .#dev-worker-<n>`, with `n` = 1 or 2 ([decisions/dev-worker-qemu.md](../decisions/dev-worker-qemu.md)).
+  - Dependencies: T11 for `pcr cp`.
   - Done when: following the README on a fresh checkout deploys the example and shows it in `pcr cp status`.
   - Verify: by hand, following the README section.
-  - Context synchronization: pending
+  - Evidence (2026-11-30):
+    - **Files:** `dev/{procurator,ci,repohub,cache,control-plane}.toml`, `dev/worker.json`, `dev/console.toml`, `dev/console-qemu.toml`, `nix/dev/worker-vm.nix`. Steps in `examples/hello-python/README.md` "The whole loop on your machine" (nushell, every block checked with `nu-check`).
+    - **Run from a clean state** (about 2–3 min with checks prebuilt):
+      1. Repohub user, project and repo, made public.
+      2. Cache tokens.
+      3. `hello-python` locked to this checkout's store copy.
+      4. Checks built locally and `nix copy`'d (26 paths).
+      5. Push, then `POST /api/runs`: `passed`, three checks `cached`, `procuratorDeployment` `passed`, "deploying 1 vms".
+      6. Console: generation 1.
+      7. `nix run .#dev-worker` booted `hello-python`; `curl localhost:18000` → `{"message": "Hello, procurator!", "host": "cloud-vm"}`.
+      8. Console: VM `running` at 10.0.0.2 with CPU, memory, network and disk metrics.
+    - **Host worker:** builds, and starts unprivileged up to the master dial. Not run as root with a VM.
+    - **Fixes found on the way:**
+      - nix-eval-jobs in the dev shell.
+      - Repohub `HEAD` → `main` ([decisions/repohub-default-branch-main.md](../decisions/repohub-default-branch-main.md)).
+      - Worker `state_dir` creation.
+      - Disk type `Raw`.
+      - `0600` disk copy.
+      - VM dir cleanup on failure.
+      - The worker module's tmpfiles and `RuntimeDirectory`.
+      - Detail in `worker/pull-reconcile.md`, "VM creation".
+    - **Tests:** worker 63, control_plane 34, repohub and repo_outils pass. Clippy: worker still 3 errors, the same count as before the changes.
+    - **Steps 7–8 above ran on the earlier shared-store worker.** Isolated workers (2026-11-30): both build, and worker-2 booted. Its store is its own (an erofs image under an overlay); it substituted `hello-python-0.1.0` from `http://10.0.2.2:8081/public`; it polled the control plane.
+    - **Not yet rerun:** a full deploy onto an isolated worker. It needs a monolith restarted with the new `dev/control-plane.toml` and CI code.
+  - Context synchronization: done ([dev/local-dev.md](../dev/local-dev.md))
 
-- [ ] T13: `Dev cluster of QEMU VMs (format 1)` (status:in-progress; re-scoped 2026-11-29: format 1 now, the shop push moves to T06's checks; built before T12 at the user's request)
+- [ ] T13: `Dev cluster of QEMU VMs (format 1)` (status:in-progress, unblocked 2026-11-30 by decisions/ci-deploy-push-scope.md, test not rerun yet; re-scoped 2026-11-29: format 1 now, the shop push moves to T06's checks; built before T12 at the user's request)
   - Task ID: T13
   - Scope: In — `nix/tests/dev-cluster.nix`, one topology used twice: the NixOS test `checks.nixos-dev-cluster` and `nix run .#dev-cluster` (interactive driver, ports forwarded to localhost). Node `monolith`: git server, the monolith (CI, repohub, cache, embedded control plane), the console reading the monolith's journal and the worker's journal gateway. Node `worker1`: the worker + `vmm` bridge, nested KVM, the monolith's public cache as a substituter, journal gateway. The test pushes an offline app flake (inputs locked to store paths: nixpkgs and `nix/lib`) to the git server; the CI passes, pushes to the cache and publishes generation 1 to the embedded control plane; the worker substitutes the boot files from the cache, boots the VM, and the app answers from the worker; the console lists both machines and the VM. A README section "Test everything" (start, open the UIs, push by hand, what to look at). Out — two workers (one is enough to see placement by name), format 2, dogfooding, the host bundle (T12).
   - Dependencies: none (format 1)
   - Done when: the test passes and the README steps work in `nix run .#dev-cluster`.
   - Verify: `nix build .#checks.x86_64-linux.nixos-dev-cluster -L`; by hand, the README section.
-  - Context synchronization: pending
+  - Evidence (2026-11-30, the driver run outside the sandbox with KVM; see [dev/local-dev.md](../dev/local-dev.md) §3):
+    - **Passes:**
+      - Both VMs boot and the worker heartbeats.
+      - Repohub repo created; SSH push through git-shell; the hook.
+      - CI passes (about 3 min).
+      - Generation 1 is published.
+      - The worker receives it, and its store is now writable: `writableStore = true`, upper layer on disk.
+    - **Fails:** the worker can't substitute the VM's initrd from the monolith's cache, because the CI never pushed it.
+    - **Fix applied:** the CI now pushes the deployment's whole closure ([decisions/ci-deploy-push-scope.md](../decisions/ci-deploy-push-scope.md)). Next: rerun the driver with KVM.
+    - **Not yet run:** the console assertion at the end of the test.
+  - Context synchronization: done ([dev/local-dev.md](../dev/local-dev.md))
 
 - [ ] T14: `Dogfooding release` (status:todo)
   - Task ID: T14
@@ -263,3 +302,7 @@ dependencies.
 - The writable store's upper layer is a tmpfs (memory, lost on reboot). A
   generation switch that must survive a reboot needs it on a volume; decide
   with the rollout work.
+- Nested KVM was confirmed on the dev host (AMD, `kvm_amd nested = 1`):
+  cloud-hypervisor boots VMs inside QEMU (`nix run .#dev-worker-<n>`, the dev
+  cluster's worker1). The sandboxed check still runs under TCG (nixbld users
+  are not in `kvm`).
