@@ -4,7 +4,7 @@
 //! failed sample never breaks a heartbeat.
 
 /// Host-level sample.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HostStats {
     mem_total: u64,
     mem_available: u64,

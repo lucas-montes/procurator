@@ -243,7 +243,7 @@ async fn list(
 
     println!("VM count: {}", vms.len());
 
-    for vm in vms.iter() {
+    for vm in vms {
         let ip = read_text(vm.get_ip()?)?;
         println!(
             "- id={} worker={} ip={} status={} desired_hash={} observed_hash={} drifted={}",

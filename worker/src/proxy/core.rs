@@ -356,9 +356,20 @@ async fn proxy_vm_request<F: Factory>(
     };
 
     let registry = registry.get().await;
-    let vm_ip = registry.get(&route.vm_id).map(crate::vmm::Handle::ip);
+    let vm = registry.get(&route.vm_id);
+    // Counted per VM and path: the heartbeat reports it (`crate::guest::RequestCounters`).
+    let count = |status: StatusCode, latency_ms: u64| {
+        if let Some(vm) = vm {
+            crate::vmm::Handle::record_request(
+                vm,
+                &route.upstream_path_and_query,
+                status.as_u16(),
+                latency_ms,
+            );
+        }
+    };
 
-    let Some(vm_ip) = vm_ip else {
+    let Some(vm_ip) = vm.map(crate::vmm::Handle::ip) else {
         let status = StatusCode::NOT_FOUND;
         let latency_ms =
             u64::try_from(started_at.elapsed().as_millis()).expect("latency fits in u64");
@@ -406,6 +417,7 @@ async fn proxy_vm_request<F: Factory>(
         let status = StatusCode::GATEWAY_TIMEOUT;
         let latency_ms =
             u64::try_from(started_at.elapsed().as_millis()).expect("latency fits in u64");
+        count(status, latency_ms);
         tracing::warn!(
             vm_id = %route.vm_id,
             vm_ip,
@@ -429,6 +441,7 @@ async fn proxy_vm_request<F: Factory>(
             let status = StatusCode::BAD_GATEWAY;
             let latency_ms =
                 u64::try_from(started_at.elapsed().as_millis()).expect("latency fits in u64");
+            count(status, latency_ms);
             tracing::error!(
                 vm_id = %route.vm_id,
                 vm_ip,
@@ -446,6 +459,7 @@ async fn proxy_vm_request<F: Factory>(
 
     let status = response.status();
     let latency_ms = u64::try_from(started_at.elapsed().as_millis()).expect("latency fits in u64");
+    count(status, latency_ms);
     tracing::info!(
         vm_id = %route.vm_id,
         vm_ip,
@@ -582,6 +596,11 @@ mod tests {
         ip: String,
     }
 
+    #[allow(
+        unknown_lints,
+        clippy::unused_async_trait_impl,
+        reason = "fakes keep the trait's async shape"
+    )]
     impl crate::vmm::Handle for FakeVmHandle {
         fn stats(&self) -> impl Future<Output = VmStats> + Send {
             std::future::ready(VmStats::default())
@@ -657,6 +676,11 @@ mod tests {
     /// Year 2099 in seconds since the epoch.
     const TEST_FAR_FUTURE_EXP: u64 = 4_070_908_800;
 
+    #[allow(
+        unknown_lints,
+        clippy::unused_async_trait_impl,
+        reason = "fakes keep the trait's async shape"
+    )]
     impl crate::vmm::Factory for FakeFactory {
         type VmHandle = FakeVmHandle;
         type Config = serde_json::Value;

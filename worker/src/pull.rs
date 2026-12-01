@@ -56,6 +56,13 @@ impl AppliedGeneration {
         self.0
             .store(generation, std::sync::atomic::Ordering::Release);
     }
+
+    /// Forgets the applied generation: the next poll is answered with the
+    /// whole assignment and reconciled again. Why: a VM failed and was
+    /// dropped, and only the reconciler recreates VMs.
+    pub fn forget(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Release);
+    }
 }
 
 /// Poll task parameters: identity, control-plane route, and cadence. Grows
@@ -267,24 +274,56 @@ impl<T: capnp::traits::Owned + 'static + Unpin> PushClient for RpcPullClient<T> 
                     let index = u32::try_from(index).unwrap_or(u32::MAX);
                     let mut wire = running.reborrow().get(index);
                     wire.set_id(vm.id());
-                    // Untracked until later work (mirrors listVms/read
-                    // zero-filling): no content hashes or uptimes anywhere.
+                    // No content hashes yet.
                     wire.set_content_hash("");
                     wire.set_status(if vm.healthy() { "running" } else { "failed" });
-                    wire.set_uptime(0);
+                    wire.set_ip(vm.ip());
+                    let stats = vm.stats();
+                    wire.set_uptime(stats.uptime_s());
+                    // Cumulative counters; the control plane derives rates.
                     let mut metrics = wire.reborrow().init_metrics();
                     metrics.set_cpu_usage(0.0);
-                    metrics.set_memory_usage(0);
-                    metrics.set_network_rx_bytes(0);
-                    metrics.set_network_tx_bytes(0);
+                    metrics.set_cpu_ms(stats.cpu_ms());
+                    metrics.set_memory_usage(stats.rss_bytes());
+                    metrics.set_network_rx_bytes(stats.net_rx());
+                    metrics.set_network_tx_bytes(stats.net_tx());
+                    metrics.set_disk_read_bytes(stats.disk_read());
+                    metrics.set_disk_write_bytes(stats.disk_write());
+                    let count = u32::try_from(vm.health().len()).unwrap_or(u32::MAX);
+                    let mut health = wire.reborrow().init_health(count);
+                    for (index, service) in (0..).zip(vm.health()) {
+                        let mut out = health.reborrow().get(index);
+                        out.set_service(service.service());
+                        out.set_status(service.status());
+                        out.set_failures(service.failures());
+                        out.set_checked_at(service.checked_at());
+                        out.set_output(service.output());
+                    }
+                    let count = u32::try_from(vm.requests().len()).unwrap_or(u32::MAX);
+                    let mut requests = wire.init_requests(count);
+                    for (index, (path, stats)) in (0..).zip(vm.requests()) {
+                        let mut out = requests.reborrow().get(index);
+                        out.set_path(path);
+                        out.set_requests(stats.requests());
+                        out.set_client_errors(stats.client_errors());
+                        out.set_server_errors(stats.server_errors());
+                        out.set_latency_ms_sum(stats.latency_ms_sum());
+                        out.set_latency_ms_max(stats.latency_ms_max());
+                    }
                 }
             }
             {
+                let host = report.host();
                 let mut metrics = params.reborrow().init_metrics();
                 metrics.set_available_cpu(0.0);
-                metrics.set_available_memory(0);
+                metrics.set_available_memory(host.mem_available());
                 metrics.set_disk_usage(0);
                 metrics.set_uptime(0);
+                metrics.set_mem_total(host.mem_total());
+                metrics.set_mem_available(host.mem_available());
+                #[allow(clippy::cast_possible_truncation)] // a load average fits an f32
+                metrics.set_load1(host.load1() as f32);
+                metrics.set_cpus(u32::try_from(host.cpus()).unwrap_or(u32::MAX));
             }
         }
         let transport = |err: capnp::Error| PushError::Transport(format!("pushData: {err}"));
@@ -672,6 +711,11 @@ mod tests {
         }
     }
 
+    #[allow(
+        unknown_lints,
+        clippy::unused_async_trait_impl,
+        reason = "fakes keep the trait's async shape"
+    )]
     impl PullClient for MockClient {
         async fn fetch(
             &self,
@@ -741,7 +785,8 @@ mod tests {
             .reconcile(&desired, &reader)
             .await
             .expect("second reconcile");
-        assert!(outcome.created.is_empty() && outcome.deleted.is_empty());
+        assert!(outcome.created.is_empty(), "{:?}", outcome.created);
+        assert!(outcome.deleted.is_empty(), "{:?}", outcome.deleted);
         assert!(rx.try_recv().is_err(), "converged state stays silent");
     }
 

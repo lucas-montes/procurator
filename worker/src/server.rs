@@ -424,7 +424,7 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
             worker.set_id(&worker_id);
 
             let mut healthy = true;
-            for (_, handle) in data.iter() {
+            for handle in data.values() {
                 if handle.health().await.is_err() {
                     healthy = false;
                 }
@@ -447,4 +447,44 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
             Ok(())
         })
     }
+
+    fn read_logs(
+        &mut self,
+        request: commands::worker_capnp::worker::ReadLogsParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::ReadLogsResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("readLogs", self.peer, async move {
+            let params = request.get()?;
+            let id = params
+                .get_id()?
+                .to_str()
+                .map_err(|err| capnp::Error::failed(format!("invalid utf-8 id: {err}")))?;
+            let after = params.get_after();
+            let limit = usize::try_from(params.get_limit().clamp(1, MAX_LOG_PAGE)).unwrap_or(1);
+            let vms = state.get().await;
+            let vm = vms
+                .get(id)
+                .ok_or_else(|| capnp::Error::failed(format!("unknown vm: {id}")))?;
+            vm.with_logs(after, limit, |page| {
+                let mut results = response.get();
+                results.set_next(page.next());
+                results.set_dropped(page.dropped());
+                let count = u32::try_from(page.entries().len()).unwrap_or(u32::MAX);
+                let mut entries = results.init_entries(count);
+                for (index, (seq, entry)) in (0..).zip(page.entries()) {
+                    let mut out = entries.reborrow().get(index);
+                    out.set_seq(*seq);
+                    out.set_at(entry.at_us());
+                    out.set_unit(entry.unit());
+                    out.set_priority(entry.priority());
+                    out.set_message(entry.message());
+                }
+            });
+            Ok(())
+        })
+    }
 }
+
+/// Most entries one `readLogs` answers.
+const MAX_LOG_PAGE: u32 = 1000;

@@ -47,6 +47,10 @@ let
       lib.mkOption { type = lib.types.attrsOf lib.types.unspecified; default = {}; };
     options.users.groups =
       lib.mkOption { type = lib.types.attrsOf lib.types.unspecified; default = {}; };
+    options.systemd.tmpfiles.rules =
+      lib.mkOption { type = lib.types.listOf lib.types.str; default = []; };
+    options.nix.package =
+      lib.mkOption { type = lib.types.unspecified; default = "/nix-stub"; };
     options.assertions = lib.mkOption {
       type = lib.types.listOf (lib.types.submodule {
         options = {

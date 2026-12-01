@@ -1,7 +1,9 @@
 mod ch;
 mod config;
 mod database;
+mod guest;
 mod heartbeat;
+mod ingress;
 pub mod logging;
 mod metrics;
 mod msglog;
@@ -26,10 +28,19 @@ use vmm::{Factory, Registry, Supervisor};
 
 //TODO: not a fan of this refactor made by the AI but it works
 pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
-    let config: config::Config<ch::Factory> = config::Config::from_file(&path);
+    let mut config: config::Config<ch::Factory> = config::Config::from_file(&path);
     debug!(?config, "Loaded worker configuration");
 
-    let db_url = format!("{}{}", "sqlite:", config.vmm().state_db_path().display());
+    let db_path = config.vmm().state_db_path();
+    // Why: SQLite creates the file, not its directory; systemd's
+    // StateDirectory does that under NixOS, nothing does on a manual run.
+    if let Some(state_dir) = db_path.parent()
+        && let Err(error) = std::fs::create_dir_all(state_dir)
+    {
+        tracing::error!(path = %state_dir.display(), %error, "cannot create the state dir");
+        std::process::exit(1);
+    }
+    let db_url = format!("{}{}", "sqlite:", db_path.display());
 
     tracing::debug!(db_url=%db_url, "Constructed database URL");
     let db: database::Database = database::Database::new(&db_url).await;
@@ -40,12 +51,14 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let poll_interval = std::time::Duration::from_millis(config.poll_interval_millis().get());
     let heartbeat_interval =
         std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
+    let ingress = config.take_ingress();
     let (proxy, vmm, worker_id) = config.into_owned_parts();
     let factory = ch::Factory::new(vmm, db.clone());
 
     run(
         rpc_listen_addr,
         proxy,
+        ingress,
         health_tick_millis,
         pull::PollConfig::new(worker_id, master_addr, poll_interval, heartbeat_interval),
         factory,
@@ -57,6 +70,7 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
 async fn run<F>(
     rpc_listen_addr: std::net::SocketAddr,
     proxy_config: config::ProxyConfig,
+    ingress: Option<config::IngressConfig>,
     health_tick_millis: std::num::NonZeroU64,
     poll_config: pull::PollConfig,
     factory: F,
@@ -72,14 +86,21 @@ async fn run<F>(
 
     let reconciler = pull::Reconciler::new(factory.clone(), tx.clone());
     let server = Server::new(reader_registry.clone(), factory, tx, rpc_listen_addr);
-    let supervisor = Supervisor::new(writer_registry, rx);
+    // Poll and heartbeat share the applied-generation cell: the heartbeat
+    // reports whatever the poll loop last reconciled (0 until then), and the
+    // supervisor forgets it when a VM fails so the poll recreates it.
+    let applied = pull::AppliedGeneration::new();
+    let supervisor = Supervisor::new(writer_registry, rx, applied.clone());
 
     let supervisor_task = task::spawn(supervisor.run(health_tick_millis));
     let proxy_task = task::spawn(serve_tls_proxy(proxy_config, reader_registry.clone()));
-
-    // Poll and heartbeat share the applied-generation cell: the heartbeat
-    // reports whatever the poll loop last reconciled (0 until then).
-    let applied = pull::AppliedGeneration::new();
+    let ingress_registry = reader_registry.clone();
+    let ingress_task = task::spawn(async move {
+        match ingress {
+            Some(ingress) => ingress::serve_ingress(ingress, ingress_registry).await,
+            None => std::future::pending().await,
+        }
+    });
 
     let local_set = task::LocalSet::new();
     let rpc_handle = local_set.spawn_local(server.serve(rpc_listen_addr));
@@ -104,6 +125,7 @@ async fn run<F>(
     select! {
         res = supervisor_task => tracing::error!(?res, "supervisor exited"),
         res = proxy_task      => tracing::error!(?res, "proxy exited"),
+        res = ingress_task    => tracing::error!(?res, "ingress exited"),
         res = local_set.run_until(async {
             let _ = tokio::join!(rpc_handle, poll_handle, heartbeat_handle, state_log_handle);
         }) => tracing::error!(?res, "local tasks exited"),

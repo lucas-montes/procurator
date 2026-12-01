@@ -29,6 +29,8 @@ pub struct FakeSpec;
 pub struct FakeHandle {
     ip: String,
     healthy: bool,
+    routes: Vec<crate::ingress::IngressRoute>,
+    requests: std::sync::Mutex<crate::guest::RequestCounters>,
 }
 
 impl FakeHandle {
@@ -37,6 +39,18 @@ impl FakeHandle {
         Self {
             ip: "10.0.0.99".to_string(),
             healthy: true,
+            routes: Vec::new(),
+            requests: std::sync::Mutex::default(),
+        }
+    }
+
+    /// A healthy handle at `ip`, reached by the ingress through `route`.
+    pub fn serving(ip: &str, route: crate::ingress::IngressRoute) -> Self {
+        Self {
+            ip: ip.to_owned(),
+            healthy: true,
+            routes: vec![route],
+            requests: std::sync::Mutex::default(),
         }
     }
 
@@ -45,10 +59,17 @@ impl FakeHandle {
         Self {
             ip: "10.0.0.99".to_string(),
             healthy: false,
+            routes: Vec::new(),
+            requests: std::sync::Mutex::default(),
         }
     }
 }
 
+#[allow(
+    unknown_lints,
+    clippy::unused_async_trait_impl,
+    reason = "fakes keep the trait's async shape"
+)]
 impl Handle for FakeHandle {
     fn stats(&self) -> impl Future<Output = VmStats> + Send {
         std::future::ready(VmStats::default())
@@ -56,6 +77,26 @@ impl Handle for FakeHandle {
 
     fn ip(&self) -> &str {
         &self.ip
+    }
+
+    fn routes(&self) -> &[crate::ingress::IngressRoute] {
+        &self.routes
+    }
+
+    fn record_request(&self, path: &str, status: u16, latency_ms: u64) {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(path, status, latency_ms);
+    }
+
+    fn requests(&self) -> Vec<(String, crate::guest::EndpointStats)> {
+        self.requests
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(path, stats)| (path.to_owned(), *stats))
+            .collect()
     }
 
     async fn start(&self) -> Result<(), HandleError> {
@@ -95,6 +136,11 @@ impl Handle for FakeHandle {
 #[derive(Debug, Clone, Default)]
 pub struct FakeFactory;
 
+#[allow(
+    unknown_lints,
+    clippy::unused_async_trait_impl,
+    reason = "fakes keep the trait's async shape"
+)]
 impl Factory for FakeFactory {
     type VmHandle = FakeHandle;
     type Config = FakeConfig;
@@ -129,6 +175,11 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, capnp::any_pointer:
 #[derive(Debug, Clone, Default)]
 pub struct FailFactory;
 
+#[allow(
+    unknown_lints,
+    clippy::unused_async_trait_impl,
+    reason = "fakes keep the trait's async shape"
+)]
 impl Factory for FailFactory {
     type VmHandle = FakeHandle;
     type Config = FakeConfig;

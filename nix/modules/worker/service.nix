@@ -35,6 +35,7 @@ with lib; let
       workerId         = cfg.workerId;
       pollIntervalMillis = cfg.pollIntervalMillis;
       heartbeatIntervalMillis = cfg.heartbeatIntervalMillis;
+      ingress = cfg.ingress;
       proxy = {
         publicListenAddr = cfg.proxyPublicListenAddr;
         tlsCertPath = cfg.proxyTlsCertPath;
@@ -52,6 +53,7 @@ with lib; let
         ipPoolStart   = cfg.ipPoolStart;
         ipPoolEnd     = cfg.ipPoolEnd;
         ipNetmask     = cfg.ipNetmask;
+        guestLogBytes = cfg.guestLogBytes;
       };
     }));
 in {
@@ -248,6 +250,31 @@ in {
       example = "255.0.0.0";
       description = "Subnet mask corresponding to the bridge prefix. Must match vmm.bridgePrefixLength.";
     };
+
+    ingress = mkOption {
+      type = types.nullOr (types.submodule {
+        options = {
+          listenAddr = mkOption {
+            type = types.str;
+            example = "0.0.0.0:80";
+            description = "Where the app ingress listens (plain HTTP; terminate TLS in front).";
+          };
+          domain = mkOption {
+            type = types.str;
+            example = "apps.example.org";
+            description = "Hosts end in it: <service>.<environment>.<system>.<domain> reaches a deployed service's `http` port.";
+          };
+        };
+      });
+      default = null;
+      description = "The app ingress (worker/src/ingress/): routes requests by Host to the VMs' services and counts them. Null: none.";
+    };
+
+    guestLogBytes = mkOption {
+      type = types.ints.positive;
+      default = defaults.vmm.guestLogBytes;
+      description = "How much of each VM's journal the worker keeps, in bytes: the newest part, served as the VM's logs (Worker.readLogs).";
+    };
   };
 
   config = mkIf cfg.enable {
@@ -305,11 +332,24 @@ in {
     };
 
     users.groups.${cfg.group} = {};
+    # Why: not a NixOS default group; /dev/net/tun is given to it (vmm.nix).
+    users.groups.netdev = {};
+
+    # Why: ReadWritePaths must exist when the unit's namespace is set up,
+    # before ExecStartPre; RuntimeDirectory/StateDirectory only cover the
+    # top-level directories, not a vmRuntimeDir elsewhere (e.g. on disk).
+    systemd.tmpfiles.rules = [
+      "d ${cfg.vmRuntimeDir} 0750 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.vmStateDir} 0750 ${cfg.user} ${cfg.group} -"
+    ];
 
     systemd.services.procurator-worker = {
       description = "Procurator Worker Node";
       wantedBy = ["multi-user.target"];
       after = ["network.target"];
+      # nix-store: the worker substitutes the boot files a deploy names
+      # (worker/src/ch/factory.rs, substitute).
+      path = [config.nix.package];
 
       serviceConfig = {
         Type = "simple";
@@ -407,7 +447,9 @@ in {
         # consumes (cfg.vmRuntimeDir / cfg.vmStateDir).
         ReadWritePaths = [ cfg.vmRuntimeDir cfg.vmStateDir ];
         StateDirectory = stateDirName;
-        RuntimeDirectory = runtimeDirName;
+        # Why the condition: outside /run (e.g. on disk), the name would be
+        # a wrong directory under /run; tmpfiles creates it instead.
+        RuntimeDirectory = mkIf (hasPrefix "/run/" cfg.vmRuntimeDir) runtimeDirName;
       };
     };
   };

@@ -16,10 +16,12 @@ use std::time::Duration;
 use tokio::time::sleep;
 
 use super::{
+    guest::{EndpointStats, ServiceHealth},
     metrics,
+    metrics::HostStats,
     msglog::{Endpoint, Msg},
     pull::{AppliedGeneration, PollConfig, RpcPullClient, TransportLost, backoff_delay},
-    vmm::{Factory, Handle, Reader, Registry},
+    vmm::{Factory, Handle, Reader, Registry, VmStats},
 };
 
 /// One running VM as observed locally.
@@ -29,6 +31,14 @@ pub struct RunningVmView {
     id: String,
     /// Whether its last health check passed.
     healthy: bool,
+    /// Guest IP on the bridge.
+    ip: String,
+    /// Uptime and cumulative counters.
+    stats: VmStats,
+    /// Each checked service's last result, from the guest.
+    health: Vec<ServiceHealth>,
+    /// The proxy's counters per path.
+    requests: Vec<(String, EndpointStats)>,
 }
 
 impl RunningVmView {
@@ -40,10 +50,26 @@ impl RunningVmView {
     pub fn healthy(&self) -> bool {
         self.healthy
     }
+    #[must_use]
+    pub fn ip(&self) -> &str {
+        &self.ip
+    }
+    #[must_use]
+    pub fn stats(&self) -> &VmStats {
+        &self.stats
+    }
+    #[must_use]
+    pub fn health(&self) -> &[ServiceHealth] {
+        &self.health
+    }
+    #[must_use]
+    pub fn requests(&self) -> &[(String, EndpointStats)] {
+        &self.requests
+    }
 }
 
 /// Heartbeat payload pushed to the control plane.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HeartbeatReport {
     /// This worker's id.
     worker_id: String,
@@ -53,6 +79,8 @@ pub struct HeartbeatReport {
     running: Vec<RunningVmView>,
     /// Conjunction of all VM health checks.
     healthy: bool,
+    /// The host's memory, load and CPUs.
+    host: HostStats,
 }
 
 impl HeartbeatReport {
@@ -67,6 +95,10 @@ impl HeartbeatReport {
     #[must_use]
     pub fn observed_generation(&self) -> u64 {
         self.observed_generation
+    }
+    #[must_use]
+    pub fn host(&self) -> &HostStats {
+        &self.host
     }
 }
 
@@ -117,6 +149,10 @@ async fn build_report<F: Factory>(
         running.push(RunningVmView {
             id: id.clone(),
             healthy: vm_healthy,
+            ip: handle.ip().to_owned(),
+            stats: handle.stats().await,
+            health: handle.service_health(),
+            requests: handle.requests(),
         });
     }
     running.sort_by(|left, right| left.id.cmp(&right.id));
@@ -125,6 +161,7 @@ async fn build_report<F: Factory>(
         observed_generation: applied.unwrap_or(0),
         running,
         healthy,
+        host: metrics::host().await,
     }
 }
 
@@ -345,6 +382,11 @@ mod tests {
         }
     }
 
+    #[allow(
+        unknown_lints,
+        clippy::unused_async_trait_impl,
+        reason = "fakes keep the trait's async shape"
+    )]
     impl PushClient for MockSink {
         async fn push(&self, report: &HeartbeatReport) -> Result<(), PushError> {
             self.pushes.lock().expect("pushes").push(report.clone());

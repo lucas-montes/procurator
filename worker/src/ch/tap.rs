@@ -285,7 +285,11 @@ mod tests {
         let tap1 = Tap::new(Some("tap1")).expect("Failed to create TAP interface with name");
 
         let tap0 = Tap::new(None).expect("Failed to create TAP interface without name");
-        assert!(!tap0.iface_name.to_string().is_empty());
+        assert!(
+            !tap0.iface_name.to_string().is_empty(),
+            "expected {} not to be empty",
+            stringify!(tap0.iface_name.to_string())
+        );
         // The second tap should have a different name assigned by the kernel.
         // It seems that the kernel uses an incremental number for the name, so we can expect it to be "tap0" if "tap1" was created first and other tests uses tapX where x > 0.
         assert_eq!(tap0.iface_name.to_string(), "tap0");

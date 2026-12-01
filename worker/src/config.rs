@@ -25,7 +25,30 @@ pub struct Config<F: Factory> {
     #[serde(default = "default_heartbeat_interval_millis")]
     heartbeat_interval_millis: NonZeroU64,
     proxy: ProxyConfig,
+    /// The app ingress (D5); none: apps are not served through the worker.
+    #[serde(default)]
+    ingress: Option<IngressConfig>,
     vmm: F::Config,
+}
+
+/// Where the app ingress listens and the domain its hosts end in.
+#[derive(Debug, Clone, Deserialize)]
+pub struct IngressConfig {
+    listen_addr: SocketAddr,
+    /// A request for `<service>.<environment>.<system>.<domain>` reaches the
+    /// service.
+    domain: String,
+}
+
+impl IngressConfig {
+    #[must_use]
+    pub fn listen_addr(&self) -> SocketAddr {
+        self.listen_addr
+    }
+    #[must_use]
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
 }
 
 impl<F: Factory> Config<F> {
@@ -52,6 +75,10 @@ impl<F: Factory> Config<F> {
     #[must_use]
     pub fn health_tick_millis(&self) -> NonZeroU64 {
         self.health_tick_millis
+    }
+    /// Moves out the ingress settings, if any.
+    pub fn take_ingress(&mut self) -> Option<IngressConfig> {
+        self.ingress.take()
     }
     /// Moves out the parts the worker's tasks own: the proxy settings, the
     /// VMM settings and the worker id.

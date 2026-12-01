@@ -4,6 +4,10 @@ use std::ops::Not;
 use serde::Serialize;
 use tracing::debug;
 
+/// The disk image type Cloud Hypervisor reads a raw image as (its API takes
+/// the variant name, not the lowercase spelling).
+const RAW_IMAGE: &str = "Raw";
+
 /// Convert a dotted-quad netmask (e.g. `255.0.0.0`) to a CIDR prefix length
 /// (e.g. `8`). Used by `VmConfigRef::apply_runtime_network` to emit the
 /// standalone `procurator.pfx=<n>` token; the in-image `procurator-netcfg`
@@ -35,7 +39,21 @@ pub struct VmConfigRef<'a> {
     net: Option<Vec<NetConfigRef<'a>>>,
     console: ConsoleConfigRef<'a>,
     serial: ConsoleConfigRef<'a>,
+    /// The guest channel (`crate::guest`); set at runtime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vsock: Option<VsockConfigRef<'a>>,
 }
+
+/// Cloud-hypervisor's `VsockConfig`: the guest's connections to host port
+/// `p` arrive on the Unix socket `<socket>_<p>`.
+#[derive(Debug, Clone, Serialize)]
+struct VsockConfigRef<'a> {
+    cid: u64,
+    socket: &'a str,
+}
+
+/// The guest's vsock address; any value from 3 works, each VM has its own device.
+const GUEST_CID: u64 = 3;
 
 /// Maps to `CpusConfig` in ch.capnp.
 #[derive(Debug, Clone, Serialize)]
@@ -57,10 +75,68 @@ struct MemoryConfigRef {
 /// CH would otherwise probe the disk by magic bytes, which has misidentified
 /// NixOS raw images as qcow on recent releases — explicit is safer.
 #[derive(Debug, Clone, Serialize)]
-struct DiskConfigRef<'a> {
+pub struct DiskConfigRef<'a> {
     path: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     image_type: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_false")]
+    readonly: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    serial: Option<&'a str>,
+    /// What the worker does with the disk before boot; not sent to CH.
+    #[serde(skip)]
+    role: DiskRole,
+    /// Size of a new volume; not sent to CH.
+    #[serde(skip)]
+    size_mib: u64,
+}
+
+impl<'a> DiskConfigRef<'a> {
+    pub fn role(&self) -> DiskRole {
+        self.role
+    }
+
+    /// Where the disk comes from: a store path (root, store); empty for a volume.
+    pub fn source(&self) -> &'a str {
+        self.path
+    }
+
+    pub fn serial(&self) -> Option<&'a str> {
+        self.serial
+    }
+
+    pub fn size_mib(&self) -> u64 {
+        self.size_mib
+    }
+}
+
+/// How the worker prepares a disk (`DiskConfig.role` in ch.capnp).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DiskRole {
+    /// Copied into the VM directory per start, writable (format 1).
+    #[default]
+    Root,
+    /// Attached in place from the store, read-only.
+    Store,
+    /// Created once under the worker's state directory, kept across restarts.
+    Volume,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// Longest virtio-blk serial.
+const MAX_SERIAL: usize = 20;
+
+/// A volume serial names a file on the worker, so it must be a plain name.
+fn valid_serial(serial: &str) -> bool {
+    !serial.is_empty()
+        && serial.len() <= MAX_SERIAL
+        && serial
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Maps to `NetConfig` in ch.capnp.
@@ -117,9 +193,10 @@ impl<'a> VmConfigRef<'a> {
     ///    ignored. Dotted namespaced keys also suppress the kernel's
     ///    "Unknown kernel command line parameters" warning.
     ///
-    /// 2. **Disk** — redirect the first disk's `path` to the per-VM writable
-    ///    copy under `<runtime_dir>/<vm_id>/root.img`. The `image_type` set
-    ///    by `TryFrom` (defaults to `"raw"`) is preserved.
+    /// 2. **Disks** — point each disk at the path the factory prepared for
+    ///    it: the per-VM copy `<runtime_dir>/<vm_id>/root.img` (root), the
+    ///    store image in place (store), or the kept volume file (volume).
+    ///    `image_type`, `readonly` and `serial` from `TryFrom` are preserved.
     ///
     /// 3. **Net** — install the (tap, mac) pair allocated for this VM. Only
     ///    `tap` and `mac` are sent to CH; the guest IP is applied inside the
@@ -129,13 +206,17 @@ impl<'a> VmConfigRef<'a> {
     ///
     /// 4. **Console / serial** — console off (CH spam goes nowhere), serial
     ///    redirected to the per-VM `serial.log`.
+    ///
+    /// 5. **Vsock** — the guest channel's device on `vsock_socket`.
+    #[allow(clippy::too_many_arguments)]
     pub fn finalize_for_runtime(
         mut self,
         ip: Ipv4Addr,
         gateway: Ipv4Addr,
         mask: Ipv4Addr,
-        writable_disk_path: &'a str,
+        disk_paths: &'a [String],
         serial_log_path: &'a str,
+        vsock_socket: &'a str,
         network: NetConfigRef<'a>,
     ) -> Self {
         // ── 1. Cmdline ───────────────────────────────────────────────
@@ -156,14 +237,10 @@ impl<'a> VmConfigRef<'a> {
         );
 
         // ── 2. Disk ──────────────────────────────────────────────────
-        if let Some(first_disk) = self.disks.first_mut() {
-            first_disk.path = writable_disk_path;
-            // image_type from capnp is preserved (defaulted to "raw").
-        } else {
-            self.disks.push(DiskConfigRef {
-                path: writable_disk_path,
-                image_type: Some("raw"),
-            });
+        // One prepared path per disk, in order (see `factory::prepare_artifacts`).
+        // image_type, readonly and serial from capnp are preserved.
+        for (disk, path) in self.disks.iter_mut().zip(disk_paths) {
+            disk.path = path;
         }
 
         // ── 3. Net ───────────────────────────────────────────────────
@@ -180,6 +257,12 @@ impl<'a> VmConfigRef<'a> {
             mode: "File",
             file: Some(serial_log_path),
         };
+
+        // ── 5. Guest channel ─────────────────────────────────────────
+        self.vsock = Some(VsockConfigRef {
+            cid: GUEST_CID,
+            socket: vsock_socket,
+        });
 
         debug!(
             cmdline = %self.payload.cmdline,
@@ -225,9 +308,92 @@ fn require_non_empty<'a>(value: &'a str, field: &'static str) -> Result<&'a str,
     }
 }
 
+/// One disk of a VM spec, checked for its role.
+fn read_disk(
+    disk: commands::ch_capnp::disk_config::Reader<'_>,
+) -> Result<DiskConfigRef<'_>, capnp::Error> {
+    // Default `image_type` to Raw when the control plane omits it.
+    // The root disk produced by `nix/lib/vm/disk-image.nix` is a raw
+    // ext4 image (`make-disk-image.nix` with `format = "raw"`).
+    // Without an explicit type, CH may misidentify it as qcow.
+    // Why "Raw": Cloud Hypervisor's API takes the variant name
+    // (`Raw`, `Qcow2`, …) and rejects the lowercase spelling.
+    let image_type = match disk.get_image_type()?.to_str()? {
+        "" | "raw" => Some(RAW_IMAGE),
+        other => Some(other),
+    };
+    let role = match disk.get_role()?.to_str()? {
+        "" | "root" => DiskRole::Root,
+        "store" => DiskRole::Store,
+        "volume" => DiskRole::Volume,
+        other => {
+            return Err(capnp::Error::failed(format!("unknown disk role '{other}'")));
+        }
+    };
+    let serial = non_empty(disk.get_serial()?.to_str()?);
+    let path = disk.get_path()?.to_str()?;
+    let size_mib = disk.get_size_mi_b();
+    match role {
+        DiskRole::Root | DiskRole::Store => {
+            require_non_empty(path, "disk.path")?;
+        }
+        DiskRole::Volume => {
+            if !serial.is_some_and(valid_serial) {
+                return Err(capnp::Error::failed(format!(
+                    "volume serial must be 1-{MAX_SERIAL} characters of [A-Za-z0-9_-], got {serial:?}"
+                )));
+            }
+            if size_mib == 0 {
+                return Err(capnp::Error::failed(format!(
+                    "volume {} has no sizeMiB",
+                    serial.unwrap_or_default()
+                )));
+            }
+        }
+    }
+    Ok(DiskConfigRef {
+        path,
+        image_type,
+        readonly: role == DiskRole::Store || disk.get_readonly(),
+        serial,
+        role,
+        size_mib,
+    })
+}
+
 #[derive(Debug)]
 pub struct CreateVmSpecRef<'a> {
+    /// The desired VM's key (`VmSpec.id`): names its volumes, which outlive
+    /// any one run of the VM.
+    id: &'a str,
     vm_config: VmConfigRef<'a>,
+    /// What the ingress routes to the VM (`VmSpec.routes`).
+    routes: Vec<RouteRef<'a>>,
+}
+
+/// One ingress route of the spec, borrowed from the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RouteRef<'a> {
+    host: &'a str,
+    service: &'a str,
+    port: u16,
+}
+
+impl<'a> RouteRef<'a> {
+    #[must_use]
+    pub fn host(&self) -> &'a str {
+        self.host
+    }
+
+    #[must_use]
+    pub fn service(&self) -> &'a str {
+        self.service
+    }
+
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
 }
 
 impl<'a> CreateVmSpecRef<'a> {
@@ -243,8 +409,16 @@ impl<'a> CreateVmSpecRef<'a> {
         self.vm_config.payload.initramfs
     }
 
-    pub fn root_disk(&self) -> &str {
-        self.vm_config.disks[0].path
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+
+    pub fn disks(&self) -> &[DiskConfigRef<'a>] {
+        &self.vm_config.disks
+    }
+
+    pub fn routes(&self) -> &[RouteRef<'a>] {
+        &self.routes
     }
 }
 
@@ -256,6 +430,15 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
     fn try_from(
         reader: commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp::vm_config::Owned>,
     ) -> Result<Self, Self::Error> {
+        let id = reader.get_id()?.to_str()?;
+        let mut routes = Vec::new();
+        for route in reader.get_routes()? {
+            routes.push(RouteRef {
+                host: require_non_empty(route.get_host()?.to_str()?, "routes.host")?,
+                service: require_non_empty(route.get_service()?.to_str()?, "routes.service")?,
+                port: route.get_port(),
+            });
+        }
         let reader = reader.get_spec()?;
         let cpus = reader.get_cpus()?;
         let memory = reader.get_memory()?;
@@ -269,18 +452,12 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
         }
         let mut disks: Vec<DiskConfigRef<'_>> = Vec::with_capacity(disks_reader.len() as usize);
         for disk in disks_reader {
-            // Default `image_type` to "raw" when the control plane omits it.
-            // The root disk produced by `nix/lib/vm/disk-image.nix` is a raw
-            // ext4 image (`make-disk-image.nix` with `format = "raw"`).
-            // Without an explicit type, CH may misidentify it as qcow.
-            let image_type = match disk.get_image_type()?.to_str()? {
-                "" => Some("raw"),
-                other => Some(other),
-            };
-            disks.push(DiskConfigRef {
-                path: require_non_empty(disk.get_path()?.to_str()?, "disk.path")?,
-                image_type,
-            });
+            disks.push(read_disk(disk)?);
+        }
+        if disks.iter().filter(|d| d.role == DiskRole::Root).count() > 1 {
+            return Err(capnp::Error::failed(
+                "vm config has more than one root disk".to_string(),
+            ));
         }
 
         // NOTE: the capnp `NetConfig` still carries legacy `ip` / `mask` fields
@@ -316,6 +493,8 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
         };
 
         Ok(Self {
+            id,
+            routes,
             vm_config: VmConfigRef {
                 cpus: CpusConfigRef {
                     boot_vcpus: cpus.get_boot_vcpus(),
@@ -344,6 +523,7 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
                 net,
                 console,
                 serial,
+                vsock: None,
             },
         })
     }
@@ -352,8 +532,8 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
 #[cfg(test)]
 mod tests {
     use super::{
-        ConsoleConfigRef, CpusConfigRef, CreateVmSpecRef, DiskConfigRef, MemoryConfigRef,
-        NetConfigRef, PayloadConfigRef, VmConfigRef,
+        ConsoleConfigRef, CpusConfigRef, CreateVmSpecRef, DiskConfigRef, DiskRole, MemoryConfigRef,
+        NetConfigRef, PayloadConfigRef, RAW_IMAGE, VmConfigRef,
     };
 
     fn make_vm_config<'a>(
@@ -375,7 +555,11 @@ mod tests {
             },
             disks: vec![DiskConfigRef {
                 path: disk_path,
-                image_type: Some("raw"),
+                image_type: Some(RAW_IMAGE),
+                readonly: false,
+                serial: None,
+                role: DiskRole::Root,
+                size_mib: 0,
             }],
             net,
             console: ConsoleConfigRef {
@@ -386,6 +570,7 @@ mod tests {
                 mode: "Tty",
                 file: None,
             },
+            vsock: None,
         }
     }
 
@@ -394,12 +579,15 @@ mod tests {
         use std::net::Ipv4Addr;
         let config = make_vm_config("/original/disk.raw", None);
 
+        let disk_paths = [String::from("/runtime/overlay.qcow2")];
+
         let finalized = config.finalize_for_runtime(
             Ipv4Addr::new(10, 0, 0, 2),
             Ipv4Addr::new(10, 0, 0, 1),
             Ipv4Addr::new(255, 0, 0, 0),
-            "/runtime/overlay.qcow2",
+            &disk_paths,
             "/var/log/serial.log",
+            "/runtime/vsock.sock",
             NetConfigRef::new("tap0", "02:00:00:00:00:01"),
         );
 
@@ -407,6 +595,9 @@ mod tests {
         assert_eq!(finalized.disks[0].path, "/runtime/overlay.qcow2");
         assert_eq!(finalized.cpus.boot_vcpus, 2);
         assert_eq!(finalized.cpus.max_vcpus, 2);
+
+        let vsock = finalized.vsock.as_ref().expect("vsock is set at runtime");
+        assert_eq!((vsock.cid, vsock.socket), (3, "/runtime/vsock.sock"));
 
         let net = finalized.net.expect("net should be Some after finalise");
         assert_eq!(net.len(), 1);
@@ -454,7 +645,8 @@ mod tests {
         let spec = CreateVmSpecRef::try_from(root).expect("decodes as a create request");
         assert_eq!(spec.kernel(), "/nix/store/k-bzImage");
         assert_eq!(spec.initramfs(), "/nix/store/i-initrd");
-        assert_eq!(spec.root_disk(), "/nix/store/d-nixos.img");
+        assert_eq!(spec.disks()[0].source(), "/nix/store/d-nixos.img");
+        assert_eq!(spec.disks()[0].role(), DiskRole::Root);
         let config = spec.vm_config();
         assert!(
             config
@@ -511,7 +703,8 @@ mod tests {
 
         assert_eq!(spec.kernel(), "/boot/vmlinux");
         assert_eq!(spec.initramfs(), "/boot/initramfs.img");
-        assert_eq!(spec.root_disk(), "/images/rootfs.raw");
+        assert_eq!(spec.disks()[0].source(), "/images/rootfs.raw");
+        assert_eq!(spec.disks()[0].role(), DiskRole::Root);
 
         let vm = spec.vm_config();
         assert_eq!(vm.cpus.boot_vcpus, 4);
@@ -545,12 +738,15 @@ mod tests {
         let mut config = make_vm_config("/disk.raw", None);
         config.payload.cmdline = base.to_string();
 
+        let disk_paths = [String::from("/runtime/disk.img")];
+
         let finalized = config.finalize_for_runtime(
             Ipv4Addr::new(10, 0, 0, 2),
             Ipv4Addr::new(10, 0, 0, 1),
             Ipv4Addr::new(255, 0, 0, 0),
-            "/runtime/disk.img",
+            &disk_paths,
             "/runtime/serial.log",
+            "/runtime/vsock.sock",
             NetConfigRef::new("tap0", "02:00:00:00:00:01"),
         );
 
@@ -582,12 +778,15 @@ mod tests {
         let mut config = make_vm_config("/disk.raw", None);
         config.payload.cmdline = "BASE".to_string();
 
+        let disk_paths = [String::from("/runtime/disk.img")];
+
         let finalized = config.finalize_for_runtime(
             Ipv4Addr::new(10, 0, 0, 11),
             Ipv4Addr::new(10, 0, 0, 1),
             Ipv4Addr::new(255, 0, 0, 0),
-            "/runtime/disk.img",
+            &disk_paths,
             "/runtime/serial.log",
+            "/runtime/vsock.sock",
             NetConfigRef::new("tap0", "02:00:00:00:00:01"),
         );
 

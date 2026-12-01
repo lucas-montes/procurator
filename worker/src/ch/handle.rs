@@ -1,4 +1,8 @@
-use std::{path::PathBuf, time::Instant};
+use std::{
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+    time::Instant,
+};
 
 use tokio::process::Child;
 use tracing::{debug, error, warn};
@@ -6,6 +10,8 @@ use tracing::{debug, error, warn};
 use crate::{
     ch::ip_allocator::IpAllocator,
     ch::tap::{Persisted, Tap},
+    guest::{EndpointStats, GuestChannel, LogPage, RequestCounters, ServiceHealth},
+    ingress::IngressRoute,
     metrics,
     vmm::{Handle as VmHandle, HandleError, VmStats},
 };
@@ -28,8 +34,9 @@ pub struct Handle {
     child: Child,
     /// Per-VM working directory (contains writable disk copy, serial log, etc.)
     vm_dir: PathBuf,
-    /// Path to the writable root disk (inside `vm_dir`). Used for disk backups.
-    writable_disk: PathBuf,
+    /// Path to the writable root disk copy (inside `vm_dir`), for disk
+    /// backups. None for a store-image VM (format 2), whose state is in volumes.
+    writable_disk: Option<PathBuf>,
     /// The TAP interface used by the VM, we need it to clean up once we delete everything.
     tap: Tap<Persisted>,
     vm_id: String,
@@ -37,6 +44,12 @@ pub struct Handle {
     ip: String,
     /// When the handle was created, for uptime in state lines.
     created: Instant,
+    /// Logs and health checks from the guest; none when it couldn't listen.
+    guest: Option<GuestChannel>,
+    /// Why a Mutex: the proxy counts from its tasks while the heartbeat reads.
+    requests: Mutex<RequestCounters>,
+    /// What the ingress routes here (`VmSpec.routes`).
+    routes: Vec<IngressRoute>,
 }
 
 impl Handle {
@@ -45,11 +58,13 @@ impl Handle {
         client: Client,
         child: Child,
         vm_dir: PathBuf,
-        writable_disk: PathBuf,
+        writable_disk: Option<PathBuf>,
         tap: Tap<Persisted>,
         vm_id: String,
         lease_allocator: IpAllocator,
         ip: String,
+        guest: Option<GuestChannel>,
+        routes: Vec<IngressRoute>,
     ) -> Self {
         Self {
             client,
@@ -61,6 +76,9 @@ impl Handle {
             lease_allocator,
             ip,
             created: Instant::now(),
+            guest,
+            requests: Mutex::new(RequestCounters::default()),
+            routes,
         }
     }
 
@@ -147,9 +165,20 @@ impl VmHandle for Handle {
             .map_err(|e| HandleError::Cleanup(format!("Failed to cleanup VM: {e}")))
     }
 
+    /// Healthy while its cloud-hypervisor process runs.
+    /// Why a /proc read: the process is not reaped here (`&self`), so a
+    /// dead one stays a zombie until it is.
     async fn health(&self) -> Result<(), HandleError> {
-        //TODO: create the funcion in the client to get stats and info
-        Ok(())
+        let Some(pid) = self.child.id() else {
+            return Err(HandleError::Start(String::from("cloud-hypervisor exited")));
+        };
+        match tokio::fs::read_to_string(format!("/proc/{pid}/stat")).await {
+            Ok(stat) if !process_is_zombie(&stat) => Ok(()),
+            Ok(_) => Err(HandleError::Start(String::from("cloud-hypervisor exited"))),
+            Err(err) => Err(HandleError::Start(format!(
+                "cloud-hypervisor (pid {pid}) is gone: {err}"
+            ))),
+        }
     }
 
     async fn pause(&self) -> Result<(), HandleError> {
@@ -197,9 +226,14 @@ impl VmHandle for Handle {
     }
 
     async fn backup_disk(&self, destination: PathBuf) -> Result<(), HandleError> {
+        let Some(writable_disk) = &self.writable_disk else {
+            return Err(HandleError::Backup(String::from(
+                "this VM has no root disk to back up (store image and volumes)",
+            )));
+        };
         debug!(
             vm_id = %self.vm_id,
-            src = %self.writable_disk.display(),
+            src = %writable_disk.display(),
             dest = %destination.display(),
             "backing up VM disk"
         );
@@ -218,7 +252,7 @@ impl VmHandle for Handle {
         // tokio::fs::copy uses std::fs::copy under the hood, which on Linux already tries
         // copy_file_range (and thus reflink on btrfs/xfs/zfs) before falling back to a
         // userspace read/write loop.
-        let copy_res = tokio::fs::copy(&self.writable_disk, &destination).await;
+        let copy_res = tokio::fs::copy(writable_disk, &destination).await;
 
         let resume_res = self.client.resume().await;
 
@@ -226,5 +260,63 @@ impl VmHandle for Handle {
         resume_res.map_err(|e| HandleError::Backup(format!("resume VM after backup: {e}")))?;
 
         Ok(())
+    }
+
+    fn service_health(&self) -> Vec<ServiceHealth> {
+        self.guest
+            .as_ref()
+            .map_or_else(Vec::new, GuestChannel::health)
+    }
+
+    fn with_logs<R>(&self, after: u64, limit: usize, read: impl FnOnce(LogPage<'_>) -> R) -> R {
+        match &self.guest {
+            Some(guest) => guest.with_logs(after, limit, read),
+            None => read(LogPage::empty(after)),
+        }
+    }
+
+    fn record_request(&self, path: &str, status: u16, latency_ms: u64) {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .record(path, status, latency_ms);
+    }
+
+    fn routes(&self) -> &[IngressRoute] {
+        &self.routes
+    }
+
+    fn requests(&self) -> Vec<(String, EndpointStats)> {
+        self.requests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(path, stats)| (path.to_owned(), *stats))
+            .collect()
+    }
+}
+
+/// Whether `/proc/<pid>/stat` describes a process that has exited but was not
+/// reaped yet. The state follows the command name, which is in parentheses
+/// and may itself contain spaces or parentheses.
+fn process_is_zombie(stat: &str) -> bool {
+    stat.rsplit_once(')')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .is_some_and(|state| state == "Z" || state == "X")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::process_is_zombie;
+
+    #[test]
+    fn zombies_are_told_apart_from_running_processes() {
+        assert!(!process_is_zombie(
+            "4242 (cloud-hyperviso) S 1 4242 4242 0 -1"
+        ));
+        assert!(!process_is_zombie("4242 (cloud-hyperviso) R 1 4242"));
+        assert!(process_is_zombie("4242 (cloud-hyperviso) Z 1 4242"));
+        assert!(process_is_zombie("7 (odd ) name)) Z 1 7"));
+        assert!(!process_is_zombie(""));
     }
 }

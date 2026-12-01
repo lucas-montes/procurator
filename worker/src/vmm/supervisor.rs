@@ -1,3 +1,4 @@
+use crate::pull::AppliedGeneration;
 use crate::vmm::Handle;
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::num::NonZeroU64;
@@ -40,11 +41,18 @@ pub enum Command<F: Factory> {
 pub struct Supervisor<F: Factory> {
     state: Registry<F, Writer>,
     rx: Receiver<Command<F>>,
+    /// Forgotten when a VM fails, so the next poll fetches the whole
+    /// assignment and the reconciler recreates the VM.
+    applied: AppliedGeneration,
 }
 
 impl<F: Factory> Supervisor<F> {
-    pub fn new(state: Registry<F, Writer>, rx: Receiver<Command<F>>) -> Self {
-        Self { state, rx }
+    pub fn new(
+        state: Registry<F, Writer>,
+        rx: Receiver<Command<F>>,
+        applied: AppliedGeneration,
+    ) -> Self {
+        Self { state, rx, applied }
     }
 
     pub async fn run(mut self, health_tick_millis: NonZeroU64) {
@@ -136,12 +144,84 @@ impl<F: Factory> Supervisor<F> {
         }
 
         // Drive all health checks concurrently and log results as they complete.
+        let mut failed = Vec::new();
         while let Some((id, res)) = futs.next().await {
             match res {
                 Ok(()) => tracing::debug!(id = %id, "health OK"),
-                //TODO: if there is an error we shouold do something. Maybe send to himself some message to delete or restart the vm?
-                Err(e) => tracing::warn!(id = %id, error = %e, "health check failed"),
+                Err(e) => failed.push((id.clone(), e)),
             }
         }
+        drop(futs);
+        drop(guard);
+        if failed.is_empty() {
+            return;
+        }
+        for (id, err) in failed {
+            tracing::warn!(
+                log.schema = 1_u64,
+                log.event = "change",
+                change = "vm_failed",
+                vm = %id,
+                msg.reason = %err,
+                "VM failed; it will be recreated"
+            );
+            self.handle_delete(id).await;
+        }
+        // Why: same-generation polls skip the reconciler; forgetting the
+        // generation makes the next poll recreate what is gone.
+        self.applied.forget();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::mpsc;
+
+    use super::Supervisor;
+    use crate::pull::AppliedGeneration;
+    use crate::test_support::{FakeFactory, FakeHandle, TempDb};
+    use crate::vmm::registry::Registry;
+
+    #[tokio::test]
+    async fn a_failed_vm_is_dropped_and_the_generation_forgotten() {
+        let (db, _guard) = TempDb::create("supervisor").await;
+        let (reader, mut writer) = Registry::<FakeFactory, _>::new(db).split();
+        writer
+            .insert(String::from("web"), FakeHandle::healthy())
+            .await;
+        writer
+            .insert(String::from("db"), FakeHandle::failing())
+            .await;
+        let applied = AppliedGeneration::new();
+        applied.set(3);
+        let (_tx, rx) = mpsc::channel(1);
+        let mut supervisor = Supervisor::new(writer, rx, applied.clone());
+
+        supervisor.check_health().await;
+
+        let left: Vec<String> = reader.get().await.keys().cloned().collect();
+        assert_eq!(
+            left,
+            ["web"],
+            "the failed VM is gone, the healthy one stays"
+        );
+        assert_eq!(applied.get(), None, "the next poll reconciles again");
+    }
+
+    #[tokio::test]
+    async fn healthy_vms_keep_the_generation() {
+        let (db, _guard) = TempDb::create("supervisor").await;
+        let (_reader, mut writer) = Registry::<FakeFactory, _>::new(db).split();
+        writer
+            .insert(String::from("web"), FakeHandle::healthy())
+            .await;
+        let applied = AppliedGeneration::new();
+        applied.set(3);
+        let (_tx, rx) = mpsc::channel(1);
+        let mut supervisor = Supervisor::new(writer, rx, applied.clone());
+
+        supervisor.check_health().await;
+
+        assert_eq!(applied.get(), Some(3));
     }
 }

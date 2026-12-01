@@ -1,6 +1,8 @@
 use serde::de::DeserializeOwned;
 
 use super::{Error, supervisor::CreateCommand};
+use crate::guest::{EndpointStats, LogPage, ServiceHealth};
+use crate::ingress::IngressRoute;
 
 /// This is the interface that should create process and talk to the hypervisor or whatever backend we are using to manage vms/vmms
 /// The questions is, do all backends need a client and a process like cloud hypervisor?
@@ -165,4 +167,33 @@ where
         &self,
         destination: std::path::PathBuf,
     ) -> impl Future<Output = Result<(), HandleError>> + Send;
+
+    /// Each checked service's last health result, from the guest channel.
+    /// Backends without one keep the default (none).
+    fn service_health(&self) -> Vec<ServiceHealth> {
+        Vec::new()
+    }
+
+    /// Hands `read` up to `limit` journal entries after `after`. Backends
+    /// without a guest channel keep the default (none).
+    fn with_logs<R>(&self, after: u64, limit: usize, read: impl FnOnce(LogPage<'_>) -> R) -> R {
+        let _ = limit;
+        read(LogPage::empty(after))
+    }
+
+    /// Counts one request the proxy forwarded to the VM.
+    fn record_request(&self, path: &str, status: u16, latency_ms: u64) {
+        let _ = (path, status, latency_ms);
+    }
+
+    /// The proxy's counters per path.
+    fn requests(&self) -> Vec<(String, EndpointStats)> {
+        Vec::new()
+    }
+
+    /// What the ingress routes to this VM. Backends without routes keep the
+    /// default (none).
+    fn routes(&self) -> &[IngressRoute] {
+        &[]
+    }
 }

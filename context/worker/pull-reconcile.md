@@ -62,6 +62,30 @@ gone.)
 - `PushClient` trait (mocked in tests) with the real impl on
   `RpcPullClient`; thread-local like the poll client.
 
+## VM creation (`worker/src/ch/factory.rs`, `create_vm`)
+
+These are the steps in order. The 2026-11-30 bring-up through the QEMU dev worker (`nix/dev/worker-vm.nix`) hit each of these points:
+
+1. **Startup:** the worker creates `state_dir` (`worker/src/lib.rs`), because SQLite doesn't create the database's directory. Before, a manual run crashed with `unable to open database file`.
+2. **VM directory:** `<runtime_dir>/<vm_id>/` is guarded by `VmDirCleanup`, an RAII guard that removes it on any failure until `vm.create` succeeds.
+   - **Why:** each attempt copies the root disk (about 1.3 GB). Retries of a failing creation, every poll, used to fill the disk.
+3. **Artifacts** (`LocalArtifactResolver`):
+   - **Missing paths:** a `/nix/store` path that's missing is substituted with `nix-store --realise <store path>`, from the host's substituters (for the QEMU dev workers: the monolith's cache, then cache.nixos.org). Covers the disk image, kernel and initrd. `verify` returns the substitution's result; before, it returned "missing" even after a successful fetch.
+   - **The disk copy:** the root disk is copied into the VM directory, then set to mode `0600`. The copy keeps the store's `0444`, and cloud-hypervisor runs as the worker user, not root, so a read-only copy fails at boot with `Permission denied`.
+   - **Disks by role (format 2, 2026-12-01):** `DiskConfig.role` in `ch.capnp`.
+     - `root` (or empty, format 1): copied as above.
+     - `store`: the release's store image, attached in place from `/nix/store`, read-only, substituted if missing.
+     - `volume`: `<state_dir>/volumes/<vm key>/<serial>.img`, sparse, created once at `sizeMiB` and kept across VM restarts; attached with virtio `serial`, which the guest mounts by.
+     - The VM key (`VmSpec.id`) and serial must be plain names, since they become paths. `ch/dtos.rs` `read_disk` checks the spec; `ch/factory.rs` `prepare_artifacts` prepares the disks.
+4. **Network:** tap, attached to the bridge, plus an IP lease from the pool.
+5. **API calls:** spawn cloud-hypervisor, then `vm.create`, then boot through the supervisor.
+   - **Disk `image_type`** is sent as `Raw`, the variant name the API takes (`RAW_IMAGE` in `ch/dtos.rs`). The control plane encodes `Raw` (`control_plane/src/embedded.rs` `DISK_TYPE`), and the worker maps `""` and `"raw"` to `Raw`.
+   - **Why:** cloud-hypervisor's API rejects `"raw"` (`unknown variant raw`). The `--disk image_type=raw` CLI flag used by `nix/lib/vmRunner.nix` is a different parser and is fine.
+
+The NixOS module (`nix/modules/worker/service.nix`):
+- **Tools and groups:** the unit has `nix` on `path` and declares the `netdev` group.
+- **Directories:** tmpfiles creates `vmRuntimeDir` and `vmStateDir`, because `ReadWritePaths` must exist before `ExecStartPre`. `RuntimeDirectory` is set only when `vmRuntimeDir` is under `/run/`.
+
 ## Tests
 
 - Shared fakes in `worker/src/test_support.rs` (fake backend with
@@ -79,3 +103,29 @@ gone.)
 - [../plans/control-plane-pull-assignments.md](../plans/control-plane-pull-assignments.md) — implementation plan (complete)
 - [public-proxy.md](./public-proxy.md) — worker public proxy
 - [../context-map.md](../context-map.md) — navigation
+
+## Failed VMs (2026-12-01)
+
+- **Health:** `ch/handle.rs` `health` reads `/proc/<pid>/stat` of the VM's cloud-hypervisor. A process that is gone or a zombie means the VM failed.
+- **The supervisor** (`vmm/supervisor.rs` `check_health`, every health tick) handles each failed VM:
+  - it logs change `vm_failed` with the reason;
+  - it deletes the VM (cleanup, change `vm_deleted`);
+  - it calls `AppliedGeneration::forget()`.
+- **Why forget:** same-generation polls skip the reconciler. With the generation forgotten, the next poll gets the whole assignment and recreates what is gone. The volumes keep the data.
+
+## Heartbeat metrics (2026-12-01)
+
+- **Per VM** in `pushData`: `RunningVm.ip`, `uptime`, and in `VmMetrics` the cumulative `cpuMs`, `memoryUsage` (RSS), network rx/tx, and disk read/write bytes.
+- **Per host** in `WorkerMetrics`: `memTotal`, `memAvailable`, `load1`, `cpus`.
+- **Source:** `heartbeat.rs` `build_report`, from `Handle::stats`, `Handle::ip` and `metrics::host`; serialized in `pull.rs`.
+- **Reader:** the control plane's metrics module keeps rollups and derives rates (`control_plane/src/metrics/`).
+
+## Guest channel: logs and health checks
+
+- **Guest side** (`nix/lib/vm/guest-agent.nix`, in every mkVm VM; `procurator.vm.guestAgent.{enable,port}`): `journalctl --output=json --follow` piped to `socat VSOCK-CONNECT:2:1024`, cursor in `/run` so reconnects resume.
+- **Health checks** (`nix/lib/system/vm.nix`): each service with a `healthcheck` gets `pcr-health-<svc>` (oneshot + timer every `interval_secs`, `timeout_secs`, `retries`; Compose test forms `CMD`, `CMD-SHELL`, string, `NONE`). Each run logs `PROCURATOR_HEALTH_{SERVICE,STATUS,FAILURES,OUTPUT}` with `logger --journald`. Status: `passing`, `retrying` (fewer than `retries` consecutive failures), `failing`.
+- **Worker side** (`worker/src/guest/`): CH gets a vsock device (`cid 3`, `<vm_dir>/vsock.sock`, `dtos.rs`); `GuestChannel` listens on `<vm_dir>/vsock.sock_1024` and keeps, per VM, the newest `guest_log_bytes` of journal (default 1 MiB; NixOS `guestLogBytes`) plus the last health result per service. Owned by `ch::Handle`; aborted with it.
+- **Out of the worker:**
+  - heartbeats: `RunningVm.health` (per service) and `RunningVm.requests` (proxy counters per path);
+  - `Worker.readLogs(id, after, limit)` → entries with a seq, `next`, `dropped` (a seq from before a worker restart reads from the oldest kept).
+- **Proxy counters** (`guest/requests.rs`): the JWT proxy counts each forwarded request per VM and path (query dropped, 64 paths then `other`): requests, 4xx, 5xx/upstream failures, latency sum and max. App traffic does not pass through this proxy yet (no app ingress).

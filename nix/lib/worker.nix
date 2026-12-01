@@ -44,6 +44,9 @@ let
       ipPoolStart = "10.0.0.2";
       ipPoolEnd = "10.255.255.254";
       ipNetmask = "255.0.0.0";
+      # How much of each VM's journal the worker keeps for its logs
+      # (worker/src/guest/), in bytes.
+      guestLogBytes = 1048576;
     };
   };
 
@@ -58,10 +61,16 @@ let
     heartbeatIntervalMillis ? defaults.heartbeatIntervalMillis,
     proxy ? {},
     vmm ? {},
+    # { listenAddr, domain } or null: the app ingress (worker/src/ingress/).
+    ingress ? null,
   }: let
     resolvedProxy = defaults.proxy // proxy;
     resolvedVmm = defaults.vmm // vmm;
-  in {
+  in
+  (if ingress == null then {} else {
+    ingress = { listen_addr = ingress.listenAddr; inherit (ingress) domain; };
+  })
+  // {
     rpc_listen_addr = listenAddr;
     master_addr = masterAddr;
     health_tick_millis = healthTickMillis;
@@ -85,6 +94,7 @@ let
       ip_pool_start = resolvedVmm.ipPoolStart;
       ip_pool_end = resolvedVmm.ipPoolEnd;
       ip_netmask = resolvedVmm.ipNetmask;
+      guest_log_bytes = resolvedVmm.guestLogBytes;
     };
   };
 in {
