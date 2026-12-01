@@ -54,6 +54,10 @@ pub struct Line<'a> {
     #[serde(borrow, default)]
     commit: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
+    repo: Option<Cow<'a, str>>,
+    #[serde(default)]
+    run: Option<i64>,
+    #[serde(borrow, default)]
     vms: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     status: Option<Cow<'a, str>>,
@@ -259,6 +263,12 @@ impl Line<'_> {
     }
     pub fn commit(&self) -> Option<&str> {
         self.commit.as_deref()
+    }
+    pub fn repo(&self) -> Option<&str> {
+        self.repo.as_deref()
+    }
+    pub fn run(&self) -> Option<i64> {
+        self.run
     }
     pub fn vms(&self) -> Option<&str> {
         self.vms.as_deref()

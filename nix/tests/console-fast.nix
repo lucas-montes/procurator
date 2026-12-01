@@ -57,12 +57,12 @@ let
       {
         name = "control-plane";
         service = "control_plane";
-        kind.journal_gateway = { url = "http://10.0.0.10:19531"; unit = "procurator-control-plane.service"; };
+        kind = "journal_gateway"; url = "http://10.0.0.10:19531"; unit = "procurator-control-plane.service";
       }
       {
         name = "worker-1";
         service = "worker:worker-1";
-        kind.journal_gateway = { url = "http://10.0.0.11:19531"; unit = "procurator-worker.service"; };
+        kind = "journal_gateway"; url = "http://10.0.0.11:19531"; unit = "procurator-worker.service";
       }
     ];
 
@@ -75,7 +75,7 @@ let
       staleAfterMillis = 3000;
       local.controlPlane = true;
       local.workers = [ "w-local" ];
-      extraSources = [ { name = "file-cp"; service = "control_plane"; kind.file.path = "/var/log/cp.log"; } ];
+      extraSources = [ { name = "file-cp"; service = "control_plane"; kind = "file"; path = "/var/log/cp.log"; } ];
     }
     { };
   localJson = consoleConfig local;
@@ -86,9 +86,9 @@ let
     && assertEq "bootstrap_entries" localJson.bootstrap_entries 50
     && assertEq "stale_after_millis" localJson.stale_after_millis 3000
     && assertEq "local + extra sources" localJson.sources [
-      { name = "control-plane"; service = "control_plane"; kind.journal_local.unit = "procurator-control-plane.service"; }
-      { name = "w-local"; service = "worker:w-local"; kind.journal_local.unit = "procurator-worker.service"; }
-      { name = "file-cp"; service = "control_plane"; kind.file.path = "/var/log/cp.log"; }
+      { name = "control-plane"; service = "control_plane"; kind = "journal_local"; unit = "procurator-control-plane.service"; }
+      { name = "w-local"; service = "worker:w-local"; kind = "journal_local"; unit = "procurator-worker.service"; }
+      { name = "file-cp"; service = "control_plane"; kind = "file"; path = "/var/log/cp.log"; }
     ];
 
   # ── 3. Fail fast ───────────────────────────────────────────────────

@@ -80,7 +80,7 @@ const fmtTime = (iso) => {
   const date = iso ? new Date(iso) : new Date();
   return date.toTimeString().slice(0, 8);
 };
-const badge = (text, cls = text) => el("span", { class: `badge ${cls}` }, text);
+const badge = (text, cls = text) => el("span", { class: `pill ${cls}` }, text);
 const pct = (v) => (v === undefined || v === null ? "–" : `${v.toFixed(1)} %`);
 
 const workerIdOf = (endpoint) => (endpoint && endpoint.startsWith("worker:") ? endpoint.slice(7) : null);
@@ -91,7 +91,6 @@ const allVms = () => {
   }
   return out;
 };
-const unitOf = (vm) => vm.unit || "ungrouped";
 
 // ---------- routing ----------
 
@@ -101,8 +100,7 @@ function route() {
   if (!first) return mapPage();
   if (first === "machines" && second) return machinePage(second);
   if (first === "machines") return machinesPage();
-  if (first === "units" && second) return unitPage(second);
-  if (first === "units") return unitsPage();
+  if (first === "placement") return placementPage();
   if (first === "vms" && second && third) return vmPage(second, third);
   if (first === "sources") return sourcesPage();
   return notFoundPage();
@@ -141,7 +139,6 @@ window.addEventListener("popstate", show);
 const link = (path, text) => el("a", { href: path, "data-link": true }, text);
 const machinePath = (id) => `/machines/${encodeURIComponent(id)}`;
 const vmPath = (worker, key) => `/vms/${encodeURIComponent(worker)}/${encodeURIComponent(key)}`;
-const unitPath = (unit) => `/units/${encodeURIComponent(unit)}`;
 
 // ---------- live streams ----------
 
@@ -491,6 +488,7 @@ function mapPage() {
           drawn = current;
         }
         existing.querySelector(".stats").replaceWith(statsRow());
+        existing.querySelector(".attention").replaceWith(attentionPanel(model));
         for (const id of app.edges.keys()) updateEdgeLabel(id);
         return;
       }
@@ -521,6 +519,7 @@ function mapPage() {
         el("div", { class: "map-layout" },
           el("div", {},
             statsRow(),
+            attentionPanel(model),
             el("div", { class: "panel map-panel" },
               el("div", { class: "map-tools" },
                 kindsLegend,
@@ -629,11 +628,11 @@ function machinesPage() {
 function vmTable(worker, vms) {
   if (vms.length === 0) return el("p", { class: "empty" }, "No VMs.");
   return el("div", { class: "table-wrap" }, el("table", {},
-    el("thead", {}, el("tr", {}, ...["VM", "State", "Unit", "IP", "Uptime", "CPU", "Memory", "Net rx / tx"].map((h) => el("th", {}, h)))),
+    el("thead", {}, el("tr", {}, ...["VM", "State", "For", "IP", "Uptime", "CPU", "Memory", "Net rx / tx"].map((h) => el("th", {}, h)))),
     el("tbody", {}, vms.map(({ worker: w, vm }) => el("tr", { class: "clickable", onclick: () => navigate(vmPath(w.id, vm.key)) },
       el("td", {}, link(vmPath(w.id, vm.key), vm.key)),
       el("td", {}, badge(vm.state)),
-      el("td", {}, link(unitPath(unitOf(vm)), unitOf(vm))),
+      el("td", {}, vm.state_age_s === null || vm.state_age_s === undefined ? "–" : fmtDuration(Math.round(vm.state_age_s))),
       el("td", { class: "mono" }, vm.ip || "–"),
       el("td", {}, fmtDuration(vm.uptime_s)),
       el("td", {}, pct(vm.cpu_pct)),
@@ -720,80 +719,95 @@ function machinePage(id) {
   };
 }
 
-// ---------- units ----------
+// ---------- needs attention ----------
 
-function unitsPage() {
+// What an operator should look at now, longest first: VMs not running as
+// desired, machines not heard from, machines behind the generation.
+function attentionItems(model) {
+  const items = [];
+  for (const worker of model.workers) {
+    if (!worker.healthy) {
+      items.push({ age: worker.age_s ?? Infinity, what: link(machinePath(worker.id), worker.id), state: worker.age_s === null ? "never seen" : "silent", cls: "bad", since: worker.age_s });
+      continue;
+    }
+    if (model.cluster.known && worker.generation !== model.cluster.generation) {
+      items.push({ age: 0, what: link(machinePath(worker.id), worker.id), state: `on generation ${worker.generation}`, cls: "pend", since: null });
+    }
+    for (const vm of worker.vms) {
+      if (vm.state === "running") continue;
+      items.push({ age: vm.state_age_s ?? 0, what: link(vmPath(worker.id, vm.key), `${vm.key} @ ${worker.id}`), state: vm.state, cls: vm.state, since: vm.state_age_s });
+    }
+  }
+  return items.sort((a, b) => b.age - a.age);
+}
+
+function attentionPanel(model) {
+  const items = attentionItems(model);
+  return el("div", { class: "panel attention" },
+    el("h2", {}, "Needs attention"),
+    items.length
+      ? el("table", {}, el("tbody", {}, items.map((item) => el("tr", {},
+          el("td", {}, item.what),
+          el("td", {}, badge(item.state, item.cls)),
+          el("td", { class: "muted" }, item.since === null || item.since === undefined ? "" : `for ${fmtDuration(Math.round(item.since))}`),
+        ))))
+      : el("p", { class: "empty" }, "Nothing: every desired VM runs and every machine reports."));
+}
+
+// ---------- placement ----------
+
+// Where every VM should run and where it does: per machine, the active
+// generation's VMs and anything else it runs, with how long each has been in
+// its state.
+function placementPage() {
   return {
-    name: "units",
+    name: "placement",
     render(view) {
-      const groups = new Map();
-      for (const item of allVms()) {
-        const unit = unitOf(item.vm);
-        if (!groups.has(unit)) groups.set(unit, []);
-        groups.get(unit).push(item);
-      }
-      const rows = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([unit, items]) => {
-        const running = items.filter(({ vm }) => vm.state === "running").length;
-        const machines = new Set(items.map(({ worker }) => worker.id));
-        return el("tr", { class: "clickable", onclick: () => navigate(unitPath(unit)) },
-          el("td", {}, link(unitPath(unit), unit)),
-          el("td", {}, `${running} / ${items.length}`),
-          el("td", {}, [...machines].join(", ")));
+      const model = app.model;
+      const panels = model.workers.map((worker) => {
+        const behind = model.cluster.known && worker.generation !== model.cluster.generation;
+        const rows = worker.vms.map((vm) => el("tr", { class: "clickable", onclick: () => navigate(vmPath(worker.id, vm.key)) },
+          el("td", {}, link(vmPath(worker.id, vm.key), vm.key)),
+          el("td", {}, badge(vm.state)),
+          el("td", {}, vm.state_age_s === null || vm.state_age_s === undefined ? "–" : fmtDuration(Math.round(vm.state_age_s))),
+          el("td", {}, vm.desired ? "yes" : "no"),
+          el("td", { class: "mono" }, vm.ip || "–"),
+          el("td", {}, pct(vm.cpu_pct)),
+          el("td", {}, fmtBytes(vm.rss_bytes)),
+        ));
+        return el("div", { class: "panel" },
+          el("h2", {}, link(machinePath(worker.id), worker.id), " ",
+            badge(worker.healthy ? "healthy" : "unhealthy"), " ",
+            behind ? badge(`generation ${worker.generation}`, "pend") : badge(`generation ${worker.generation}`, "ok")),
+          rows.length
+            ? el("div", { class: "table-wrap" }, el("table", {},
+                el("thead", {}, el("tr", {}, ...["VM", "State", "For", "Desired", "IP", "CPU", "Memory"].map((h) => el("th", {}, h)))),
+                el("tbody", {}, rows)))
+            : el("p", { class: "empty" }, "Nothing placed here."));
       });
       view.replaceChildren(
-        el("h1", {}, "Deployment units"),
-        el("p", { class: "sub" }, "VMs grouped by the unit their logs carry. Units are not published yet, so every VM is “ungrouped” for now."),
-        el("div", { class: "panel table-wrap" },
-          rows.length
-            ? el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Unit"), el("th", {}, "Running"), el("th", {}, "Machines"))), el("tbody", {}, rows))
-            : el("p", { class: "empty" }, "No VMs known yet.")),
+        el("h1", {}, "Placement"),
+        el("p", { class: "sub" }, model.cluster.known
+          ? `Generation ${model.cluster.generation}: where each VM should run, and what each machine runs.`
+          : "No control plane state yet."),
+        ...(panels.length ? panels : [el("p", { class: "empty" }, "No machines known yet.")]),
       );
     },
   };
 }
 
-function unitPage(unit) {
-  let messages = null;
-  return {
-    name: "units",
-    render(view) {
-      const items = allVms().filter(({ vm }) => unitOf(vm) === unit);
-      const keys = new Set(items.map(({ vm }) => vm.key));
-      const table = el("div", { class: "panel" }, el("h2", {}, "VMs"),
-        items.length ? vmTableWithMachine(items) : el("p", { class: "empty" }, "No VMs in this unit."));
-      const existing = view.querySelector(`[data-unit="${CSS.escape(unit)}"]`);
-      if (existing && messages) {
-        existing.querySelector(".u-table").replaceChildren(table);
-        return;
-      }
-      messages = messageDrawer((m) => m.vm && keys.has(m.vm));
-      view.replaceChildren(el("div", { "data-unit": unit },
-        el("p", { class: "sub" }, link("/units", "Units"), " / ", unit),
-        el("h1", {}, unit),
-        el("div", { class: "u-table" }, table),
-        el("div", { class: "panel" }, el("h2", {}, "Messages about these VMs"), messages.node),
-      ));
-    },
-    onMessage(m) { messages?.add(m); },
-  };
-}
-
-function vmTableWithMachine(items) {
-  return el("div", { class: "table-wrap" }, el("table", {},
-    el("thead", {}, el("tr", {}, ...["VM", "Machine", "State", "IP", "Uptime", "CPU", "Memory"].map((h) => el("th", {}, h)))),
-    el("tbody", {}, items.map(({ worker, vm }) => el("tr", { class: "clickable", onclick: () => navigate(vmPath(worker.id, vm.key)) },
-      el("td", {}, link(vmPath(worker.id, vm.key), vm.key)),
-      el("td", {}, link(machinePath(worker.id), worker.id)),
-      el("td", {}, badge(vm.state)),
-      el("td", { class: "mono" }, vm.ip || "–"),
-      el("td", {}, fmtDuration(vm.uptime_s)),
-      el("td", {}, pct(vm.cpu_pct)),
-      el("td", {}, fmtBytes(vm.rss_bytes)),
-    ))),
-  ));
-}
-
 // ---------- VM ----------
+
+// The repo, run and commit behind the active generation, linked to repohub
+// (`repohub_url` in the console config) when known.
+function origin(cluster) {
+  if (!cluster.repo) return cluster.known ? "not the CI" : "–";
+  const text = `${cluster.repo} run #${cluster.run} · ${(cluster.commit || "").slice(0, 10)}`;
+  if (!cluster.repohub) return text;
+  const [owner, repo] = cluster.repo.split("/");
+  const href = `${cluster.repohub.replace(/\/$/, "")}/-/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/runs/${cluster.run}`;
+  return el("a", { href }, text);
+}
 
 function vmPage(workerId, key) {
   let logs = null;
@@ -816,7 +830,8 @@ function vmPage(workerId, key) {
         el("h1", {}, key, " ", badge(vm.state)),
         el("div", { class: "stats" },
           stat("Machine", link(machinePath(workerId), workerId)),
-          stat("Unit", link(unitPath(unitOf(vm)), unitOf(vm))),
+          stat("For", vm.state_age_s === null || vm.state_age_s === undefined ? "–" : fmtDuration(Math.round(vm.state_age_s))),
+          stat("Deployed by", origin(app.model.cluster)),
           stat("IP", vm.ip || "–"),
           stat("Uptime", fmtDuration(vm.uptime_s)),
           stat("Desired", vm.desired ? "yes" : "no"),

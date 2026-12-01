@@ -24,7 +24,7 @@ async fn main() {
         .init();
 
     let Some(path) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: console <config.json>");
+        eprintln!("usage: console <config.toml>");
         std::process::exit(2);
     };
     let config = Config::from_file(&path).unwrap_or_else(|err| {
@@ -34,7 +34,11 @@ async fn main() {
 
     let http_addr = config.http_addr();
     let entries = config.bootstrap_entries();
-    let (model, channels) = model::Model::new(config.sources(), config.stale_after_millis());
+    let (model, channels) = model::Model::new(
+        config.sources(),
+        config.stale_after_millis(),
+        config.repohub_url(),
+    );
 
     let (events_tx, events_rx) = mpsc::channel(4096);
     for (index, source) in config.into_sources().into_iter().enumerate() {

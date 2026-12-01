@@ -1,0 +1,52 @@
+# The console for local runs with the worker on this machine (dev/worker.json).
+#
+#   nix develop -c cargo run -p console -- dev/console.toml
+#   then open http://127.0.0.1:8095
+#
+# The console is a read-only web UI. It has no database and receives
+# nothing: it rebuilds its whole view (machines, VMs, the messages between
+# services) by reading each service's own JSON logs, following the
+# convention in context/specs/log-events.md. Workers in QEMU VMs:
+# dev/console-qemu.toml.
+
+# Where the web UI listens. It has no authentication: keep it on loopback.
+http_addr = "127.0.0.1:8095"
+
+# At startup, how many recent lines to read back from each source to
+# rebuild the current state. Services repeat their state lines every few
+# seconds, so a few thousand lines is plenty. After that the view is live.
+bootstrap_entries = 2000
+
+# A worker with no state line (its heartbeat) for this long is shown as
+# unhealthy on the map. Workers write one every 5 seconds.
+stale_after_millis = 15000
+# Repohub (the monolith on :8083): the VM page links the CI run that
+# deployed the active generation.
+repohub_url = "http://127.0.0.1:8083"
+
+# One [[sources]] table per service whose logs the console reads.
+#   name     a label, unique, shown on the Sources page.
+#   service  who writes these lines: "control_plane", or "worker:<id>" with
+#            the worker's id. Lines say "self" for their writer; this is
+#            how the console knows who that is.
+#   kind     where the lines are read from, plus that kind's fields:
+#            "file"             path: a JSON log file, followed as it grows.
+#            "journal_gateway"  url, unit: systemd-journal-gatewayd on the
+#                               service's host, filtered by systemd unit.
+#            "journal_local"    unit: `journalctl -f` on this machine.
+
+# The monolith: CI, repohub, cache and the control plane in one process.
+# Its lines say "control_plane" because the control plane is the service
+# the map draws. Start it with `| tee /tmp/procurator-dev-monolith.log`.
+[[sources]]
+name = "monolith"
+service = "control_plane"
+kind = "file"
+path = "/tmp/procurator-dev-monolith.log"
+
+# The worker on this machine. dev/worker.json logs to this file.
+[[sources]]
+name = "worker-1"
+service = "worker:worker-1"
+kind = "file"
+path = "/tmp/procurator-dev-worker.log"

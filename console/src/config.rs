@@ -1,18 +1,29 @@
-//! Console configuration (JSON, rendered by `nix/modules/console.nix` or
-//! written by hand for manual runs).
+//! Console configuration (TOML, rendered by `nix/modules/console.nix` or
+//! written by hand for manual runs; commented examples in `dev/console*.toml`).
 //!
-//! ```json
-//! {
-//!   "http_addr": "127.0.0.1:8095",
-//!   "bootstrap_entries": 2000,
-//!   "stale_after_millis": 15000,
-//!   "sources": [
-//!     { "name": "cp", "service": "control_plane", "kind": { "file": { "path": "/tmp/pcr/cp.log" } } },
-//!     { "name": "w1", "service": "worker:worker-1",
-//!       "kind": { "journal_gateway": { "url": "http://10.0.0.11:19531", "unit": "procurator-worker.service" } } },
-//!     { "name": "w2", "service": "worker:worker-2", "kind": { "journal_local": { "unit": "procurator-worker.service" } } }
-//!   ]
-//! }
+//! ```toml
+//! http_addr = "127.0.0.1:8095"
+//! bootstrap_entries = 2000
+//! stale_after_millis = 15000
+//!
+//! [[sources]]
+//! name = "cp"
+//! service = "control_plane"
+//! kind = "file"
+//! path = "/tmp/pcr/cp.log"
+//!
+//! [[sources]]
+//! name = "w1"
+//! service = "worker:worker-1"
+//! kind = "journal_gateway"
+//! url = "http://10.0.0.11:19531"
+//! unit = "procurator-worker.service"
+//!
+//! [[sources]]
+//! name = "w2"
+//! service = "worker:worker-2"
+//! kind = "journal_local"
+//! unit = "procurator-worker.service"
 //! ```
 
 use std::{
@@ -25,7 +36,7 @@ use serde::Deserialize;
 
 /// Where one service's logs are read from.
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SourceKind {
     /// A JSON log file written by `tracing-appender` (manual runs). With
     /// daily rotation the newest `<path>.<date>` file is followed.
@@ -53,6 +64,8 @@ pub struct SourceConfig {
     /// `control_plane` or `worker:<id>`: who wrote the lines, used to
     /// resolve the `self` endpoint.
     service: String,
+    /// `kind` and its fields, at the same level as `name`.
+    #[serde(flatten)]
     kind: SourceKind,
 }
 
@@ -104,10 +117,18 @@ pub struct Config {
     /// A worker with no state line for this long is shown as unhealthy.
     #[serde(default = "default_stale_after_millis")]
     stale_after_millis: u64,
+    /// Repohub's base URL: the VM page links the run that deployed it.
+    #[serde(default)]
+    repohub_url: Option<String>,
     sources: Vec<SourceConfig>,
 }
 
 impl Config {
+    #[must_use]
+    pub fn repohub_url(&self) -> Option<&str> {
+        self.repohub_url.as_deref()
+    }
+
     /// Reads and validates the config file.
     ///
     /// # Errors
@@ -115,10 +136,14 @@ impl Config {
     /// Returns a readable message when the file can't be read or parsed, or
     /// when a source is invalid.
     pub fn from_file(path: &Path) -> Result<Self, String> {
-        let bytes =
-            std::fs::read(path).map_err(|err| format!("cannot read {}: {err}", path.display()))?;
-        let config: Self = serde_json::from_slice(&bytes)
-            .map_err(|err| format!("cannot parse {}: {err}", path.display()))?;
+        let text = std::fs::read_to_string(path)
+            .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+        Self::parse(&text).map_err(|err| format!("cannot parse {}: {err}", path.display()))
+    }
+
+    /// Parses and validates a config's TOML text.
+    fn parse(text: &str) -> Result<Self, String> {
+        let config: Self = toml::from_str(text).map_err(|err| err.to_string())?;
         config.validate()?;
         Ok(config)
     }
@@ -177,25 +202,38 @@ impl Config {
 mod tests {
     use super::{Config, SourceKind};
 
-    fn parse(json: &str) -> Result<Config, String> {
-        let config: Config = serde_json::from_str(json).map_err(|err| err.to_string())?;
-        config.validate()?;
-        Ok(config)
-    }
-
     #[test]
     fn parses_every_source_kind() {
-        let config = parse(
-            r#"{"sources": [
-                {"name": "cp", "service": "control_plane", "kind": {"file": {"path": "/tmp/cp.log"}}},
-                {"name": "w1", "service": "worker:w1", "kind": {"journal_gateway": {"url": "http://h:19531", "unit": "w.service"}}},
-                {"name": "w2", "service": "worker:w2", "kind": {"journal_local": {"unit": "w.service"}}}
-            ]}"#,
+        let config = Config::parse(
+            r#"
+            [[sources]]
+            name = "cp"
+            service = "control_plane"
+            kind = "file"
+            path = "/tmp/cp.log"
+
+            [[sources]]
+            name = "w1"
+            service = "worker:w1"
+            kind = "journal_gateway"
+            url = "http://h:19531"
+            unit = "w.service"
+
+            [[sources]]
+            name = "w2"
+            service = "worker:w2"
+            kind = "journal_local"
+            unit = "w.service"
+            "#,
         )
         .expect("valid config");
         assert_eq!(config.http_addr().to_string(), "127.0.0.1:8095");
         assert_eq!(config.sources()[0].endpoint(), "cp");
         assert_eq!(config.sources()[1].endpoint(), "worker:w1");
+        assert!(matches!(
+            config.sources()[1].kind(),
+            SourceKind::JournalGateway { url, unit } if url == "http://h:19531" && unit == "w.service"
+        ));
         assert!(matches!(
             config.sources()[2].kind(),
             SourceKind::JournalLocal { .. }
@@ -203,18 +241,43 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_names_and_bad_services() {
-        let duplicate = parse(
-            r#"{"sources": [
-                {"name": "a", "service": "control_plane", "kind": {"file": {"path": "x"}}},
-                {"name": "a", "service": "worker:w1", "kind": {"file": {"path": "y"}}}
-            ]}"#,
+    fn rejects_duplicate_names_bad_services_and_unknown_kinds() {
+        let duplicate = Config::parse(
+            r#"
+            [[sources]]
+            name = "a"
+            service = "control_plane"
+            kind = "file"
+            path = "x"
+
+            [[sources]]
+            name = "a"
+            service = "worker:w1"
+            kind = "file"
+            path = "y"
+            "#,
         );
         assert!(duplicate.is_err());
-        let bad = parse(
-            r#"{"sources": [{"name": "a", "service": "worker:", "kind": {"file": {"path": "x"}}}]}"#,
+        let bad = Config::parse(
+            r#"
+            [[sources]]
+            name = "a"
+            service = "worker:"
+            kind = "file"
+            path = "x"
+            "#,
         );
         assert!(bad.is_err());
-        assert!(parse(r#"{"sources": []}"#).is_err());
+        let unknown = Config::parse(
+            r#"
+            [[sources]]
+            name = "a"
+            service = "control_plane"
+            kind = "syslog"
+            path = "x"
+            "#,
+        );
+        assert!(unknown.is_err());
+        assert!(Config::parse("sources = []").is_err());
     }
 }

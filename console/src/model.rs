@@ -71,6 +71,9 @@ struct VmObserved {
     disk_write: u64,
     #[serde(skip)]
     sampled_at: DateTime<Utc>,
+    /// When the VM entered its status.
+    #[serde(skip)]
+    since: DateTime<Utc>,
     /// Worker state line (tick) this VM was last reported in.
     #[serde(skip)]
     tick: u64,
@@ -85,12 +88,17 @@ struct WorkerState {
     tick: u64,
     vms: BTreeMap<String, VmObserved>,
     desired: Vec<String>,
+    /// When each desired VM became desired: how long a missing one waits.
+    desired_since: BTreeMap<String, DateTime<Utc>>,
 }
 
 #[derive(Default)]
 struct Cluster {
     generation: u64,
     commit: String,
+    /// The repo and CI run that deployed the generation ("" and 0: none).
+    repo: String,
+    run: i64,
     last_seen: Option<DateTime<Utc>>,
 }
 
@@ -119,6 +127,8 @@ pub struct Model {
     workers: BTreeMap<String, WorkerState>,
     started: DateTime<Utc>,
     stale_after_ms: i64,
+    /// Repohub's base URL, for links.
+    repohub: Option<String>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
     snapshot: watch::Sender<Bytes>,
@@ -135,7 +145,11 @@ fn worker_mut<'a>(workers: &'a mut BTreeMap<String, WorkerState>, id: &str) -> &
 }
 
 impl Model {
-    pub fn new(sources: &[SourceConfig], stale_after_ms: u64) -> (Self, Channels) {
+    pub fn new(
+        sources: &[SourceConfig],
+        stale_after_ms: u64,
+        repohub: Option<&str>,
+    ) -> (Self, Channels) {
         let (messages, _) = broadcast::channel(1024);
         let (logs, _) = broadcast::channel(1024);
         let (snapshot, snapshot_rx) = watch::channel(Bytes::from_static(b"{}"));
@@ -164,6 +178,7 @@ impl Model {
             workers,
             started: Utc::now(),
             stale_after_ms: i64::try_from(stale_after_ms).unwrap_or(i64::MAX),
+            repohub: repohub.map(str::to_owned),
             messages: messages.clone(),
             logs: logs.clone(),
             snapshot,
@@ -261,6 +276,10 @@ impl Model {
                 line.commit()
                     .unwrap_or_default()
                     .clone_into(&mut self.cluster.commit);
+                line.repo()
+                    .unwrap_or_default()
+                    .clone_into(&mut self.cluster.repo);
+                self.cluster.run = line.run().unwrap_or(0);
                 self.cluster.last_seen = Some(at);
             }
             Some("desired") => {
@@ -274,6 +293,15 @@ impl Model {
                         .filter(|key| !key.is_empty())
                         .map(str::to_owned),
                 );
+                let desired = &worker.desired;
+                worker
+                    .desired_since
+                    .retain(|key, _| desired.iter().any(|d| d == key));
+                for key in &worker.desired {
+                    if !worker.desired_since.contains_key(key) {
+                        worker.desired_since.insert(key.clone(), at);
+                    }
+                }
             }
             Some("worker") => {
                 let Some(id) = line.worker() else { return };
@@ -295,64 +323,71 @@ impl Model {
                 let tick = worker.tick;
                 worker.vms.retain(|_, vm| vm.tick.saturating_add(1) >= tick);
             }
-            Some("vm") => {
-                let (Some(id), Some(key)) = (line.worker(), line.vm()) else {
-                    return;
-                };
-                let worker = worker_mut(&mut self.workers, id);
-                let tick = worker.tick;
-                let cpu_ms = line.cpu_ms().unwrap_or(0);
-                let status = line.status().unwrap_or("running");
-                let ip = line.ip().unwrap_or_default();
-                // Why: a known VM is updated in place, reusing its strings;
-                // only a new VM copies its key and text.
-                let Some(vm) = worker.vms.get_mut(key) else {
-                    worker.vms.insert(
-                        key.to_owned(),
-                        VmObserved {
-                            status: status.to_owned(),
-                            ip: ip.to_owned(),
-                            unit: line.unit().map(str::to_owned),
-                            uptime_s: line.uptime_s().unwrap_or(0),
-                            cpu_ms,
-                            cpu_pct: None,
-                            rss_bytes: line.rss_bytes().unwrap_or(0),
-                            net_rx: line.net_rx().unwrap_or(0),
-                            net_tx: line.net_tx().unwrap_or(0),
-                            disk_read: line.disk_read().unwrap_or(0),
-                            disk_write: line.disk_write().unwrap_or(0),
-                            sampled_at: at,
-                            tick,
-                        },
-                    );
-                    return;
-                };
-                let elapsed = (at - vm.sampled_at).num_milliseconds();
-                vm.cpu_pct = cpu_ms.checked_sub(vm.cpu_ms).and_then(|used| {
-                    (elapsed > 0).then(|| {
-                        #[allow(clippy::cast_precision_loss)]
-                        let pct = used as f64 * 100.0 / elapsed as f64;
-                        pct
-                    })
-                });
-                status.clone_into(&mut vm.status);
-                ip.clone_into(&mut vm.ip);
-                match (line.unit(), &mut vm.unit) {
-                    (Some(unit), Some(existing)) => unit.clone_into(existing),
-                    (unit, existing) => *existing = unit.map(str::to_owned),
-                }
-                vm.uptime_s = line.uptime_s().unwrap_or(0);
-                vm.cpu_ms = cpu_ms;
-                vm.rss_bytes = line.rss_bytes().unwrap_or(0);
-                vm.net_rx = line.net_rx().unwrap_or(0);
-                vm.net_tx = line.net_tx().unwrap_or(0);
-                vm.disk_read = line.disk_read().unwrap_or(0);
-                vm.disk_write = line.disk_write().unwrap_or(0);
-                vm.sampled_at = at;
-                vm.tick = tick;
-            }
+            Some("vm") => self.apply_vm(line, at),
             _ => {}
         }
+    }
+
+    /// A `vm` state line: the VM as its worker reported it.
+    fn apply_vm(&mut self, line: &Line<'_>, at: DateTime<Utc>) {
+        let (Some(id), Some(key)) = (line.worker(), line.vm()) else {
+            return;
+        };
+        let worker = worker_mut(&mut self.workers, id);
+        let tick = worker.tick;
+        let cpu_ms = line.cpu_ms().unwrap_or(0);
+        let status = line.status().unwrap_or("running");
+        let ip = line.ip().unwrap_or_default();
+        // Why: a known VM is updated in place, reusing its strings;
+        // only a new VM copies its key and text.
+        let Some(vm) = worker.vms.get_mut(key) else {
+            worker.vms.insert(
+                key.to_owned(),
+                VmObserved {
+                    status: status.to_owned(),
+                    ip: ip.to_owned(),
+                    unit: line.unit().map(str::to_owned),
+                    uptime_s: line.uptime_s().unwrap_or(0),
+                    cpu_ms,
+                    cpu_pct: None,
+                    rss_bytes: line.rss_bytes().unwrap_or(0),
+                    net_rx: line.net_rx().unwrap_or(0),
+                    net_tx: line.net_tx().unwrap_or(0),
+                    disk_read: line.disk_read().unwrap_or(0),
+                    disk_write: line.disk_write().unwrap_or(0),
+                    sampled_at: at,
+                    tick,
+                    since: at,
+                },
+            );
+            return;
+        };
+        let elapsed = (at - vm.sampled_at).num_milliseconds();
+        vm.cpu_pct = cpu_ms.checked_sub(vm.cpu_ms).and_then(|used| {
+            (elapsed > 0).then(|| {
+                #[allow(clippy::cast_precision_loss)]
+                let pct = used as f64 * 100.0 / elapsed as f64;
+                pct
+            })
+        });
+        if vm.status != status {
+            vm.since = at;
+        }
+        status.clone_into(&mut vm.status);
+        ip.clone_into(&mut vm.ip);
+        match (line.unit(), &mut vm.unit) {
+            (Some(unit), Some(existing)) => unit.clone_into(existing),
+            (unit, existing) => *existing = unit.map(str::to_owned),
+        }
+        vm.uptime_s = line.uptime_s().unwrap_or(0);
+        vm.cpu_ms = cpu_ms;
+        vm.rss_bytes = line.rss_bytes().unwrap_or(0);
+        vm.net_rx = line.net_rx().unwrap_or(0);
+        vm.net_tx = line.net_tx().unwrap_or(0);
+        vm.disk_read = line.disk_read().unwrap_or(0);
+        vm.disk_write = line.disk_write().unwrap_or(0);
+        vm.sampled_at = at;
+        vm.tick = tick;
     }
 
     fn publish(&mut self, now: DateTime<Utc>) {
@@ -388,6 +423,7 @@ impl Model {
                         key,
                         state,
                         desired,
+                        state_age_s: Some(age_seconds(observed.since, now)),
                         observed: Some(observed),
                     });
                 }
@@ -397,6 +433,10 @@ impl Model {
                             key,
                             state: "missing",
                             desired: true,
+                            state_age_s: worker
+                                .desired_since
+                                .get(key)
+                                .map(|since| age_seconds(*since, now)),
                             observed: None,
                         });
                     }
@@ -423,6 +463,9 @@ impl Model {
                 known: cluster_known,
                 generation: self.cluster.generation,
                 commit: &self.cluster.commit,
+                repo: &self.cluster.repo,
+                run: self.cluster.run,
+                repohub: self.repohub.as_deref(),
                 age_s: self.cluster.last_seen.map(|seen| age_seconds(seen, now)),
             },
             workers,
@@ -451,6 +494,10 @@ struct ClusterView<'a> {
     known: bool,
     generation: u64,
     commit: &'a str,
+    repo: &'a str,
+    run: i64,
+    /// Where the VM page links the run (`repohub_url` in the config).
+    repohub: Option<&'a str>,
     age_s: Option<f64>,
 }
 
@@ -473,6 +520,9 @@ struct VmView<'a> {
     /// `orphan` (running, not desired).
     state: &'a str,
     desired: bool,
+    /// Seconds in `state`: since its status changed, or since it became
+    /// desired for a missing VM.
+    state_age_s: Option<f64>,
     #[serde(flatten)]
     observed: Option<&'a VmObserved>,
 }
@@ -605,14 +655,23 @@ mod tests {
     use crate::config::Config;
 
     fn model() -> Model {
-        let config: Config = serde_json::from_str(
-            r#"{"sources": [
-                {"name": "cp", "service": "control_plane", "kind": {"file": {"path": "cp.log"}}},
-                {"name": "w1", "service": "worker:w1", "kind": {"file": {"path": "w1.log"}}}
-            ]}"#,
+        let config: Config = toml::from_str(
+            r#"
+            [[sources]]
+            name = "cp"
+            service = "control_plane"
+            kind = "file"
+            path = "cp.log"
+
+            [[sources]]
+            name = "w1"
+            service = "worker:w1"
+            kind = "file"
+            path = "w1.log"
+            "#,
         )
         .expect("config");
-        Model::new(config.sources(), 15_000).0
+        Model::new(config.sources(), 15_000, None).0
     }
 
     fn line(at: chrono::DateTime<Utc>, body: &str) -> String {
@@ -708,5 +767,44 @@ mod tests {
         assert_eq!(view["sources"][1]["unparsed"], 2);
         assert_eq!(view["sources"][1]["lines"], 2);
         assert_eq!(view["sources"][1]["recent_unparsed"][0], "not json at all");
+    }
+
+    #[test]
+    fn keeps_the_origin_and_how_long_each_vm_is_in_its_state() {
+        let mut model = model();
+        let start = Utc::now();
+        let later = start + chrono::Duration::seconds(90);
+        for (at, body) in [
+            (
+                start,
+                r#""log.event":"state","scope":"cluster","generation":2,"commit":"abc","repo":"dev/shop","run":6,"count":1"#,
+            ),
+            (
+                start,
+                r#""log.event":"state","scope":"desired","worker":"w1","vms":"web,db","count":2"#,
+            ),
+        ] {
+            model.handle_line(0, &line(at, body), at);
+        }
+        for (at, status) in [(start, "running"), (later, "failed")] {
+            model.handle_line(
+                1,
+                &line(at, r#""log.event":"state","scope":"worker","worker":"w1","generation":2,"count":1"#),
+                at,
+            );
+            let vm = format!(
+                r#""log.event":"state","scope":"vm","worker":"w1","vm":"web","status":"{status}""#
+            );
+            model.handle_line(1, &line(at, &vm), at);
+        }
+        let view = snapshot(&mut model, later + chrono::Duration::seconds(30));
+        assert_eq!(view["cluster"]["repo"], "dev/shop");
+        assert_eq!(view["cluster"]["run"], 6);
+        let vms = &view["workers"][0]["vms"];
+        // db: missing since it became desired; web: failed since the change.
+        assert_eq!(vms[0]["key"], "db");
+        assert_eq!(vms[0]["state_age_s"], 120.0);
+        assert_eq!(vms[1]["state"], "failed");
+        assert_eq!(vms[1]["state_age_s"], 30.0);
     }
 }

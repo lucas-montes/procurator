@@ -10,17 +10,16 @@ let
   hostOf = vm: head (splitString ":" clusterCfg.${vm}.deployment.addr);
   gatewayUrl = vm: "http://${hostOf vm}:${toString cfg.gatewayPort}";
 
-  # Source objects match console::config::SourceConfig.
+  # Source tables match console::config::SourceConfig: `kind` and its
+  # fields sit next to `name` and `service`.
   gatewaySource = name: service: vm: unit: {
-    inherit name service;
-    kind.journal_gateway = {
-      url = gatewayUrl vm;
-      inherit unit;
-    };
+    inherit name service unit;
+    kind = "journal_gateway";
+    url = gatewayUrl vm;
   };
   localSource = name: service: unit: {
-    inherit name service;
-    kind.journal_local = { inherit unit; };
+    inherit name service unit;
+    kind = "journal_local";
   };
 
   sources =
@@ -32,12 +31,12 @@ let
     ++ map (id: localSource id "worker:${id}" "procurator-worker.service") cfg.local.workers
     ++ cfg.extraSources;
 
-  configFile = pkgs.writeText "procurator-console-config.json" (builtins.toJSON {
+  configFile = (pkgs.formats.toml { }).generate "procurator-console.toml" ({
     http_addr = cfg.httpAddr;
     bootstrap_entries = cfg.bootstrapEntries;
     stale_after_millis = cfg.staleAfterMillis;
     inherit sources;
-  });
+  } // optionalAttrs (cfg.repohubUrl != null) { repohub_url = cfg.repohubUrl; });
 in {
   # Read-only web console: shows machines, VMs and the messages between
   # services live, built only from each service's own logs (see
@@ -91,9 +90,9 @@ in {
       type = types.listOf types.attrs;
       default = [];
       example = literalExpression ''
-        [ { name = "cp"; service = "control_plane"; kind.file.path = "/var/log/procurator/cp.log"; } ]
+        [ { name = "cp"; service = "control_plane"; kind = "file"; path = "/var/log/procurator/cp.log"; } ]
       '';
-      description = "Additional raw source entries (see console/src/config.rs), e.g. log files.";
+      description = "Additional raw source tables (see console/src/config.rs): `name`, `service`, `kind` (`file`, `journal_gateway` or `journal_local`) and that kind's fields, e.g. a log file.";
     };
 
     gatewayPort = mkOption {
@@ -112,6 +111,13 @@ in {
       type = types.ints.positive;
       default = 15000;
       description = "A worker without a state line for this long is shown as unhealthy.";
+    };
+
+    repohubUrl = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://repohub.example.org";
+      description = "Repohub's base URL: the VM page links the CI run that deployed the active generation. Null: no link.";
     };
   };
 

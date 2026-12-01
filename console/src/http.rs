@@ -52,6 +52,7 @@ pub async fn serve(
         .route("/api/stream", get(live_stream))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
+        .route(ui::STYLESHEET_PATH, get(ui_css))
         .fallback(get(index))
         .with_state(state);
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -72,6 +73,14 @@ async fn app_js() -> impl IntoResponse {
 
 async fn app_css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+}
+
+/// The shared design system (`ui/css/`).
+async fn ui_css() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        ui::STYLESHEET,
+    )
 }
 
 async fn model(State(state): State<AppState>) -> impl IntoResponse {

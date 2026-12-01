@@ -8,6 +8,7 @@ tokio = { workspace = true, features = ["time", "io-util", "fs", "process", "sig
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml = "0.8"
 chrono.workspace = true
 futures.workspace = true
 tracing.workspace = true
@@ -16,6 +17,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http1", "tokio"] }
 http-body-util = "0.1"
 bytes = "1"
+ui = { path = "../ui" }
 
 [dev-dependencies]
 tempfile = "3"

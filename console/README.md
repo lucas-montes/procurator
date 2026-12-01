@@ -20,30 +20,43 @@ Services log JSON lines through plain `tracing` macros, following [`context/spec
 
 The console follows each service's logs from one of three sources, configured per service:
 
-| Kind | When | Config |
+| `kind` | When | Fields |
 |---|---|---|
-| `file` | Manual runs: the service logs to a file (`"log": {"file": {"path": …}}` in its config) | `{"file": {"path": "/tmp/pcr/cp.log"}}` |
-| `journal_gateway` | systemd deployments: `systemd-journal-gatewayd` on each host | `{"journal_gateway": {"url": "http://10.0.0.11:19531", "unit": "procurator-worker.service"}}` |
-| `journal_local` | A systemd service on the console's own host | `{"journal_local": {"unit": "procurator-control-plane.service"}}` |
+| `file` | Manual runs: the service logs to a file (the `log.file.path` key of its config) | `path` |
+| `journal_gateway` | systemd deployments: `systemd-journal-gatewayd` on each host | `url`, `unit` |
+| `journal_local` | A systemd service on the console's own host | `unit` |
 
 At startup each source reads back its last `bootstrap_entries` lines to rebuild the current state. After that the view is **live only**: no history is kept or shown.
 
+## Configuration
+
+One TOML file, passed as the only argument. Every key is explained in the commented examples [`dev/console.toml`](../dev/console.toml) (worker on this machine) and [`dev/console-qemu.toml`](../dev/console-qemu.toml) (workers in QEMU VMs). The NixOS module writes the same format.
+
+```toml
+http_addr = "127.0.0.1:8095"     # the web UI; no authentication, keep it on loopback
+bootstrap_entries = 2000         # lines read back per source at startup
+stale_after_millis = 15000       # a worker silent this long is unhealthy
+
+[[sources]]
+name = "cp"                      # a unique label
+service = "control_plane"        # who writes the lines: control_plane or worker:<id>
+kind = "file"
+path = "/tmp/pcr/cp.log"
+
+[[sources]]
+name = "worker-1"
+service = "worker:worker-1"
+kind = "journal_gateway"
+url = "http://10.0.0.11:19531"
+unit = "procurator-worker.service"
+```
+
 ## Run it by hand
 
-```sh
-# Services log to files instead of stdout:
-#   control plane config: "log": {"file": {"path": "/tmp/pcr/cp.log"}}
-#   worker config:        "log": {"file": {"path": "/tmp/pcr/w1.log"}}
-cat > /tmp/pcr/console.json <<'JSON'
-{
-  "http_addr": "127.0.0.1:8095",
-  "sources": [
-    {"name": "cp", "service": "control_plane", "kind": {"file": {"path": "/tmp/pcr/cp.log"}}},
-    {"name": "worker-1", "service": "worker:worker-1", "kind": {"file": {"path": "/tmp/pcr/w1.log"}}}
-  ]
-}
-JSON
-cargo run -p console -- /tmp/pcr/console.json   # then open http://127.0.0.1:8095
+The whole local loop (monolith, workers, console, a push that deploys) is in [hello-python's "The whole loop on your machine"](../examples/hello-python/README.md#the-whole-loop-on-your-machine). The console alone:
+
+```nu
+nix develop -c cargo run -p console -- dev/console-qemu.toml    # then open http://127.0.0.1:8095
 ```
 
 `service` tells the console who wrote the lines, so it can resolve the `self` endpoint: `control_plane` or `worker:<id>`.

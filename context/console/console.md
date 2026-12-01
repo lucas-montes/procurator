@@ -42,9 +42,10 @@ services don't know it exists. Committed as `6817a90`. Plan:
   message lines.
 
 ## Console crate (`console/`)
-- `src/config.rs`: `http_addr` (default `127.0.0.1:8095`),
+- `src/config.rs` (TOML; commented examples `dev/console*.toml`): `http_addr` (default `127.0.0.1:8095`),
   `bootstrap_entries` (2000), `stale_after_millis` (15000), `sources`
-  `[{name, service: control_plane|worker:<id>, kind}]`. `service` resolves the
+  `[[sources]]` tables `{name, service: control_plane|worker:<id>, kind, <kind fields>}`
+  (`kind`: `file` + `path`, `journal_gateway` + `url`/`unit`, `journal_local` + `unit`). `service` resolves the
   `self` endpoint.
 - `src/sources/`: `file.rs` (tail, rotation check), `gateway.rs`
   (`Range: entries=:-N:` bootstrap, then resume from the last `__CURSOR`,
@@ -64,7 +65,8 @@ services don't know it exists. Committed as `6817a90`. Plan:
 ## Nix
 - `nix/modules/console.nix` (`services.procurator.console`): `controlPlane`/
   `workers` names from `cluster.vms` → `journal_gateway` sources,
-  `local.*` → `journal_local`, `extraSources` raw. DynamicUser in
+  `local.*` → `journal_local`, `extraSources` raw flat tables; rendered with
+  `pkgs.formats.toml`. DynamicUser in
   `systemd-journal` group.
 - `nix/modules/journal-gateway.nix` (`services.procurator.journalGateway`:
   `enable`, `port` 19531, `openFirewall`).
@@ -103,3 +105,9 @@ services don't know it exists. Committed as `6817a90`. Plan:
   (`control_plane/src/store.rs`) answers `last_seen >= active` with an empty
   VM list, and the worker (`worker/src/pull.rs`) reconciles whenever the
   generation differs. Needs its own fix plan.
+
+## Overview, placement, VM origin (2026-12-01)
+- **Needs attention** (overview): machines silent or never seen, machines behind the generation, and every VM not `running` (`missing`, `failed`, `orphan`…), longest first, with time in state.
+- **Placement** (`/placement`, replaces Units): per machine, its generation and each VM with state, time in state, desired, IP, CPU, memory.
+- **VM page:** "For" (time in state) and "Deployed by" (repo, run, commit), linked to repohub's `/-/repos/{owner}/{repo}/runs/{run}` when `repohub_url` is set (console TOML; NixOS `repohubUrl`).
+- **Model:** the `cluster` state line carries `repo` and `run` (`../specs/log-events.md`); each VM keeps when its status changed, each desired key when it became desired (`state_age_s` in the snapshot).
