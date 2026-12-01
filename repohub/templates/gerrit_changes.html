@@ -39,23 +39,23 @@
     <table style="width:100%; border-collapse: collapse; margin-top: 0.75rem;">
         <thead>
             <tr>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">ID</th>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">Subject</th>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">Branch</th>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">Status</th>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">Patchset</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">ID</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">Subject</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">Branch</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">Status</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">Patchset</th>
             </tr>
         </thead>
         <tbody>
             {% for change in changes %}
             <tr>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.id() }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ change.id() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">
                     <a href="/gerrit/{{ username }}/{{ project_name }}/{{ repo_name }}/changes/{{ change.id() }}/ui">{{ change.subject() }}</a>
                 </td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.target_branch() }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.status() }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ change.current_patch_set() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ change.target_branch() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ change.status() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ change.current_patch_set() }}</td>
             </tr>
             {% endfor %}
         </tbody>

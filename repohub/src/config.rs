@@ -16,6 +16,16 @@ pub struct Config {
     domain: String,
     /// Where bare git repositories are served from (git-server root).
     repos_base_path: String,
+    /// The control plane's Cap'n Proto address; none: no deployment pages.
+    control_plane_addr: Option<std::net::SocketAddr>,
+    /// Each worker's Cap'n Proto address, for VM logs.
+    worker_addrs: Vec<(String, std::net::SocketAddr)>,
+    /// The CI's HTTP API, for a repohub running apart from it.
+    ci_url: Option<String>,
+    /// The cache's HTTP API and a token that may write to its caches.
+    cache: Option<(String, String)>,
+    /// What counts as a failed deploy; none: no insights page.
+    insights: Option<crate::domain::InsightsConfig>,
 }
 
 impl Config {
@@ -30,6 +40,29 @@ impl Config {
     #[must_use]
     pub fn repos_base_path(&self) -> &str {
         &self.repos_base_path
+    }
+    #[must_use]
+    pub fn control_plane_addr(&self) -> Option<std::net::SocketAddr> {
+        self.control_plane_addr
+    }
+    #[must_use]
+    pub fn worker_addrs(&self) -> &[(String, std::net::SocketAddr)] {
+        &self.worker_addrs
+    }
+    #[must_use]
+    pub fn ci_url(&self) -> Option<&str> {
+        self.ci_url.as_deref()
+    }
+    /// The cache's URL and token.
+    #[must_use]
+    pub fn cache(&self) -> Option<(&str, &str)> {
+        self.cache
+            .as_ref()
+            .map(|(url, token)| (url.as_str(), token.as_str()))
+    }
+    #[must_use]
+    pub fn insights(&self) -> Option<crate::domain::InsightsConfig> {
+        self.insights
     }
     #[must_use]
     pub fn domain(&self) -> &str {
@@ -76,6 +109,24 @@ struct FileConfig {
     /// Where bare git repositories are served from.
     #[serde(default = "default_repos_base_path")]
     repos_base_path: String,
+    /// The control plane's Cap'n Proto address (its `addr`).
+    #[serde(default)]
+    control_plane_addr: Option<std::net::SocketAddr>,
+    /// Worker id to its Cap'n Proto address (its `rpc_listen_addr`).
+    #[serde(default)]
+    worker_addrs: std::collections::BTreeMap<String, std::net::SocketAddr>,
+    /// The CI's HTTP API (the monolith reads it in process instead).
+    #[serde(default)]
+    ci_url: Option<String>,
+    /// The cache's HTTP API (the monolith reads it in process instead).
+    #[serde(default)]
+    cache_url: Option<String>,
+    /// A file holding a cache token that may write to the caches repohub
+    /// shows (owners read stats).
+    #[serde(default)]
+    cache_token_file: Option<std::path::PathBuf>,
+    #[serde(default)]
+    insights: Option<crate::domain::InsightsConfig>,
 }
 
 impl Default for FileConfig {
@@ -85,6 +136,12 @@ impl Default for FileConfig {
             bind_address: default_bind_address(),
             domain: default_domain(),
             repos_base_path: default_repos_base_path(),
+            control_plane_addr: None,
+            worker_addrs: std::collections::BTreeMap::new(),
+            ci_url: None,
+            cache_url: None,
+            cache_token_file: None,
+            insights: None,
         }
     }
 }
@@ -99,6 +156,11 @@ impl Default for Config {
             bind_address: fc.bind_address,
             domain: fc.domain,
             repos_base_path: fc.repos_base_path,
+            control_plane_addr: fc.control_plane_addr,
+            worker_addrs: fc.worker_addrs.into_iter().collect(),
+            ci_url: None,
+            cache: None,
+            insights: None,
         }
     }
 }
@@ -121,11 +183,30 @@ impl Config {
 
     /// Resolve the raw file into a validated [`Config`].
     fn load(fc: FileConfig) -> Result<Self, ConfigError> {
+        let cache = match (fc.cache_url, fc.cache_token_file) {
+            (Some(url), Some(file)) => {
+                let token = std::fs::read_to_string(&file).map_err(|e| {
+                    ConfigError::Invalid(format!("cache_token_file {}: {e}", file.display()))
+                })?;
+                Some((url, token.trim().to_owned()))
+            }
+            (None, None) => None,
+            _ => {
+                return Err(ConfigError::Invalid(String::from(
+                    "cache_url and cache_token_file go together",
+                )));
+            }
+        };
         let cfg = Self {
             database_url: fc.database_url,
             bind_address: fc.bind_address,
             domain: fc.domain,
             repos_base_path: fc.repos_base_path,
+            control_plane_addr: fc.control_plane_addr,
+            worker_addrs: fc.worker_addrs.into_iter().collect(),
+            ci_url: fc.ci_url,
+            cache,
+            insights: fc.insights,
         };
         cfg.validate()?;
         Ok(cfg)
@@ -200,6 +281,7 @@ database_url = "sqlite:///tmp/repohub.db"
 bind_address = "127.0.0.1:9001"
 domain = "lab"
 repos_base_path = "/srv/git"
+control_plane_addr = "127.0.0.1:7001"
 "#,
         );
         let cfg = Config::from_file(&path).expect("full config must parse");
@@ -207,6 +289,10 @@ repos_base_path = "/srv/git"
         assert_eq!(cfg.database_url, "sqlite:///tmp/repohub.db");
         assert_eq!(cfg.domain, "lab");
         assert_eq!(cfg.repos_base_path, "/srv/git");
+        assert_eq!(
+            cfg.control_plane_addr,
+            Some(std::net::SocketAddr::from(([127, 0, 0, 1], 7001)))
+        );
         let _ = std::fs::remove_file(path);
     }
 

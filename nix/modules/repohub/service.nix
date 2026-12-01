@@ -9,12 +9,14 @@ with lib; let
   tomlFormat = pkgs.formats.toml { };
   # Why: single TOML file is the server's only config source (no env vars),
   # mirroring `cache.nix`. Keys must match `repohub/src/config.rs`.
-  configFile = tomlFormat.generate "procurator-repohub.toml" {
+  configFile = tomlFormat.generate "procurator-repohub.toml" ({
     database_url = cfg.databaseUrl;
     bind_address = cfg.addr;
     domain = cfg.domain;
     repos_base_path = cfg.reposBasePath;
-  };
+  }
+  // optionalAttrs (cfg.controlPlaneAddr != null) { control_plane_addr = cfg.controlPlaneAddr; }
+  // optionalAttrs (cfg.workerAddrs != {}) { worker_addrs = cfg.workerAddrs; });
 in {
   options.services.procurator.repohub = {
     enable = mkEnableOption "Procurator Repohub git service";
@@ -55,6 +57,20 @@ in {
         Domain used to render SSH URLs for repositories
         (e.g. <user>@<domain>:<user>/<repo>.git).
       '';
+    };
+
+    controlPlaneAddr = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "127.0.0.1:7001";
+      description = "The control plane's Cap'n Proto address (its `addr`), read for the deployment pages. Null: no deployment pages.";
+    };
+
+    workerAddrs = mkOption {
+      type = types.attrsOf types.str;
+      default = {};
+      example = { worker-1 = "10.0.0.11:8080"; };
+      description = "Each worker's Cap'n Proto address (its listenAddr), for VM logs, which stay on the worker.";
     };
 
     reposBasePath = mkOption {

@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Run #{{ run.id }} - {{ path.repo }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+{% include "delivery/repo_nav.html" %}
+<div class="panel">
+    <h2>Run #{{ run.id }} <span class="pill {{ run.status }}">{{ run.status }}</span></h2>
+    <div class="stats">
+        <div class="stat"><div class="label">Commit</div><div class="value mono" title="{{ run.commit }}">{{ run.short }}</div><div class="sub path">{{ run.commit }}</div></div>
+        <div class="stat"><div class="label">Branch</div><div class="value mono">{{ run.ref_name }}</div><div class="sub">{% for tag in run.tags %}<span class="tag">{{ tag }}</span> {% endfor %}</div></div>
+        <div class="stat"><div class="label">Pusher</div><div class="value">{{ run.pusher }}</div><div class="sub">{{ run.created }}</div></div>
+        <div class="stat"><div class="label">Took</div><div class="value mono">{{ run.duration }}</div><div class="sub">queued {{ queued }}</div></div>
+    </div>
+</div>
+<div class="panel">
+    <h3>Checks</h3>
+    {% if detail.checks().is_empty() %}<p class="empty">Not evaluated yet.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>Check</th><th>System</th><th>Status</th><th>Outputs</th></tr></thead>
+        <tbody>
+        {% for check in detail.checks() %}
+        <tr>
+            <td class="mono">{{ check.attr() }}</td>
+            <td class="mono">{{ check.system() }}</td>
+            <td><span class="pill {{ check.status() }}">{{ check.status() }}</span></td>
+            <td>
+                {% for output in check.outputs() %}<div class="path">{{ output }}</div>{% endfor %}
+                {% if let Some(drv) = check.drv() %}<details><summary>derivation</summary><div class="path">{{ drv }}</div></details>{% endif %}
+            </td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</div>
+<div class="panel">
+    <h3>Cache uploads</h3>
+    {% if detail.pushes().is_empty() %}<p class="empty">Nothing uploaded.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>What</th><th>Cache</th><th>Paths</th><th>Result</th></tr></thead>
+        <tbody>
+        {% for push in detail.pushes() %}
+        <tr>
+            <td>{{ push.kind() }}</td>
+            <td class="mono">{{ push.cache() }}</td>
+            <td class="mono">{{ push.paths() }}</td>
+            <td>{% if let Some(error) = push.error() %}<span class="pill failed">failed</span> {{ error }}{% else %}<span class="pill ok">uploaded</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</div>
+<div class="panel">
+    <h3>Deploy</h3>
+    {% if let Some(deployment) = deployment %}
+    <p><span class="pill {{ deployment.state() }}">{{ deployment.state() }}</span>
+       {% if let Some(generation) = generation %}as generation <span class="mono">{{ generation }}</span>{% endif %}
+       {% if let Some(system) = deployment.system() %} · {{ system }} / {{ deployment.environment().unwrap_or("") }}{% endif %}</p>
+    <p class="path">{{ deployment.path() }}</p>
+    <table class="data">
+        <thead><tr><th>VM</th><th>Worker</th></tr></thead>
+        <tbody>{% for (vm, worker) in deployment.vms() %}<tr><td class="mono">{{ vm }}</td><td class="mono">{{ worker }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% else %}<p class="empty">This run deployed nothing.</p>{% endif %}
+</div>
+{% endblock %}

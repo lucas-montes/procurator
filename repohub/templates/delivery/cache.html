@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Cache - {{ path.repo }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+{% include "delivery/repo_nav.html" %}
+{% if let Some(note) = note %}<p class="note">{{ note }}</p>{% endif %}
+<p class="muted">Last {{ hours }} h · <a href="?hours=24">24 h</a> · <a href="?hours=168">7 d</a> · <a href="?hours=720">30 d</a>. The caches this repo's newest runs uploaded to; counts cover every client of the cache.</p>
+{% for cache in caches %}
+<div class="panel">
+    <h3>{{ cache.name }}</h3>
+    {% if let Some(error) = cache.error %}<p class="note">{{ error }}</p>{% else %}
+    <div class="stats">
+        <div class="stat"><div class="label">Hit rate</div><div class="value">{{ cache.hit_rate }}</div><div class="sub">{{ cache.hits }} hits, {{ cache.misses }} misses</div></div>
+        <div class="stat"><div class="label">Uploads</div><div class="value">{{ cache.uploads }}</div><div class="sub">{{ cache.upload_bytes }}</div></div>
+        <div class="stat"><div class="label">Buckets</div><div class="value mono">{{ cache.resolution }}</div></div>
+    </div>
+    <div class="chart" data-chart="{{ cache.chart }}"></div>
+    {% endif %}
+</div>
+{% endfor %}
+<div class="panel">
+    <h3>Uploads by run</h3>
+    {% if pushes.is_empty() %}<p class="empty">The newest runs uploaded nothing.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>Run</th><th>What</th><th>Cache</th><th>Paths</th><th>Error</th></tr></thead>
+        <tbody>{% for (run, kind, cache, paths, error) in pushes %}<tr><td><a href="{{ base }}/-/runs/{{ run }}">#{{ run }}</a></td><td>{{ kind }}</td><td class="mono">{{ cache }}</td><td class="mono">{{ paths }}</td><td>{{ error }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+</div>
+{% endblock %}
+{% block extra_js %}<script src="/assets/charts.js"></script>{% endblock %}

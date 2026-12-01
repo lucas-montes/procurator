@@ -29,6 +29,7 @@ pub struct GerritAppState {
 }
 
 impl GerritAppState {
+    #[must_use]
     pub fn new(db: Database) -> Self {
         Self { db }
     }
@@ -52,48 +53,43 @@ struct GerritChangeDetailTemplate {
     detail: ChangeDetailDto,
 }
 
+/// A 404 with `message`, boxed for `Result` errors.
+#[allow(
+    clippy::unnecessary_box_returns,
+    reason = "keeps the Err of `Result`s small (clippy::result_large_err)"
+)]
+fn not_found(message: String) -> Box<Response> {
+    Box::new((StatusCode::NOT_FOUND, message).into_response())
+}
+
 async fn resolve_repo_for_user_project(
     state: &GerritAppState,
     username: &str,
     project_name: &str,
     repo_name: &str,
-) -> Result<crate::adapters::shared::database::RepositoryRow, Response> {
-    let user = state.db.get_user_by_username(username).await.map_err(|_| {
-        (
-            StatusCode::NOT_FOUND,
-            format!("User '{}' not found", username),
-        )
-            .into_response()
-    })?;
+) -> Result<crate::adapters::shared::database::RepositoryRow, Box<Response>> {
+    let user = state
+        .db
+        .get_user_by_username(username)
+        .await
+        .map_err(|_| not_found(format!("User '{username}' not found")))?;
 
     let project = state
         .db
         .get_project(user.id(), project_name)
         .await
-        .map_err(|_| {
-            (
-                StatusCode::NOT_FOUND,
-                format!("Project '{}' not found", project_name),
-            )
-                .into_response()
-        })?;
+        .map_err(|_| not_found(format!("Project '{project_name}' not found")))?;
 
     state
         .db
         .get_repository(project.id(), repo_name)
         .await
-        .map_err(|_| {
-            (
-                StatusCode::NOT_FOUND,
-                format!("Repository '{}' not found", repo_name),
-            )
-                .into_response()
-        })
+        .map_err(|_| not_found(format!("Repository '{repo_name}' not found")))
 }
 
 fn parse_patch_kind(value: Option<&str>) -> PatchSetKind {
     match value {
-        Some("web") | Some("web_upload") => PatchSetKind::WebUpload,
+        Some("web" | "web_upload") => PatchSetKind::WebUpload,
         _ => PatchSetKind::RefUpload,
     }
 }
@@ -101,9 +97,8 @@ fn parse_patch_kind(value: Option<&str>) -> PatchSetKind {
 fn gen_change_key(owner_id: i64) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or_default();
-    format!("I{:x}{:x}", owner_id, nanos)
+        .map_or(0, |duration| duration.as_nanos());
+    format!("I{owner_id:x}{nanos:x}")
 }
 
 async fn load_change_dtos(
@@ -114,7 +109,7 @@ async fn load_change_dtos(
         .list_changes_by_repository(repository_id)
         .await
         .map(|changes| changes.into_iter().map(ChangeDto::from).collect())
-        .map_err(|error| format!("Failed to list changes: {}", error))
+        .map_err(|error| format!("Failed to list changes: {error}"))
 }
 
 async fn compute_submit_readiness(
@@ -124,17 +119,17 @@ async fn compute_submit_readiness(
     let change = review_repo
         .get_change(change_id)
         .await
-        .map_err(|error| format!("Change not found: {}", error))?;
+        .map_err(|error| format!("Change not found: {error}"))?;
 
     let policy = review_repo
         .get_policy_for_repository(change.repository_id())
         .await
-        .map_err(|error| format!("Failed to resolve policy: {}", error))?;
+        .map_err(|error| format!("Failed to resolve policy: {error}"))?;
 
     let approvals = review_repo
         .list_approvals(change_id)
         .await
-        .map_err(|error| format!("Failed to load approvals: {}", error))?;
+        .map_err(|error| format!("Failed to load approvals: {error}"))?;
 
     Ok(SubmitReadiness::evaluate(&policy, &approvals, true))
 }
@@ -147,7 +142,7 @@ async fn load_change_detail(
     let change = review_repo
         .get_change(change_id)
         .await
-        .map_err(|error| format!("Change not found: {}", error))?;
+        .map_err(|error| format!("Change not found: {error}"))?;
 
     if change.repository_id() != repository_id {
         return Err("Change does not belong to repository".to_string());
@@ -156,7 +151,7 @@ async fn load_change_detail(
     let approvals = review_repo
         .list_approvals(change_id)
         .await
-        .map_err(|error| format!("Failed to load approvals: {}", error))?;
+        .map_err(|error| format!("Failed to load approvals: {error}"))?;
 
     let readiness = compute_submit_readiness(review_repo, change_id).await?;
 
@@ -184,7 +179,7 @@ async fn create_change(
     let repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let owner = match state.db.get_user_by_username(&username).await {
@@ -192,7 +187,7 @@ async fn create_change(
         Err(error) => {
             return (
                 StatusCode::NOT_FOUND,
-                format!("Owner lookup failed: {}", error),
+                format!("Owner lookup failed: {error}"),
             )
                 .into_response();
         }
@@ -216,7 +211,7 @@ async fn create_change(
         Ok(change) => (StatusCode::CREATED, Json(change)).into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to create change: {}", error),
+            format!("Failed to create change: {error}"),
         )
             .into_response(),
     }
@@ -229,7 +224,7 @@ async fn list_changes(
     let repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -246,7 +241,7 @@ async fn changes_ui(
     let repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -271,7 +266,7 @@ async fn change_detail_ui(
     let repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -297,7 +292,7 @@ async fn upload_patch_set(
     let repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let (revision, uploader_username, kind) = req.into_raw();
@@ -307,7 +302,7 @@ async fn upload_patch_set(
         Err(error) => {
             return (
                 StatusCode::NOT_FOUND,
-                format!("Uploader lookup failed: {}", error),
+                format!("Uploader lookup failed: {error}"),
             )
                 .into_response();
         }
@@ -331,7 +326,7 @@ async fn upload_patch_set(
             .into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to upload patch set: {}", error),
+            format!("Failed to upload patch set: {error}"),
         )
             .into_response(),
     }
@@ -345,7 +340,7 @@ async fn vote_change(
     let repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let (reviewer_username, label, value) = req.into_raw();
@@ -354,7 +349,7 @@ async fn vote_change(
         Err(error) => {
             return (
                 StatusCode::NOT_FOUND,
-                format!("Reviewer lookup failed: {}", error),
+                format!("Reviewer lookup failed: {error}"),
             )
                 .into_response();
         }
@@ -367,9 +362,7 @@ async fn vote_change(
 
     match use_case.execute(input).await {
         Ok(()) => (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response(),
-        Err(error) => {
-            (StatusCode::BAD_REQUEST, format!("Vote rejected: {}", error)).into_response()
-        }
+        Err(error) => (StatusCode::BAD_REQUEST, format!("Vote rejected: {error}")).into_response(),
     }
 }
 
@@ -380,7 +373,7 @@ async fn submit_readiness(
     let _repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -397,7 +390,7 @@ async fn submit_change(
     let _repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -426,7 +419,7 @@ async fn submit_change(
             .into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to submit change: {}", error),
+            format!("Failed to submit change: {error}"),
         )
             .into_response(),
     }
@@ -439,7 +432,7 @@ async fn abandon_change(
     let _repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -454,7 +447,7 @@ async fn abandon_change(
             .into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to abandon change: {}", error),
+            format!("Failed to abandon change: {error}"),
         )
             .into_response(),
     }
@@ -467,7 +460,7 @@ async fn restore_change(
     let _repo =
         match resolve_repo_for_user_project(&state, &username, &project_name, &repo_name).await {
             Ok(repo) => repo,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
 
     let review_repo = SqliteReviewRepository::new(&state.db);
@@ -479,7 +472,7 @@ async fn restore_change(
             .into_response(),
         Err(error) => (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to restore change: {}", error),
+            format!("Failed to restore change: {error}"),
         )
             .into_response(),
     }

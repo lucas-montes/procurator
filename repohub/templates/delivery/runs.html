@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Runs - {{ path.repo }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+{% include "delivery/repo_nav.html" %}
+<div class="panel">
+    <h3>Run and queue time</h3>
+    <div class="chart" data-chart="{{ chart }}"></div>
+    <p class="note">Dashed lines: deploys of this repo.</p>
+</div>
+<div class="panel">
+    <h3>Runs</h3>
+    {% if rows.is_empty() %}<p class="empty">No runs yet. Push to the repo to start one.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>Run</th><th>Status</th><th>Branch</th><th>Commit</th><th>Tags</th><th>Pusher</th><th>Checks</th><th>Took</th><th>Pushed</th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+        <tr>
+            <td><a href="{{ base }}/-/runs/{{ row.id }}">#{{ row.id }}</a></td>
+            <td><span class="pill {{ row.status }}">{{ row.status }}</span></td>
+            <td class="mono">{{ row.ref_name }}</td>
+            <td class="mono" title="{{ row.commit }}">{{ row.short }}</td>
+            <td>{% for tag in row.tags %}<span class="tag">{{ tag }}</span> {% endfor %}</td>
+            <td>{{ row.pusher }}</td>
+            <td><div class="counts">{% for (status, count) in row.checks %}<span class="pill {{ status }}">{{ count }} {{ status }}</span>{% endfor %}</div></td>
+            <td class="mono">{{ row.duration }}</td>
+            <td class="mono">{{ row.created }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</div>
+{% endblock %}
+{% block extra_js %}<script src="/assets/charts.js"></script>{% endblock %}

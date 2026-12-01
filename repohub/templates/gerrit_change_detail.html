@@ -41,17 +41,17 @@
     <table style="width:100%; border-collapse: collapse; margin-top: 0.75rem;">
         <thead>
             <tr>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">User ID</th>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">Label</th>
-                <th style="text-align:left; border-bottom:1px solid #ddd; padding:0.5rem;">Value</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">User ID</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">Label</th>
+                <th style="text-align:left; border-bottom:1px solid var(--line); padding:0.5rem;">Value</th>
             </tr>
         </thead>
         <tbody>
             {% for approval in detail.approvals() %}
             <tr>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.user_id() }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.label() }}</td>
-                <td style="padding:0.5rem; border-bottom:1px solid #f0f0f0;">{{ approval.value() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ approval.user_id() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ approval.label() }}</td>
+                <td style="padding:0.5rem; border-bottom:1px solid var(--bg);">{{ approval.value() }}</td>
             </tr>
             {% endfor %}
         </tbody>

@@ -52,6 +52,9 @@ where
         }
     }
 
+    /// # Errors
+    ///
+    /// When the change or repository is unknown, the policy refuses it, or storage fails.
     pub async fn execute(&self, input: VoteOnChangeInput) -> Result<(), ReviewError> {
         let policy = self
             .policy_port

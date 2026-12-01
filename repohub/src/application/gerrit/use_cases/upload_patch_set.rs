@@ -49,6 +49,9 @@ where
         }
     }
 
+    /// # Errors
+    ///
+    /// When the change or repository is unknown, the policy refuses it, or storage fails.
     pub async fn execute(&self, input: UploadPatchSetInput) -> Result<(), ReviewError> {
         let change = self.query_port.get_change(input.change_id).await?;
 

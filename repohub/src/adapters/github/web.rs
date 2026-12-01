@@ -28,6 +28,7 @@ pub struct GithubAppState {
 }
 
 impl GithubAppState {
+    #[must_use]
     pub fn new(db: Database, config: &Config) -> Self {
         Self {
             db,
@@ -214,7 +215,7 @@ async fn index(State(state): State<GithubAppState>) -> impl IntoResponse {
             tracing::error!("Failed to list users: {}", e);
             HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Error",
-                description: format!("Failed to list users: {}", e).into(),
+                description: format!("Failed to list users: {e}").into(),
                 back_url: "/".into(),
             })
             .into_response()
@@ -226,11 +227,7 @@ async fn create_user(
     State(state): State<GithubAppState>,
     Json(req): Json<CreateUserRequest>,
 ) -> impl IntoResponse {
-    match state
-        .db
-        .create_user(&req.username(), req.email().as_deref())
-        .await
-    {
+    match state.db.create_user(req.username(), req.email()).await {
         Ok(id) => {
             tracing::info!(user_id = id, username = req.username(), "User created");
             (StatusCode::CREATED, Json(serde_json::json!({ "id": id }))).into_response()
@@ -239,7 +236,7 @@ async fn create_user(
             tracing::error!("Failed to create user: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create user: {}", e),
+                format!("Failed to create user: {e}"),
             )
                 .into_response()
         }
@@ -256,7 +253,7 @@ async fn user(
             tracing::error!("Failed to get user '{}': {}", username, e);
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -272,7 +269,7 @@ async fn user(
             tracing::error!("Failed to list projects for user '{}': {}", username, e);
             HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Error",
-                description: format!("Failed to list projects: {}", e).into(),
+                description: format!("Failed to list projects: {e}").into(),
                 back_url: "/".into(),
             })
             .into_response()
@@ -288,13 +285,13 @@ async fn create_project(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(e) => {
-            return (StatusCode::NOT_FOUND, format!("User not found: {}", e)).into_response();
+            return (StatusCode::NOT_FOUND, format!("User not found: {e}")).into_response();
         }
     };
 
     match state
         .db
-        .create_project(&req.name(), user.id(), req.description().as_deref())
+        .create_project(req.name(), user.id(), req.description())
         .await
     {
         Ok(id) => {
@@ -310,7 +307,7 @@ async fn create_project(
             tracing::error!("Failed to create project: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create project: {}", e),
+                format!("Failed to create project: {e}"),
             )
                 .into_response()
         }
@@ -327,7 +324,7 @@ async fn project(
             tracing::error!(username, project_name, %error, "Failed to get user");
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -340,8 +337,8 @@ async fn project(
             tracing::error!(username, project_name, %error, "Failed to get project");
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -361,8 +358,8 @@ async fn project(
             tracing::error!(username, project_name, %error, "Failed to list repositories");
             HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Error",
-                description: format!("Failed to list repositories: {}", error).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Failed to list repositories: {error}").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response()
         }
@@ -377,36 +374,36 @@ async fn create_repository(
     let user = match state.db.get_user_by_username(&username).await {
         Ok(user) => user,
         Err(e) => {
-            return (StatusCode::NOT_FOUND, format!("User not found: {}", e)).into_response();
+            return (StatusCode::NOT_FOUND, format!("User not found: {e}")).into_response();
         }
     };
 
     let project = match state.db.get_project(user.id(), &project_name).await {
         Ok(project) => project,
         Err(e) => {
-            return (StatusCode::NOT_FOUND, format!("Project not found: {}", e)).into_response();
+            return (StatusCode::NOT_FOUND, format!("Project not found: {e}")).into_response();
         }
     };
 
-    let git_url = match state.repo_service.create_or_clone_repository(
-        &username,
-        &req.name(),
-        req.git_url().as_deref(),
-    ) {
-        Ok(url) => url,
-        Err(e) => {
-            tracing::error!(error = ?e, "Failed to create/clone repository");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create repository: {}", e),
-            )
-                .into_response();
-        }
-    };
+    let git_url =
+        match state
+            .repo_service
+            .create_or_clone_repository(&username, req.name(), req.git_url())
+        {
+            Ok(url) => url,
+            Err(e) => {
+                tracing::error!(error = ?e, "Failed to create/clone repository");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to create repository: {e}"),
+                )
+                    .into_response();
+            }
+        };
 
     match state
         .db
-        .create_repository(project.id(), &req.name(), &git_url)
+        .create_repository(project.id(), req.name(), &git_url)
         .await
     {
         Ok(id) => {
@@ -422,7 +419,7 @@ async fn create_repository(
             tracing::error!("Failed to create repository: {}", e);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to create repository: {}", e),
+                format!("Failed to create repository: {e}"),
             )
                 .into_response()
         }
@@ -438,7 +435,7 @@ async fn configuration(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -450,8 +447,8 @@ async fn configuration(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -497,7 +494,7 @@ async fn testing(
     HtmlTemplate::new(NotImplementedTemplate {
 		feature: "E2E Testing & Monitoring",
 		description: "Define and run end-to-end tests across all services in this project. Monitor performance, measure service health, and validate integration points.".into(),
-		back_url: format!("/{}/{}", username, project).into(),
+		back_url: format!("/{username}/{project}").into(),
 	})
 }
 
@@ -510,7 +507,7 @@ async fn agents(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -522,8 +519,8 @@ async fn agents(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -592,7 +589,7 @@ async fn documentation(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -604,8 +601,8 @@ async fn documentation(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -662,6 +659,10 @@ async fn documentation(
     .into_response()
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the page's placeholder content, inline"
+)]
 async fn stats(
     State(state): State<GithubAppState>,
     Path((username, project_name)): Path<(String, String)>,
@@ -671,7 +672,7 @@ async fn stats(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -683,8 +684,8 @@ async fn stats(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -866,7 +867,7 @@ async fn milestones(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -878,8 +879,8 @@ async fn milestones(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -940,7 +941,7 @@ async fn builds(
     HtmlTemplate::new(NotImplementedTemplate {
 		feature: "Build Details",
 		description: "View build logs, status, and artifacts. This will integrate with the CI service to display build information.".into(),
-		back_url: format!("/{}/{}/{}", username, project, repo).into(),
+		back_url: format!("/{username}/{project}/{repo}").into(),
 	})
 }
 
@@ -953,7 +954,7 @@ async fn repo(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "User Not Found",
-                description: format!("User '{}' not found", username).into(),
+                description: format!("User '{username}' not found").into(),
                 back_url: "/".into(),
             })
             .into_response();
@@ -965,8 +966,8 @@ async fn repo(
         Err(_error) => {
             return HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Project Not Found",
-                description: format!("Project '{}' not found", project_name).into(),
-                back_url: format!("/{}", username).into(),
+                description: format!("Project '{project_name}' not found").into(),
+                back_url: format!("/{username}").into(),
             })
             .into_response();
         }
@@ -986,17 +987,26 @@ async fn repo(
             tracing::error!("Failed to get repository: {}", repo_name);
             HtmlTemplate::new(NotImplementedTemplate {
                 feature: "Repository Not Found",
-                description: format!("Repository '{}' not found", repo_name).into(),
-                back_url: format!("/{}/{}", username, project_name).into(),
+                description: format!("Repository '{repo_name}' not found").into(),
+                back_url: format!("/{username}/{project_name}").into(),
             })
             .into_response()
         }
     }
 }
 
+/// The shared design system (`ui/css/`), linked from `base.html`.
+async fn ui_css() -> impl IntoResponse {
+    (
+        [(axum::http::header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        ui::STYLESHEET,
+    )
+}
+
 pub fn routes() -> Router<GithubAppState> {
     Router::new()
         .route("/", get(index))
+        .route(ui::STYLESHEET_PATH, get(ui_css))
         .route("/users", post(create_user))
         .route("/{username}", get(user))
         .route("/{username}/projects", post(create_project))

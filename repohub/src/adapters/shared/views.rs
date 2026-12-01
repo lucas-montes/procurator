@@ -20,7 +20,7 @@ impl<T: Template> IntoResponse for HtmlTemplate<T> {
                 tracing::error!("Template error: {}", err);
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Template error: {}", err),
+                    format!("Template error: {err}"),
                 )
                     .into_response()
             }

@@ -1,0 +1,12 @@
+<div class="breadcrumb">
+    <a href="/{{ path.user }}">{{ path.user }}</a><span>/</span>
+    <a href="/{{ path.user }}/{{ path.project }}">{{ path.project }}</a><span>/</span>
+    <a href="{{ base }}">{{ path.repo }}</a>
+</div>
+<nav class="tabs">
+    <a href="{{ base }}/-/runs">Runs</a>
+    <a href="{{ base }}/-/deployments">Deployments</a>
+    <a href="{{ base }}/-/cache">Cache</a>
+    <a href="/{{ path.user }}/{{ path.project }}/-/map">Service map</a>
+    <a href="/{{ path.user }}/{{ path.project }}/-/insights">Insights</a>
+</nav>

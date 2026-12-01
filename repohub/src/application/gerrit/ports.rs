@@ -99,20 +99,20 @@ impl std::fmt::Display for ReviewError {
 impl std::error::Error for ReviewError {}
 
 pub trait ChangeCommandPort {
-    fn create_change<'a>(
-        &'a self,
+    fn create_change(
+        &self,
         change: Change,
         patch_set: PatchSet,
-    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a;
-    fn append_patch_set<'a>(
-        &'a self,
+    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + '_;
+    fn append_patch_set(
+        &self,
         patch_set: PatchSet,
-    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a;
-    fn save_vote<'a>(
-        &'a self,
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + '_;
+    fn save_vote(
+        &self,
         change_id: i64,
         vote: ApprovalRecord,
-    ) -> impl Future<Output = Result<(), ReviewError>> + Send + 'a;
+    ) -> impl Future<Output = Result<(), ReviewError>> + Send + '_;
     fn update_change_status<'a>(
         &'a self,
         change_id: i64,
@@ -121,25 +121,25 @@ pub trait ChangeCommandPort {
 }
 
 pub trait ChangeQueryPort {
-    fn get_change<'a>(
-        &'a self,
+    fn get_change(
+        &self,
         change_id: i64,
-    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + 'a;
-    fn list_changes_by_repository<'a>(
-        &'a self,
+    ) -> impl Future<Output = Result<Change, ReviewError>> + Send + '_;
+    fn list_changes_by_repository(
+        &self,
         repository_id: i64,
-    ) -> impl Future<Output = Result<Vec<ChangeSummary>, ReviewError>> + Send + 'a;
-    fn list_approvals<'a>(
-        &'a self,
+    ) -> impl Future<Output = Result<Vec<ChangeSummary>, ReviewError>> + Send + '_;
+    fn list_approvals(
+        &self,
         change_id: i64,
-    ) -> impl Future<Output = Result<Vec<ApprovalRecord>, ReviewError>> + Send + 'a;
+    ) -> impl Future<Output = Result<Vec<ApprovalRecord>, ReviewError>> + Send + '_;
 }
 
 pub trait PolicyPort {
-    fn get_policy_for_repository<'a>(
-        &'a self,
+    fn get_policy_for_repository(
+        &self,
         repository_id: i64,
-    ) -> impl Future<Output = Result<ReviewPolicy, ReviewError>> + Send + 'a;
+    ) -> impl Future<Output = Result<ReviewPolicy, ReviewError>> + Send + '_;
     fn validate_vote<'a>(
         &'a self,
         policy: &'a ReviewPolicy,

@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Insights - {{ project }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+    <a href="/{{ user }}">{{ user }}</a><span>/</span>
+    <a href="/{{ user }}/{{ project }}">{{ project }}</a><span>/</span><span>Insights</span>
+</div>
+{% if let Some(note) = note %}<p class="note">{{ note }}</p>{% endif %}
+<div class="panel">
+    <h3>Last 28 days</h3>
+    <table class="data">
+        <thead><tr><th>Group</th><th>Metric</th><th>Value</th><th></th></tr></thead>
+        <tbody>{% for m in metrics %}<tr><td class="muted">{{ m.group }}</td><td>{{ m.name }}</td><td class="mono">{{ m.value }}</td><td class="muted">{{ m.note }}</td></tr>{% endfor %}</tbody>
+    </table>
+    <p class="note">A deploy failed when, before the next one and within the configured window, a VM failed, a health check failed, the 5xx share passed the threshold, its VMs stayed pending past the grace period, or it rolled back to an older commit.</p>
+</div>
+<div class="panel">
+    <h3>Run and queue time</h3>
+    <div class="chart" data-chart="{{ chart }}"></div>
+    <p class="note">Dashed lines: deploys.</p>
+</div>
+{% endblock %}
+{% block extra_js %}<script src="/assets/charts.js"></script>{% endblock %}

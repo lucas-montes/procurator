@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}{{ service.name() }} - {{ path.repo }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+{% include "delivery/repo_nav.html" %}
+<div class="panel">
+    <h2>{{ service.name() }}</h2>
+    <div class="stats">
+        <div class="stat"><div class="label">Kind</div><div class="value">{{ service.kind() }}</div></div>
+        <div class="stat"><div class="label">Ports</div><div class="value mono">{% for (name, port) in service.ports() %}{{ name }}:{{ port }} {% endfor %}</div></div>
+        {% if let Some(vm) = vm %}
+        <div class="stat"><div class="label">Runs on</div><div class="value mono">{{ vm.id }} @ {{ vm.worker }}</div><div class="sub mono">{{ vm.ip }}, up {{ vm.uptime }}</div></div>
+        <div class="stat"><div class="label">VM</div><div class="value"><span class="pill {{ vm.status }}">{{ vm.status }}</span></div></div>
+        {% else %}
+        <div class="stat"><div class="label">Runs on</div><div class="value muted">not running here</div></div>
+        {% endif %}
+    </div>
+</div>
+<div class="panel">
+    <h3>Health check</h3>
+    {% if health.is_empty() %}
+    <p class="empty">{% if service.checked() %}No result yet.{% else %}The release declares no health check for it.{% endif %}</p>
+    {% else %}
+    <table class="data">
+        <thead><tr><th>Status</th><th>Checked</th><th>Failures in a row</th><th>Output</th></tr></thead>
+        <tbody>{% for (status, checked, failures, output, _service) in health %}<tr><td><span class="pill {{ status }}">{{ status }}</span></td><td class="mono">{{ checked }}</td><td class="mono">{{ failures }}</td><td class="mono">{{ output }}</td></tr>{% endfor %}</tbody>
+    </table>
+    {% endif %}
+</div>
+<div class="panel">
+    <h3>Last {{ hours }} h · <a href="?hours=1">1 h</a> · <a href="?hours=6">6 h</a> · <a href="?hours=24">24 h</a> · <a href="?hours=168">7 d</a></h3>
+    <div class="charts">
+        <div><h3>CPU (the VM)</h3><div class="chart" data-chart="{{ panels.cpu }}"></div></div>
+        <div><h3>Memory (the VM)</h3><div class="chart" data-chart="{{ panels.memory }}"></div></div>
+        <div><h3>Network (the VM)</h3><div class="chart" data-chart="{{ panels.network }}"></div></div>
+        <div><h3>Requests through the ingress</h3><div class="chart" data-chart="{{ panels.requests }}"></div></div>
+        <div><h3>Latency through the ingress</h3><div class="chart" data-chart="{{ panels.latency }}"></div></div>
+    </div>
+    <p class="note">Dashed lines: deploys. VM charts cover every service on the VM.</p>
+</div>
+<div class="panel">
+    <h3>Logs {% if all %}(every unit · <a href="?all=false">this service only</a>){% else %}(<a href="?all=true">every unit</a>){% endif %}</h3>
+    {% if let Some(note) = panels.logs_note %}<p class="note">{{ note }}</p>{% endif %}
+    {% if panels.logs.is_empty() %}<p class="empty">No lines.</p>{% else %}
+    <pre class="log">{% for line in panels.logs %}<span class="{{ line.tone }}"><span class="dim">{{ line.at }} {{ line.unit }}</span> {{ line.message }}</span>
+{% endfor %}</pre>
+    {% endif %}
+</div>
+{% endblock %}
+{% block extra_js %}<script src="/assets/charts.js"></script>{% endblock %}

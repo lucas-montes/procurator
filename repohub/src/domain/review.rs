@@ -54,6 +54,10 @@ pub enum PatchSetKind {
     WebUpload,
 }
 
+#[allow(
+    clippy::struct_field_names,
+    reason = "`change_key` is the Gerrit Change-Id, not a repeat of the type's name"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Change {
     id: i64,
@@ -263,6 +267,7 @@ pub struct ReviewPolicy {
 }
 
 impl ReviewPolicy {
+    #[must_use]
     pub fn gerrit_default() -> Self {
         Self {
             labels: vec![
@@ -295,6 +300,7 @@ impl ReviewPolicy {
         }
     }
 
+    #[must_use]
     pub fn label_definition(&self, name: &str) -> Option<&LabelDefinition> {
         self.labels
             .iter()
@@ -376,6 +382,7 @@ impl SubmitReadiness {
     pub fn into_raw(self) -> (bool, BTreeMap<String, bool>) {
         (self.ready, self.checks)
     }
+    #[must_use]
     pub fn evaluate(
         policy: &ReviewPolicy,
         approvals: &[ApprovalRecord],

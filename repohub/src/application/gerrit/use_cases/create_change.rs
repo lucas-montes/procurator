@@ -52,6 +52,9 @@ where
         Self { command_port }
     }
 
+    /// # Errors
+    ///
+    /// When the change or repository is unknown, the policy refuses it, or storage fails.
     pub async fn execute(&self, input: CreateChangeInput) -> Result<Change, ReviewError> {
         let change = Change::open(
             input.repository_id,

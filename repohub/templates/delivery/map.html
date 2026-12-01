@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Service map - {{ project }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+<div class="breadcrumb">
+    <a href="/{{ user }}">{{ user }}</a><span>/</span>
+    <a href="/{{ user }}/{{ project }}">{{ project }}</a><span>/</span><span>Service map</span>
+</div>
+<div class="panel map">
+    <h3>Services, what they depend on, and how they are now</h3>
+    {% if nodes.is_empty() %}<p class="empty">No release of this project declares services yet.</p>{% else %}
+    <svg viewBox="0 0 {{ width }} {{ height }}" role="img" aria-label="Service map">
+        <defs><marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"></path></marker></defs>
+        {% for edge in edges %}<path class="edge" d="{{ edge }}"></path>{% endfor %}
+        {% for node in nodes %}
+        <a href="/{{ user }}/{{ project }}/{{ node.repo().split('/').last().unwrap_or("") }}/-/services/{{ node.name() }}">
+            <g class="node {{ node.tone() }}">
+                <rect x="{{ node.x() }}" y="{{ node.y() }}" width="210" height="66"></rect>
+                <text x="{{ node.text_x() }}" y="{{ node.text_y() }}">{{ node.name() }}</text>
+                <text class="sub" x="{{ node.text_x() }}" y="{{ node.sub_y() }}">{{ node.placement() }}</text>
+                <text class="sub" x="{{ node.text_x() }}" y="{{ node.state_y() }}">{{ node.state() }}</text>
+            </g>
+        </a>
+        {% endfor %}
+    </svg>
+    <p class="note">Arrows point from a service to what it depends on (dependsOn). Observed traffic is not drawn yet.</p>
+    {% endif %}
+</div>
+{% if !missing.is_empty() %}
+<div class="panel">
+    <h3>Repos not on the map</h3>
+    <ul>{% for (repo, why) in missing %}<li><span class="mono">{{ repo }}</span>: {{ why }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{% endblock %}

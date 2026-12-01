@@ -48,7 +48,7 @@ impl AccessService {
         let Some(repo) = self.db.find_repository_by_owner(owner, name).await? else {
             return Ok(false);
         };
-        if parse_visibility(&repo.visibility()) == Visibility::Public {
+        if parse_visibility(repo.visibility()) == Visibility::Public {
             return Ok(true);
         }
         match user {
@@ -72,7 +72,7 @@ impl AccessService {
             .db
             .find_repository_by_owner(owner, name)
             .await?
-            .map(|repo| parse_visibility(&repo.visibility())))
+            .map(|repo| parse_visibility(repo.visibility())))
     }
 
     /// Make `owner/name` `visibility`.

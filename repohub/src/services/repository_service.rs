@@ -15,11 +15,11 @@ pub enum RepositoryError {
 impl fmt::Display for RepositoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RepositoryError::DirectoryCreation(e) => write!(f, "Failed to create directory: {}", e),
+            RepositoryError::DirectoryCreation(e) => write!(f, "Failed to create directory: {e}"),
             RepositoryError::BareRepoCreation(msg) => {
-                write!(f, "Failed to create bare repository: {}", msg)
+                write!(f, "Failed to create bare repository: {msg}")
             }
-            RepositoryError::CloneFailed(msg) => write!(f, "Failed to clone repository: {}", msg),
+            RepositoryError::CloneFailed(msg) => write!(f, "Failed to clone repository: {msg}"),
             RepositoryError::InvalidPath => write!(f, "Invalid repository path"),
         }
     }
@@ -40,6 +40,7 @@ pub struct RepositoryService {
 }
 
 impl RepositoryService {
+    #[must_use]
     pub fn new(config: &Config) -> Self {
         Self {
             repos_base_path: PathBuf::from(config.repos_base_path()),
@@ -48,6 +49,10 @@ impl RepositoryService {
     }
 
     /// Create a new bare repository or clone from a remote URL
+    ///
+    /// # Errors
+    ///
+    /// When the repository already exists, or git or the filesystem fails.
     pub fn create_or_clone_repository(
         &self,
         username: &str,

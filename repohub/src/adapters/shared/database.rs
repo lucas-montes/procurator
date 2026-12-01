@@ -19,10 +19,10 @@ pub enum DatabaseError {
 impl std::fmt::Display for DatabaseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DatabaseError::Connection(err) => write!(f, "Database connection error: {}", err),
-            DatabaseError::Query(err) => write!(f, "Database query error: {}", err),
-            DatabaseError::InvalidData(msg) => write!(f, "Invalid data: {}", msg),
-            DatabaseError::NotFound(msg) => write!(f, "Not found: {}", msg),
+            DatabaseError::Connection(err) => write!(f, "Database connection error: {err}"),
+            DatabaseError::Query(err) => write!(f, "Database query error: {err}"),
+            DatabaseError::InvalidData(msg) => write!(f, "Invalid data: {msg}"),
+            DatabaseError::NotFound(msg) => write!(f, "Not found: {msg}"),
         }
     }
 }
@@ -322,9 +322,12 @@ impl Deref for Database {
 }
 
 impl Database {
+    /// # Errors
+    ///
+    /// When the database cannot be opened or its tables created.
     pub async fn new(database_url: &str) -> Result<Self, DatabaseError> {
         let database_config = SqliteConnectOptions::from_str(database_url)
-            .map_err(|e| DatabaseError::Connection(e))?
+            .map_err(DatabaseError::Connection)?
             .create_if_missing(true);
 
         let pool = SqlitePool::connect_lazy_with(database_config);
@@ -336,24 +339,25 @@ impl Database {
         Ok(db)
     }
 
+    #[allow(clippy::too_many_lines, reason = "one statement per table, in order")]
     async fn initialize_tables(&self) -> Result<(), DatabaseError> {
         // Users table
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS users (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL UNIQUE,
                 email TEXT,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         // Projects table
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS projects (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 name TEXT NOT NULL,
@@ -363,14 +367,14 @@ impl Database {
                 FOREIGN KEY (owner_id) REFERENCES users(id),
                 UNIQUE(owner_id, name)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         // Repositories table
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS repositories (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 project_id INTEGER NOT NULL,
@@ -380,14 +384,14 @@ impl Database {
                 FOREIGN KEY (project_id) REFERENCES projects(id),
                 UNIQUE(project_id, name)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         // Project members table (for collaboration)
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS project_members (
                 project_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
@@ -397,7 +401,7 @@ impl Database {
                 FOREIGN KEY (project_id) REFERENCES projects(id),
                 FOREIGN KEY (user_id) REFERENCES users(id)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
@@ -421,7 +425,7 @@ impl Database {
 
         // Gerrit-like review changes
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS review_changes (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 repository_id INTEGER NOT NULL,
@@ -436,13 +440,13 @@ impl Database {
                 FOREIGN KEY (repository_id) REFERENCES repositories(id),
                 FOREIGN KEY (owner_user_id) REFERENCES users(id)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS review_patch_sets (
                 change_id INTEGER NOT NULL,
                 number INTEGER NOT NULL,
@@ -454,13 +458,13 @@ impl Database {
                 FOREIGN KEY (change_id) REFERENCES review_changes(id),
                 FOREIGN KEY (uploader_user_id) REFERENCES users(id)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS review_approvals (
                 change_id INTEGER NOT NULL,
                 user_id INTEGER NOT NULL,
@@ -471,13 +475,13 @@ impl Database {
                 FOREIGN KEY (change_id) REFERENCES review_changes(id),
                 FOREIGN KEY (user_id) REFERENCES users(id)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
 
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS review_policy_overrides (
                 scope_type TEXT NOT NULL,
                 scope_id INTEGER NOT NULL,
@@ -485,7 +489,7 @@ impl Database {
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (scope_type, scope_id)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
@@ -519,7 +523,7 @@ impl Database {
 
         // Why: only the SHA-256 of a token is stored, never the token itself.
         sqlx::query(
-            r#"
+            r"
             CREATE TABLE IF NOT EXISTS api_tokens (
                 token_hash TEXT PRIMARY KEY,
                 user_id INTEGER NOT NULL,
@@ -527,7 +531,7 @@ impl Database {
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (user_id) REFERENCES users(id)
             )
-            "#,
+            ",
         )
         .execute(&self.pool)
         .await?;
@@ -562,19 +566,49 @@ impl Database {
 
     /// The repository `repo_name` of the user `owner`, with its visibility.
     /// Why: on disk a repo lives at `<owner>/<name>`, so this is its identity.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn find_repository_by_owner(
         &self,
         owner: &str,
         repo_name: &str,
     ) -> Result<Option<RepositoryAccessRow>, DatabaseError> {
         Ok(sqlx::query_as::<_, RepositoryAccessRow>(
-            r#"
+            r"
             SELECT r.id AS repository_id, r.project_id, u.username AS owner, r.visibility
             FROM repositories r
             JOIN projects p ON p.id = r.project_id
             JOIN users u ON u.id = p.owner_id
             WHERE u.username = ? AND r.name = ?
-            "#,
+            ",
+        )
+        .bind(owner)
+        .bind(repo_name)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// The name of the project the repo `owner/repo_name` belongs to.
+    /// Why: links from outside repohub (the console) know the repo, not its
+    /// project.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
+    pub async fn project_of_repository(
+        &self,
+        owner: &str,
+        repo_name: &str,
+    ) -> Result<Option<String>, DatabaseError> {
+        Ok(sqlx::query_scalar(
+            r"
+            SELECT p.name FROM repositories r
+            JOIN projects p ON p.id = r.project_id
+            JOIN users u ON u.id = p.owner_id
+            WHERE u.username = ? AND r.name = ?
+            ",
         )
         .bind(owner)
         .bind(repo_name)
@@ -583,19 +617,23 @@ impl Database {
     }
 
     /// Whether the user `username` is a member of project `project_id`.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn is_project_member(
         &self,
         project_id: i64,
         username: &str,
     ) -> Result<bool, DatabaseError> {
         let found: i64 = sqlx::query_scalar(
-            r#"
+            r"
             SELECT EXISTS(
                 SELECT 1 FROM project_members m
                 JOIN users u ON u.id = m.user_id
                 WHERE m.project_id = ? AND u.username = ?
             )
-            "#,
+            ",
         )
         .bind(project_id)
         .bind(username)
@@ -605,6 +643,10 @@ impl Database {
     }
 
     /// Store a new API token for `user_id`, by its hash.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn create_api_token(
         &self,
         user_id: i64,
@@ -621,16 +663,20 @@ impl Database {
     }
 
     /// The username a token hash belongs to, if any.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn find_token_owner(
         &self,
         token_hash: &str,
     ) -> Result<Option<String>, DatabaseError> {
         Ok(sqlx::query_scalar(
-            r#"
+            r"
             SELECT u.username FROM api_tokens t
             JOIN users u ON u.id = t.user_id
             WHERE t.token_hash = ?
-            "#,
+            ",
         )
         .bind(token_hash)
         .fetch_optional(&self.pool)
@@ -638,6 +684,10 @@ impl Database {
     }
 
     /// Set a repository's visibility by its id.
+    ///
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn set_repository_visibility(
         &self,
         repository_id: i64,
@@ -658,16 +708,19 @@ impl Database {
 
     // ========== User Operations ==========
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn create_user(
         &self,
         username: &str,
         email: Option<&str>,
     ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
-            r#"
+            r"
             INSERT INTO users (username, email)
             VALUES (?, ?)
-            "#,
+            ",
         )
         .bind(username)
         .bind(email)
@@ -677,32 +730,38 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails, or no row matches.
     pub async fn get_user_by_username(&self, username: &str) -> Result<UserRow, DatabaseError> {
         sqlx::query_as::<_, UserRow>(
-            r#"
+            r"
             SELECT id, username, email, created_at
             FROM users
             WHERE username = ?
-            "#,
+            ",
         )
         .bind(username)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => {
-                DatabaseError::NotFound(format!("User '{}' not found", username))
+                DatabaseError::NotFound(format!("User '{username}' not found"))
             }
             e => DatabaseError::Query(e),
         })
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn list_users(&self) -> Result<Vec<UserRow>, DatabaseError> {
         sqlx::query_as::<_, UserRow>(
-            r#"
+            r"
             SELECT id, username, email, created_at
             FROM users
             ORDER BY username
-            "#,
+            ",
         )
         .fetch_all(&self.pool)
         .await
@@ -711,6 +770,9 @@ impl Database {
 
     // ========== Project Operations ==========
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn create_project(
         &self,
         name: &str,
@@ -718,10 +780,10 @@ impl Database {
         description: Option<&str>,
     ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
-            r#"
+            r"
             INSERT INTO projects (name, owner_id, description)
             VALUES (?, ?, ?)
-            "#,
+            ",
         )
         .bind(name)
         .bind(owner_id)
@@ -732,17 +794,20 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails, or no row matches.
     pub async fn get_project(
         &self,
         owner_id: i64,
         project_name: &str,
     ) -> Result<ProjectRow, DatabaseError> {
         sqlx::query_as::<_, ProjectRow>(
-            r#"
+            r"
             SELECT id, name, owner_id, description, created_at
             FROM projects
             WHERE owner_id = ? AND name = ?
-            "#,
+            ",
         )
         .bind(owner_id)
         .bind(project_name)
@@ -750,24 +815,26 @@ impl Database {
         .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => DatabaseError::NotFound(format!(
-                "Project '{}' not found for owner_id {}",
-                project_name, owner_id
+                "Project '{project_name}' not found for owner_id {owner_id}"
             )),
             e => DatabaseError::Query(e),
         })
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn list_projects_by_owner(
         &self,
         owner_id: i64,
     ) -> Result<Vec<ProjectRow>, DatabaseError> {
         sqlx::query_as::<_, ProjectRow>(
-            r#"
+            r"
             SELECT id, name, owner_id, description, created_at
             FROM projects
             WHERE owner_id = ?
             ORDER BY name
-            "#,
+            ",
         )
         .bind(owner_id)
         .fetch_all(&self.pool)
@@ -777,6 +844,9 @@ impl Database {
 
     // ========== Repository Operations ==========
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn create_repository(
         &self,
         project_id: i64,
@@ -784,10 +854,10 @@ impl Database {
         git_url: &str,
     ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
-            r#"
+            r"
             INSERT INTO repositories (project_id, name, git_url)
             VALUES (?, ?, ?)
-            "#,
+            ",
         )
         .bind(project_id)
         .bind(name)
@@ -798,17 +868,20 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails, or no row matches.
     pub async fn get_repository(
         &self,
         project_id: i64,
         repo_name: &str,
     ) -> Result<RepositoryRow, DatabaseError> {
         sqlx::query_as::<_, RepositoryRow>(
-            r#"
+            r"
             SELECT id, project_id, name, git_url, created_at
             FROM repositories
             WHERE project_id = ? AND name = ?
-            "#,
+            ",
         )
         .bind(project_id)
         .bind(repo_name)
@@ -816,46 +889,51 @@ impl Database {
         .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => DatabaseError::NotFound(format!(
-                "Repository '{}' not found in project_id {}",
-                repo_name, project_id
+                "Repository '{repo_name}' not found in project_id {project_id}"
             )),
             e => DatabaseError::Query(e),
         })
     }
 
+    /// # Errors
+    ///
+    /// When the query fails, or no row matches.
     pub async fn get_repository_by_id(
         &self,
         repository_id: i64,
     ) -> Result<RepositoryRow, DatabaseError> {
         sqlx::query_as::<_, RepositoryRow>(
-            r#"
+            r"
             SELECT id, project_id, name, git_url, created_at
             FROM repositories
             WHERE id = ?
-            "#,
+            ",
         )
         .bind(repository_id)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => {
-                DatabaseError::NotFound(format!("Repository with id {} not found", repository_id))
+                DatabaseError::NotFound(format!("Repository with id {repository_id} not found"))
             }
             e => DatabaseError::Query(e),
         })
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn list_repositories_by_project(
         &self,
         project_id: i64,
     ) -> Result<Vec<RepositoryRow>, DatabaseError> {
         sqlx::query_as::<_, RepositoryRow>(
-            r#"
+            r"
             SELECT id, project_id, name, git_url, created_at
             FROM repositories
             WHERE project_id = ?
             ORDER BY name
-            "#,
+            ",
         )
         .bind(project_id)
         .fetch_all(&self.pool)
@@ -865,6 +943,9 @@ impl Database {
 
     // ========== Project Members Operations ==========
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn add_project_member(
         &self,
         project_id: i64,
@@ -872,10 +953,10 @@ impl Database {
         role: &str,
     ) -> Result<(), DatabaseError> {
         sqlx::query(
-            r#"
+            r"
             INSERT INTO project_members (project_id, user_id, role)
             VALUES (?, ?, ?)
-            "#,
+            ",
         )
         .bind(project_id)
         .bind(user_id)
@@ -888,6 +969,10 @@ impl Database {
 
     // ========== Review Operations ==========
 
+    /// # Errors
+    ///
+    /// When the query fails.
+    #[allow(clippy::too_many_arguments, reason = "one argument per column")]
     pub async fn create_review_change(
         &self,
         repository_id: i64,
@@ -899,13 +984,13 @@ impl Database {
         current_patch_set: i32,
     ) -> Result<i64, DatabaseError> {
         let result = sqlx::query(
-            r#"
+            r"
             INSERT INTO review_changes (
                 repository_id, change_key, target_branch, subject,
                 owner_user_id, status, current_patch_set
             )
             VALUES (?, ?, ?, ?, ?, ?, ?)
-            "#,
+            ",
         )
         .bind(repository_id)
         .bind(change_key)
@@ -920,41 +1005,47 @@ impl Database {
         Ok(result.last_insert_rowid())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails, or no row matches.
     pub async fn get_review_change(
         &self,
         change_id: i64,
     ) -> Result<ReviewChangeRow, DatabaseError> {
         sqlx::query_as::<_, ReviewChangeRow>(
-            r#"
+            r"
             SELECT
                 id, repository_id, change_key, target_branch, subject,
                 owner_user_id, status, current_patch_set, created_at, updated_at
             FROM review_changes
             WHERE id = ?
-            "#,
+            ",
         )
         .bind(change_id)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| match e {
             sqlx::Error::RowNotFound => {
-                DatabaseError::NotFound(format!("Review change with id {} not found", change_id))
+                DatabaseError::NotFound(format!("Review change with id {change_id} not found"))
             }
             e => DatabaseError::Query(e),
         })
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn update_review_change_status(
         &self,
         change_id: i64,
         status: &str,
     ) -> Result<(), DatabaseError> {
         let result = sqlx::query(
-            r#"
+            r"
             UPDATE review_changes
             SET status = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
-            "#,
+            ",
         )
         .bind(status)
         .bind(change_id)
@@ -963,27 +1054,29 @@ impl Database {
 
         if result.rows_affected() == 0 {
             return Err(DatabaseError::NotFound(format!(
-                "Review change with id {} not found",
-                change_id
+                "Review change with id {change_id} not found"
             )));
         }
 
         Ok(())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn list_review_changes_by_repository(
         &self,
         repository_id: i64,
     ) -> Result<Vec<ReviewChangeRow>, DatabaseError> {
         sqlx::query_as::<_, ReviewChangeRow>(
-            r#"
+            r"
             SELECT
                 id, repository_id, change_key, target_branch, subject,
                 owner_user_id, status, current_patch_set, created_at, updated_at
             FROM review_changes
             WHERE repository_id = ?
             ORDER BY id DESC
-            "#,
+            ",
         )
         .bind(repository_id)
         .fetch_all(&self.pool)
@@ -991,6 +1084,9 @@ impl Database {
         .map_err(DatabaseError::Query)
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn append_review_patch_set(
         &self,
         change_id: i64,
@@ -1000,12 +1096,12 @@ impl Database {
         uploader_user_id: i64,
     ) -> Result<(), DatabaseError> {
         sqlx::query(
-            r#"
+            r"
             INSERT INTO review_patch_sets (
                 change_id, number, revision, kind, uploader_user_id
             )
             VALUES (?, ?, ?, ?, ?)
-            "#,
+            ",
         )
         .bind(change_id)
         .bind(number)
@@ -1016,11 +1112,11 @@ impl Database {
         .await?;
 
         sqlx::query(
-            r#"
+            r"
             UPDATE review_changes
             SET current_patch_set = ?, updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
-            "#,
+            ",
         )
         .bind(number)
         .bind(change_id)
@@ -1030,6 +1126,9 @@ impl Database {
         Ok(())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn upsert_review_approval(
         &self,
         change_id: i64,
@@ -1038,14 +1137,14 @@ impl Database {
         value: i32,
     ) -> Result<(), DatabaseError> {
         sqlx::query(
-            r#"
+            r"
             INSERT INTO review_approvals (change_id, user_id, label, value)
             VALUES (?, ?, ?, ?)
             ON CONFLICT(change_id, user_id, label)
             DO UPDATE SET
                 value = excluded.value,
                 updated_at = CURRENT_TIMESTAMP
-            "#,
+            ",
         )
         .bind(change_id)
         .bind(user_id)
@@ -1057,17 +1156,20 @@ impl Database {
         Ok(())
     }
 
+    /// # Errors
+    ///
+    /// When the query fails.
     pub async fn list_review_approvals(
         &self,
         change_id: i64,
     ) -> Result<Vec<ReviewApprovalRow>, DatabaseError> {
         sqlx::query_as::<_, ReviewApprovalRow>(
-            r#"
+            r"
             SELECT user_id, label, value
             FROM review_approvals
             WHERE change_id = ?
             ORDER BY label, user_id
-            "#,
+            ",
         )
         .bind(change_id)
         .fetch_all(&self.pool)
@@ -1075,17 +1177,20 @@ impl Database {
         .map_err(DatabaseError::Query)
     }
 
+    /// # Errors
+    ///
+    /// When the query fails, or no row matches.
     pub async fn get_review_policy_override(
         &self,
         scope_type: &str,
         scope_id: i64,
     ) -> Result<Option<ReviewPolicyOverrideRow>, DatabaseError> {
         sqlx::query_as::<_, ReviewPolicyOverrideRow>(
-            r#"
+            r"
             SELECT policy_json
             FROM review_policy_overrides
             WHERE scope_type = ? AND scope_id = ?
-            "#,
+            ",
         )
         .bind(scope_type)
         .bind(scope_id)

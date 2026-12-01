@@ -12,8 +12,8 @@
 
     .palette {
         width: 250px;
-        background: #f6f8fa;
-        border-right: 1px solid #e1e4e8;
+        background: var(--bg);
+        border-right: 1px solid var(--line);
         padding: 20px;
         overflow-y: auto;
     }
@@ -22,12 +22,12 @@
         flex: 1;
         display: flex;
         flex-direction: column;
-        background: #fafbfc;
+        background: var(--bg);
     }
 
     .canvas-toolbar {
-        background: white;
-        border-bottom: 1px solid #e1e4e8;
+        background: var(--panel);
+        border-bottom: 1px solid var(--line);
         padding: 10px 20px;
         display: flex;
         justify-content: space-between;
@@ -37,13 +37,13 @@
     .canvas-wrapper {
         flex: 1;
         position: relative;
-        background: white;
+        background: var(--panel);
     }
 
     #cy {
         width: 100%;
         height: 100%;
-        background: #ffffff;
+        background: var(--panel);
         background-image:
             linear-gradient(rgba(0,0,0,.03) 1px, transparent 1px),
             linear-gradient(90deg, rgba(0,0,0,.03) 1px, transparent 1px);
@@ -52,8 +52,8 @@
 
     .properties-panel {
         width: 350px;
-        background: white;
-        border-left: 1px solid #e1e4e8;
+        background: var(--panel);
+        border-left: 1px solid var(--line);
         padding: 20px;
         overflow-y: auto;
         display: none;
@@ -71,14 +71,14 @@
         font-size: 14px;
         font-weight: 600;
         margin-bottom: 10px;
-        color: #24292e;
+        color: var(--ink);
         text-transform: uppercase;
         letter-spacing: 0.5px;
     }
 
     .palette-item {
-        background: white;
-        border: 1px solid #e1e4e8;
+        background: var(--panel);
+        border: 1px solid var(--line);
         border-radius: 6px;
         padding: 10px;
         margin-bottom: 8px;
@@ -90,7 +90,7 @@
     }
 
     .palette-item:hover {
-        border-color: #0366d6;
+        border-color: var(--accent);
         box-shadow: 0 1px 3px rgba(0,0,0,0.1);
     }
 
@@ -106,8 +106,8 @@
     .btn {
         padding: 8px 16px;
         border-radius: 6px;
-        border: 1px solid #e1e4e8;
-        background: white;
+        border: 1px solid var(--line);
+        background: var(--panel);
         cursor: pointer;
         font-size: 14px;
         font-weight: 500;
@@ -115,17 +115,17 @@
     }
 
     .btn:hover {
-        background: #f6f8fa;
+        background: var(--bg);
     }
 
     .btn-primary {
-        background: #0366d6;
-        color: white;
-        border-color: #0366d6;
+        background: var(--accent);
+        color: var(--panel);
+        border-color: var(--accent);
     }
 
     .btn-primary:hover {
-        background: #0256c7;
+        background: var(--accent);
     }
 
     .form-group {
@@ -137,7 +137,7 @@
         font-size: 13px;
         font-weight: 600;
         margin-bottom: 5px;
-        color: #24292e;
+        color: var(--ink);
     }
 
     .form-group input,
@@ -145,7 +145,7 @@
     .form-group textarea {
         width: 100%;
         padding: 8px;
-        border: 1px solid #e1e4e8;
+        border: 1px solid var(--line);
         border-radius: 6px;
         font-size: 13px;
     }
@@ -161,7 +161,7 @@
     }
 
     .breadcrumb a {
-        color: #0366d6;
+        color: var(--accent);
         text-decoration: none;
     }
 
@@ -178,7 +178,7 @@
     </div>
 
     <h1>Infrastructure Configuration</h1>
-    <p style="color: #586069; margin-bottom: 20px;">
+    <p style="color: var(--muted); margin-bottom: 20px;">
         Design your deployment architecture by adding services, databases, and configuring connections.
     </p>
 </div>
@@ -297,17 +297,17 @@
                         'width': 80,
                         'height': 80,
                         'font-size': '12px',
-                        'color': '#333',
+                        'color': 'var(--ink)',
                         'text-wrap': 'wrap',
                         'text-max-width': '70px',
                         'border-width': 2,
-                        'border-color': '#e1e4e8'
+                        'border-color': 'var(--line)'
                     }
                 },
                 {
                     selector: 'node:selected',
                     style: {
-                        'border-color': '#0366d6',
+                        'border-color': 'var(--accent)',
                         'border-width': 3
                     }
                 },
@@ -315,8 +315,8 @@
                     selector: 'edge',
                     style: {
                         'width': 2,
-                        'line-color': '#ccc',
-                        'target-arrow-color': '#ccc',
+                        'line-color': 'var(--line)',
+                        'target-arrow-color': 'var(--line)',
                         'target-arrow-shape': 'triangle',
                         'curve-style': 'bezier'
                     }
@@ -364,7 +364,7 @@
         switch(type) {
             case 'service':
                 label = `Service ${nodeCounter}`;
-                color = '#e3f2fd';
+                color = 'var(--cached-soft)';
                 data = {
                     type: 'service',
                     subtype: subtype,
@@ -376,7 +376,7 @@
                 break;
             case 'database':
                 label = subtype.toUpperCase();
-                color = '#f3e5f5';
+                color = 'var(--cached-soft)';
                 data = {
                     type: 'database',
                     dbType: subtype,
@@ -387,7 +387,7 @@
                 break;
             case 'proxy':
                 label = subtype;
-                color = '#fff3e0';
+                color = 'var(--pend-soft)';
                 data = {
                     type: 'proxy',
                     proxyType: subtype,
@@ -397,7 +397,7 @@
                 break;
             case 'machine':
                 label = `${subtype} machine`;
-                color = '#e8f5e9';
+                color = 'var(--ok-soft)';
                 data = {
                     type: 'machine',
                     environment: subtype,
@@ -547,7 +547,7 @@
         html += `
             <div class="form-group">
                 <button class="btn btn-primary" id="btn-apply-props">Apply Changes</button>
-                <button class="btn" id="btn-delete-node" style="margin-top: 10px; width: 100%; background: #d73a49; color: white; border-color: #d73a49;">Delete Node</button>
+                <button class="btn" id="btn-delete-node" style="margin-top: 10px; width: 100%; background: var(--bad); color: var(--panel); border-color: var(--bad);">Delete Node</button>
             </div>
         `;
 

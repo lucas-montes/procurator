@@ -7,7 +7,7 @@
     .progress {
         width: 100%;
         height: 10px;
-        background: #eaeef2;
+        background: var(--line);
         border-radius: 999px;
         overflow: hidden;
         margin-top: 0.5rem;
@@ -15,7 +15,7 @@
 
     .progress-fill {
         height: 100%;
-        background: #2da44e;
+        background: var(--ok);
         border-radius: 999px;
     }
 
@@ -26,8 +26,8 @@
         border-radius: 999px;
         font-size: 0.75rem;
         font-weight: 600;
-        background: #fff8c5;
-        color: #9a6700;
+        background: var(--pend-soft);
+        color: var(--pend);
     }
 
     .table {
@@ -39,13 +39,13 @@
     .table th {
         text-align: left;
         padding: 0.75rem 0.5rem;
-        color: #57606a;
-        border-bottom: 1px solid #d0d7de;
+        color: var(--muted);
+        border-bottom: 1px solid var(--line);
     }
 
     .table td {
         padding: 0.75rem 0.5rem;
-        border-bottom: 1px solid #eaeef2;
+        border-bottom: 1px solid var(--line);
     }
 </style>
 

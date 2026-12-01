@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Deployments - {{ path.repo }} - Repohub{% endblock %}
+{% block extra_css %}{% include "delivery/layout_head.html" %}{% endblock %}
+{% block content %}
+{% include "delivery/repo_nav.html" %}
+{% if let Some(note) = note %}<p class="note">{{ note }}</p>{% endif %}
+<div class="panel">
+    <h3>Now</h3>
+    {% if let Some((generation, run, commit, intent)) = active %}
+    <p>Generation <span class="mono">{{ generation }}</span> from <a href="{{ base }}/-/runs/{{ run }}">run #{{ run }}</a>, commit <span class="mono" title="{{ commit }}">{{ commit }}</span></p>
+    <p class="path">{{ intent }}</p>
+    <table class="data">
+        <thead><tr><th>VM</th><th>Worker</th><th>State</th><th>IP</th><th>Up</th><th>Health</th><th>Requests</th></tr></thead>
+        <tbody>
+        {% for vm in vms %}
+        <tr>
+            <td class="mono">{{ vm.id }}</td>
+            <td class="mono">{{ vm.worker }}</td>
+            <td><span class="pill {{ vm.status }}">{{ vm.status }}</span></td>
+            <td class="mono">{{ vm.ip }}</td>
+            <td class="mono">{{ vm.uptime }}</td>
+            <td><div class="counts">{% for (service, status) in vm.health %}<span class="pill {{ status }}">{{ service }}</span>{% endfor %}</div></td>
+            <td class="mono">{{ vm.requests }} req{% if vm.errors > 0 %} · <span class="pill bad">{{ vm.errors }} 5xx</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% else %}<p class="empty">The cluster isn't running this repo's deploy now.</p>{% endif %}
+</div>
+{% if !services.is_empty() %}
+<div class="panel">
+    <h3>Services</h3>
+    <table class="data">
+        <thead><tr><th>Service</th><th>Kind</th><th>VM</th><th>Ports</th><th>Health check</th></tr></thead>
+        <tbody>
+        {% for service in services %}
+        <tr>
+            <td><a href="{{ base }}/-/services/{{ service.name() }}">{{ service.name() }}</a></td>
+            <td>{{ service.kind() }}</td>
+            <td class="mono">{{ service.vm().unwrap_or("–") }}</td>
+            <td class="mono">{% for (name, port) in service.ports() %}{{ name }}:{{ port }} {% endfor %}</td>
+            <td>{% if service.checked() %}declared{% else %}<span class="muted">none</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+<div class="panel">
+    <h3>Generations</h3>
+    {% if generations.is_empty() %}<p class="empty">None recorded.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>Generation</th><th>Run</th><th>Commit</th><th>Published</th><th>Release</th></tr></thead>
+        <tbody>
+        {% for g in generations %}
+        <tr><td class="mono">{{ g.generation }}</td><td><a href="{{ base }}/-/runs/{{ g.run }}">#{{ g.run }}</a></td><td class="mono">{{ g.commit }}</td><td class="mono">{{ g.at }}</td><td class="path">{{ g.intent }}</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</div>
+<div class="panel">
+    <h3>Deliveries from the CI</h3>
+    {% if deployments.is_empty() %}<p class="empty">No run sent a deployment.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>Run</th><th>State</th><th>System</th><th>VMs</th></tr></thead>
+        <tbody>
+        {% for d in deployments %}
+        <tr>
+            <td><a href="{{ base }}/-/runs/{{ d.run() }}">#{{ d.run() }}</a></td>
+            <td><span class="pill {{ d.state() }}">{{ d.state() }}</span></td>
+            <td>{% if let Some(system) = d.system() %}{{ system }} / {{ d.environment().unwrap_or("") }}{% else %}<span class="muted">format 1</span>{% endif %}</td>
+            <td class="mono">{% for (vm, worker) in d.vms() %}{{ vm }}@{{ worker }} {% endfor %}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</div>
+<div class="panel">
+    <h3>Events (7 days)</h3>
+    {% if events.is_empty() %}<p class="empty">Nothing happened to these VMs.</p>{% else %}
+    <table class="data">
+        <thead><tr><th>When</th><th>What</th><th>VM</th><th>Worker</th><th>Detail</th></tr></thead>
+        <tbody>
+        {% for e in events %}<tr><td class="mono">{{ e.at }}</td><td>{{ e.kind }}</td><td class="mono">{{ e.vm }}</td><td class="mono">{{ e.worker }}</td><td>{{ e.detail }}</td></tr>{% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</div>
+{% endblock %}
