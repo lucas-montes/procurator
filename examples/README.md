@@ -7,18 +7,17 @@ directory is Procurator's own lib, modules and tests.
 
 | Example | What it is for | Status |
 |---------|----------------|--------|
-| [`hello-python/`](hello-python/) | Trying the whole loop today: repohub, cache, CI, a format 1 deploy, the console; see its "The whole loop on your machine" | Works on the `cargo run` monolith (the VM boots only on the dev cluster) |
+| [`python-server/`](python-server/) | Trying the whole loop today: repohub, cache, CI, a format 1 deploy, the console; see its "The whole loop on your machine" | Works on the `cargo run` monolith (the VM boots only on the dev cluster) |
 | [`python-workload/`](python-workload/) | Testing the worker and its proxy: an opencode VM to create by RPC or boot by hand | Works |
-| [`shop/`](shop/) | Trying the system model (`mkSystem`): a Python API + worker + migration, postgres, redis, from one definition | Experimental |
 
-Start with `hello-python` unless you are working on the worker
-(`python-workload`) or the system model (`shop`).
+Start with `python-server` unless you are working on the worker
+(`python-workload`).
 
 ## Common to all
 
 - Each flake takes `procurator` as an input and uses `procurator.libs.<system>`
   (`mkVm`, `deployment`, `mkSystem`). `python-workload` and `shop` point at
-  this checkout (`path:../..`); `hello-python` points at GitHub so a pushed
+  this checkout (`path:../..`); `python-server` points at GitHub so a pushed
   copy passes CI, and takes `--override-input procurator path:../..` to use
   this checkout.
 - VMs run under cloud-hypervisor. Booting one by hand with a network
