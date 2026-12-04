@@ -181,7 +181,6 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         _: commands::worker_capnp::worker::ListVmsParams<F::BackendConfig>,
         mut response: commands::worker_capnp::worker::ListVmsResults<F::BackendConfig>,
     ) -> capnp::capability::Promise<(), capnp::Error> {
-        warn!("list_vms RPC called");
         let state = self.state.clone();
         let worker_id = self.listen_addr.to_string();
         logged("listVms", self.peer, async move {
@@ -423,6 +422,8 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
             let mut worker = response.get().init_data();
             worker.set_id(&worker_id);
 
+            //TODO: if we iterate over all of them, maybe we want to do it in parallel, avoid using an async fn if not necessary to get the health,
+            // and return the health of all of them, otherwise if we see one is_err we can just break the loop
             let mut healthy = true;
             for handle in data.values() {
                 if handle.health().await.is_err() {
