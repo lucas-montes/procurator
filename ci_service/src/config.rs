@@ -7,7 +7,7 @@ use crate::domain::access::HookToken;
 
 /// All knobs for the CI service. See `nix/modules/ci-service.nix` for NixOS wiring.
 /// Built from [`FileConfig`] so IO and validation stay out of deserialization.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Config {
     /// Database connection URL (e.g. `sqlite:///var/lib/procurator-ci/ci.db`).
     database_url: String,

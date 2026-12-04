@@ -60,7 +60,7 @@ The user, 2026-12-01: test the whole flow by hand, from push to deployment, and 
 - [ ] T05: `Deployment lands` (status:todo)
   - Steps:
     - Console: generation 1 at the commit, VM `all` desired on `worker-1`, then running (`/placement`).
-    - Worker-1 (host): log `/tmp/procurator-dev-worker.log`; it boots the VM from the host store, where the CI built it.
+    - Worker-1 (host): log `/tmp/procurator-dev/worker/worker.log`; it boots the VM from the host store, where the CI built it.
     - The same release with `worker = "worker-2"` (then worker-3): it substitutes from `http://10.0.2.2:8081/public` (ssh `-p 2224 root@127.0.0.1`, password `dev`), boots, answers on `127.0.0.1:18102` (`18103`).
     - Ingress: `curl -H 'Host: api.prod.shop.apps.local' http://127.0.0.1:18101/health`.
   - Expected: health answers ok; time from run passed to VM running is noted.

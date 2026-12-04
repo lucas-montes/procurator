@@ -1,5 +1,5 @@
-# The console for local runs with worker-1 on this machine (dev/worker.json)
-# and the QEMU workers worker-2 and worker-3.
+# The console for local runs with worker-0 on this machine (dev/worker.json)
+# and the QEMU workers worker-1 to worker-3.
 #
 #   nix develop -c cargo run -p console -- dev/console.toml
 #   then open http://127.0.0.1:8095
@@ -45,16 +45,24 @@ service = "control_plane"
 kind = "file"
 path = "/tmp/procurator-dev-monolith.log"
 
-# The worker on this machine. dev/worker.json logs to this file.
+# The worker on this machine: `nix run .#dev-worker-host` copies its
+# stdout to this file.
+[[sources]]
+name = "worker-0"
+service = "worker:worker-0"
+kind = "file"
+path = "/tmp/procurator-dev/worker/worker.log"
+
+# The QEMU workers next to it (`nix run .#dev-worker-<n>`, n = 1..3): each VM's
+# systemd-journal-gatewayd, forwarded to localhost:19530+n. A worker that
+# isn't running is shown as never seen; the console keeps retrying.
 [[sources]]
 name = "worker-1"
 service = "worker:worker-1"
-kind = "file"
-path = "/tmp/procurator-dev-worker.log"
+kind = "journal_gateway"
+url = "http://127.0.0.1:19531"
+unit = "procurator-worker.service"
 
-# The QEMU workers next to it (`nix run .#dev-worker-2`, `-3`): each VM's
-# systemd-journal-gatewayd, forwarded to localhost:19530+n. A worker that
-# isn't running is shown as never seen; the console keeps retrying.
 [[sources]]
 name = "worker-2"
 service = "worker:worker-2"

@@ -32,15 +32,14 @@ in {
   # Read more about https://nixos.org/manual/nixos/stable/index.html#sec-writing-modules
   imports = [
     ./worker
-    ./cluster.nix
     ./control-plane.nix
     ./console.nix
-    ./journal-gateway.nix
-    ./ci-service.nix
-    ./ci-builder.nix
+
+    ./ci.nix
+    ./builder.nix
     ./cache.nix
     ./repohub
-    ./procurator.nix
+
   ];
 
   config = mkIf cfg.enable {

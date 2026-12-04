@@ -1,12 +1,12 @@
 {
-  "rpc_listen_addr": "127.0.0.1:7101",
-  "ingress": { "listen_addr": "127.0.0.1:18101", "domain": "apps.local" },
+  "rpc_listen_addr": "127.0.0.1:7100",
+  "ingress": { "listen_addr": "127.0.0.1:18100", "domain": "apps.local" },
   "health_tick_millis": 1000,
-  "worker_id": "worker-1",
+  "worker_id": "worker-0",
   "master_addr": "127.0.0.1:7001",
   "poll_interval_millis": 2000,
   "heartbeat_interval_millis": 5000,
-  "log": { "format": "json", "file": { "path": "/tmp/procurator-dev-worker.log" } },
+  "log": { "format": "json" },
   "proxy": {
     "public_listen_addr": "127.0.0.1:8443",
     "tls_cert_path": "worker/tests/data/dev-tls/server.crt",

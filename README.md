@@ -70,7 +70,7 @@ nix flake check                 # Nix eval tests (and VM tests with KVM)
 
 ## Trying it
 
-Start with [`examples/`](examples/README.md): `hello-python` for the build → check → deploy loop, `python-workload` for the worker.
+Start with [`examples/`](examples/README.md): `python-server` for the build → check → deploy loop, `python-workload` for the worker.
 
 ### The monolith with `cargo run`
 
@@ -85,7 +85,7 @@ nix develop -c cargo run -- --config dev/procurator.toml
 | repohub | http://127.0.0.1:8083 | Web UI and JSON API for users, projects and repos. Creating a repo runs `git init --bare` in `/tmp/procurator-dev/git/<user>/<repo>.git`. Owns API tokens and repo visibility. |
 | CI | http://127.0.0.1:8082 | `POST /api/runs` queues a run. The CI clones the commit, evaluates `checks` with `nix-eval-jobs`, builds them, then pushes the outputs to the cache. Run reads ask repohub who may see the repo. |
 | cache | http://127.0.0.1:8081/public | A Nix binary cache (`public`: anyone reads, a write token uploads), signed with the dev key in `cache/`. Admin token: `dev-admin-token`. |
-| control plane | 127.0.0.1:7001 | Cap'n Proto, not HTTP; you can't curl it. Workers poll it for desired state. A passing run of a flake with `procuratorDeployment` publishes the next generation here. For a worker (`dev/worker.json`, as root) and the console (`dev/console.toml`) next to it, follow [hello-python's "The whole loop on your machine"](examples/hello-python/README.md#the-whole-loop-on-your-machine). |
+| control plane | 127.0.0.1:7001 | Cap'n Proto, not HTTP; you can't curl it. Workers poll it for desired state. A passing run of a flake with `procuratorDeployment` publishes the next generation here. For a worker (`dev/worker.json`, as root) and the console (`dev/console.toml`) next to it, follow [python-server's "The whole loop on your machine"](examples/python-server/README.md#the-whole-loop-on-your-machine). |
 
 There's no git server and no hook locally. You push to the bare repo by path and queue the run yourself, which is the request the hook would send. State lives in `/tmp/procurator-dev`, `/tmp/procurator-dev-ci.db`, `/tmp/procurator-dev-repohub.db` and `/tmp/procurator-dev-ci.netrc`; delete them to start over.
 
@@ -229,7 +229,7 @@ These VMs are for testing only, not part of Procurator. Each stands in for a rem
 | `dev-worker-2` | 2 | 3 GiB | 15 GiB |
 | `dev-worker-3` | 4 | 6 GiB | 40 GiB |
 
-`worker-1` is usually the worker on your host (`dev/worker.json`, root and `br0`, see below), with the same API and ingress ports as `dev-worker-1`, its no-root stand-in. Run one or the other. The console reads the host's worker-1 and the QEMU worker-2 and worker-3 with `dev/console.toml`, and all three in QEMU with `dev/console-qemu.toml`.
+The worker on your host is `worker-0` (`dev/worker.json`, root and `br0`, see below) on the n = 0 ports: API 7100, ingress 18100. It runs next to the QEMU workers. `dev/console.toml` reads all four: worker-0 from its log file, worker-1 to worker-3 through their journal gateways.
 
 Worker `n` forwards these ports to localhost:
 
@@ -241,7 +241,7 @@ Worker `n` forwards these ports to localhost:
 | 7100+n | 7101 | 7102 | 7103 | its Cap'n Proto API (VM logs for repohub, `worker_addrs` in `dev/repohub.toml`); loopback only |
 | 2222+n | 2223 | 2224 | 2225 | ssh as `root`, password `dev` |
 
-Its state is under `~/.local/state/procurator/`: the disk `dev-worker-<n>.qcow2` and QEMU's scratch directory `dev-worker-<n>/`, which holds the store image rebuilt each boot. The full loop is in [hello-python's "The whole loop on your machine"](examples/hello-python/README.md#the-whole-loop-on-your-machine).
+Its state is under `~/.local/state/procurator/`: the disk `dev-worker-<n>.qcow2` and QEMU's scratch directory `dev-worker-<n>/`, which holds the store image rebuilt each boot. The full loop is in [python-server's "The whole loop on your machine"](examples/python-server/README.md#the-whole-loop-on-your-machine).
 
 ### The worker
 
@@ -257,7 +257,7 @@ nix run .#worker-test -- create
 nix run .#worker-test -- delete --id <vm-id>
 ```
 
-`worker-test` defaults to `--addr 127.0.0.1:7101` (the API in `dev/worker.json`) and accepts extra inline flags for `create` (kernel, initramfs, disk, cmdline, cpu, memory, console, serial).
+`worker-test` defaults to `--addr 127.0.0.1:7100` (the API in `dev/worker.json`) and accepts extra inline flags for `create` (kernel, initramfs, disk, cmdline, cpu, memory, console, serial).
 
 ### The worker's subdomain proxy
 

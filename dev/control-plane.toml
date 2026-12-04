@@ -20,9 +20,13 @@ keep_secs = 604800      # 7 days
 resolution_secs = 3600
 keep_secs = 7776000     # 90 days
 
-# The examples deploy to worker-1: the worker on the host (dev/worker.json)
-# or its QEMU stand-in. worker-2 and worker-3 are QEMU workers
-# (`nix run .#dev-worker-<n>`, sizes in flake.nix `devWorkers`).
+# worker-0: the worker on this machine (dev/worker.json, `nix run
+# .#dev-worker-host`). worker-1 to worker-3: QEMU workers (`nix run
+# .#dev-worker-<n>`, sizes in flake.nix `devWorkers`). The examples deploy
+# to worker-1.
+[[workers]]
+id = "worker-0"
+
 [[workers]]
 id = "worker-1"
 

@@ -49,9 +49,7 @@ nix build --no-link --print-out-paths .#procuratorDeployment | str trim | open $
 
 This runs on the monolith from `cargo run` (`dev/`): create the repo in repohub, build the checks locally, push them to the cache, then push the code. The CI finds the checks already in the cache and deploys to the embedded control plane. The console shows that deploy live.
 
-With a worker in terminal 2, the VM also boots. There are two ways to run it:
-- **In a QEMU VM:** no root, nothing on your host's network.
-- **On your host:** root and a `br0` bridge.
+With a worker in terminal 2, the VM also boots. Workers run in QEMU VMs (no root, nothing on your host's network); optionally one more runs on your host (root and a `br0` bridge).
 
 Without a worker, the VM is desired but never boots; the rest works the same.
 
@@ -78,23 +76,20 @@ nix develop -c sh -c 'cargo run -- --config dev/procurator.toml | tee /tmp/procu
 nix run .#dev-worker-1          # the VM's serial console; log in as root/dev, or stop it with Ctrl-a x
 ```
 
-**Terminal 2, the worker: on your host** (`dev/worker.json`), instead of QEMU. It polls the control plane at 127.0.0.1:7001 as `worker-1`. It needs:
+**Terminal 2b, the worker: on your host** (`dev/worker.json`), optional, next to the QEMU workers. It polls the control plane at 127.0.0.1:7001 as `worker-0`; this example deploys to `worker-1`, so set `worker = "worker-0"` in `flake.nix` to land on it. It needs:
 - **Root and a bridge:** root for the tap devices, and a `br0` bridge at `10.0.0.1`, which `services.procurator.vmm` sets up on NixOS.
-- **Ports:** 7101 for its API (repohub reads VM logs there), 18101 for the app ingress (both as QEMU worker-1), and 8443 for its TLS proxy.
-- **State:** its log is `/tmp/procurator-dev-worker.log`, and VM state is under `/tmp/procurator-dev/worker/`.
+- **Ports:** 7100 for its API (repohub reads VM logs there), 18100 for the app ingress (the n = 0 ports of the QEMU scheme), and 8443 for its TLS proxy.
+- **State:** its logs show in the terminal and are copied to `/tmp/procurator-dev/worker/worker.log` for the console; VM state is under `/tmp/procurator-dev/worker/`.
 - **The VM's files:** it boots the VM from your own `/nix/store`, where the CI built it.
 
 ```nu
 nix run .#dev-worker-host     # the Nix-built worker on dev/worker.json; sudo for the TAP devices, makes the dev TLS cert once
 ```
 
-**Terminal 3, the console.** Then open http://127.0.0.1:8095. It reads the monolith's log file and the worker's logs:
-- **QEMU workers:** `dev/console-qemu.toml` reads worker-1 to worker-3 through their VMs' journal gateways, on localhost:19531 to 19533.
-- **Host worker:** `dev/console.toml` reads worker-1's log file, and the QEMU worker-2 and worker-3.
+**Terminal 3, the console** (`dev/console.toml`). Then open http://127.0.0.1:8095. It reads the monolith's log file, worker-0's log file, and worker-1 to worker-3 through their VMs' journal gateways on localhost:19531 to 19533. A worker that isn't running shows as never seen.
 
 ```nu
-nix develop -c cargo run -p console -- dev/console-qemu.toml    # QEMU worker
-nix develop -c cargo run -p console -- dev/console.toml         # host worker
+nix develop -c cargo run -p console -- dev/console.toml
 ```
 
 The map starts at generation 0. `worker-1` shows as healthy if the worker runs, and never seen if it doesn't. Keep the map open; it updates when the deploy lands.
@@ -128,7 +123,7 @@ $"machine 127.0.0.1 password (do $mint dev)\n" | save -f /tmp/procurator-dev-net
 let src = (nix flake metadata --json . | from json | get path)
 let work = "/tmp/procurator-dev/work/hello-python"
 git clone -q /tmp/procurator-dev/git/dev/hello-python.git $work
-cp -r ...(glob examples/hello-python/*) $work
+cp -r ...(glob examples/python-server/*) $work
 cd $work
 git checkout -q -b main
 git add -A
@@ -168,7 +163,7 @@ Push a new commit (edit `src/hello/server.py`, commit, then repeat step 5) to wa
 
 ### Test the console
 
-The console (`console/`, config `dev/console-qemu.toml`, every key commented there) only reads logs. Each check below has something to look at in the browser at http://127.0.0.1:8095, and the same thing from its JSON API, `/api/model`, in nushell. Run them in terminal 4.
+The console (`console/`, config `dev/console.toml`, every key commented there) only reads logs. Each check below has something to look at in the browser at http://127.0.0.1:8095, and the same thing from its JSON API, `/api/model`, in nushell. Run them in terminal 4.
 
 ```nu
 let console = "http://127.0.0.1:8095"
