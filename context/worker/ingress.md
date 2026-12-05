@@ -16,6 +16,5 @@ Plain HTTP into deployed apps, routed by Host (decision
   `guest::RequestCounters` (query dropped, 64 paths then `other`); heartbeats
   carry them (`RunningVm.requests`); the control plane keeps totals per VM
   (`requests` table, `getRequestSeries`).
-- **Dev:** `nix run .#dev-worker-<n>`: listen `0.0.0.0:8100`, domain `apps.local`,
-  forwarded to `localhost:18100+n`.
+- **Dev:** worker-1 on the host listens on `127.0.0.1:18100`; worker-2 in QEMU on `0.0.0.0:18100`, forwarded to `localhost:18102`; domain `apps.local` (`plans/platform-local.md`).
 - The JWT proxy (`public-proxy.md`) counts the same way for its own traffic.

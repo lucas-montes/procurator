@@ -106,14 +106,13 @@ console and serial `Off`; the worker fills disk copy, serial, network).
 
 ## See also
 
-- [../plans/control-plane-pull-assignments.md](../plans/control-plane-pull-assignments.md) — implementation plan (complete)
 - [../worker/pull-reconcile.md](../worker/pull-reconcile.md) — worker pull + heartbeat
 - [../architecture.md](../architecture.md) — system architecture
 - [../context-map.md](../context-map.md) — navigation
 
 ## Reads and metric history
 
-- **Reads go through `Master`** (no HTTP API; decision D2 in `../plans/observability-ui.md`):
+- **Reads go through `Master`** (no HTTP API; `../decisions/control-plane-reads-capnp.md`):
   - `getClusterStatus`: the generation, commit, intent, the repo and run that deployed it (`ClusterSnapshot::origin`), each worker (heartbeat seen, up to date, host memory, load, CPUs) and every VM a worker should run (`pending` until reported) or reports (`desired = false`), with status, IP, uptime and counters. Written by `server.rs` `write_cluster`.
   - History, from the metrics store (`Server::with_history`); each answers `err` when `[metrics]` is unset: `getGenerations(limit)`, `getEvents(since, limit)`, `getWorkerSeries(workerId, since)`, `getVmSeries(workerId, vmId, since)`. Wire types in `commands/schema/history.capnp`; the store's row types write themselves (`write`).
   - Readers: repohub's client (`repohub/src/adapters/control_plane/`).

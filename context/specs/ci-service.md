@@ -2,8 +2,9 @@
 
 Status: agreed on 2026-11-14. Build steps 1–8 are done (see "Build
 order"); "Current state" at the end describes the scaffold they replaced.
-Progress, acceptance-criteria status and the remaining work are tracked in
-[`../plans/ci-service.md`](../plans/ci-service.md).
+The plan that tracked it was deleted on 2026-12-04; open items: VM
+isolation (`ci-isolation.md`, waiting on approval), real access control,
+and the hook port and token.
 
 ## Purpose
 

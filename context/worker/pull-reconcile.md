@@ -41,11 +41,9 @@ gone.)
 ## Config (`worker/src/config.rs`)
 
 - `worker_id: String` — required, blank rejected at startup (fail-fast).
-- `master_addr: SocketAddr` — required (already emitted by
-  `nix/lib/worker.nix`).
+- `master_addr: SocketAddr` — required.
 - `poll_interval_millis` — default 2000; `heartbeat_interval_millis` —
-  default 5000; `nix/lib/worker.nix` also emits `worker_id` (`worker-1`
-  dev default) so generated configs parse. `service.nix` options land in T07.
+  default 5000. The Nix config builder (rebuilt in `plans/platform-local.md` T04) emits every key.
 
 ## Heartbeat (`heartbeat.rs`, T06)
 
@@ -64,7 +62,7 @@ gone.)
 
 ## VM creation (`worker/src/ch/factory.rs`, `create_vm`)
 
-These are the steps in order. The 2026-11-30 bring-up through the QEMU dev worker (`nix/dev/worker-vm.nix`) hit each of these points:
+These are the steps in order. The 2026-11-30 bring-up through a QEMU worker hit each of these points:
 
 1. **Startup:** the worker creates `state_dir` (`worker/src/lib.rs`), because SQLite doesn't create the database's directory. Before, a manual run crashed with `unable to open database file`.
 2. **VM directory:** `<runtime_dir>/<vm_id>/` is guarded by `VmDirCleanup`, an RAII guard that removes it on any failure until `vm.create` succeeds.
@@ -80,7 +78,7 @@ These are the steps in order. The 2026-11-30 bring-up through the QEMU dev worke
 4. **Network:** tap, attached to the bridge, plus an IP lease from the pool.
 5. **API calls:** spawn cloud-hypervisor, then `vm.create`, then boot through the supervisor.
    - **Disk `image_type`** is sent as `Raw`, the variant name the API takes (`RAW_IMAGE` in `ch/dtos.rs`). The control plane encodes `Raw` (`control_plane/src/embedded.rs` `DISK_TYPE`), and the worker maps `""` and `"raw"` to `Raw`.
-   - **Why:** cloud-hypervisor's API rejects `"raw"` (`unknown variant raw`). The `--disk image_type=raw` CLI flag used by `nix/lib/vmRunner.nix` is a different parser and is fine.
+   - **Why:** cloud-hypervisor's API rejects `"raw"` (`unknown variant raw`). The `--disk image_type=raw` CLI flag is a different parser and is fine.
 
 The NixOS module (`nix/modules/worker/service.nix`):
 - **Tools and groups:** the unit has `nix` on `path` and declares the `netdev` group.
@@ -100,7 +98,6 @@ The NixOS module (`nix/modules/worker/service.nix`):
 ## See also
 
 - [../control-plane/node-state.md](../control-plane/node-state.md) — control-plane assignment semantics
-- [../plans/control-plane-pull-assignments.md](../plans/control-plane-pull-assignments.md) — implementation plan (complete)
 - [public-proxy.md](./public-proxy.md) — worker public proxy
 - [../context-map.md](../context-map.md) — navigation
 
@@ -122,8 +119,8 @@ The NixOS module (`nix/modules/worker/service.nix`):
 
 ## Guest channel: logs and health checks
 
-- **Guest side** (`nix/lib/vm/guest-agent.nix`, in every mkVm VM; `procurator.vm.guestAgent.{enable,port}`): `journalctl --output=json --follow` piped to `socat VSOCK-CONNECT:2:1024`, cursor in `/run` so reconnects resume.
-- **Health checks** (`nix/lib/system/vm.nix`): each service with a `healthcheck` gets `pcr-health-<svc>` (oneshot + timer every `interval_secs`, `timeout_secs`, `retries`; Compose test forms `CMD`, `CMD-SHELL`, string, `NONE`). Each run logs `PROCURATOR_HEALTH_{SERVICE,STATUS,FAILURES,OUTPUT}` with `logger --journald`. Status: `passing`, `retrying` (fewer than `retries` consecutive failures), `failing`.
+- **Guest side** (`nix/lib/vm/guest-agent.nix`, in every Procurator VM image; `procurator.vm.guestAgent.{enable,port}`): `journalctl --output=json --follow` piped to `socat VSOCK-CONNECT:2:1024`, cursor in `/run` so reconnects resume.
+- **Health checks** (the guest side was in `nix/lib/system/vm.nix`, deleted 2026-12-04; `plans/platform-local.md` T12 brings it back): each service with a `healthcheck` gets `pcr-health-<svc>` (oneshot + timer every `interval_secs`, `timeout_secs`, `retries`; Compose test forms `CMD`, `CMD-SHELL`, string, `NONE`). Each run logs `PROCURATOR_HEALTH_{SERVICE,STATUS,FAILURES,OUTPUT}` with `logger --journald`. Status: `passing`, `retrying` (fewer than `retries` consecutive failures), `failing`.
 - **Worker side** (`worker/src/guest/`): CH gets a vsock device (`cid 3`, `<vm_dir>/vsock.sock`, `dtos.rs`); `GuestChannel` listens on `<vm_dir>/vsock.sock_1024` and keeps, per VM, the newest `guest_log_bytes` of journal (default 1 MiB; NixOS `guestLogBytes`) plus the last health result per service. Owned by `ch::Handle`; aborted with it.
 - **Out of the worker:**
   - heartbeats: `RunningVm.health` (per service) and `RunningVm.requests` (proxy counters per path);

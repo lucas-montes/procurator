@@ -2,8 +2,8 @@
 
 Read-only web UI that shows the cluster live, built **only from the logs the
 services already write**. It performs no actions and makes no RPC calls;
-services don't know it exists. Committed as `6817a90`. Plan:
-`plans/control-plane-web-console.md`. Log convention:
+services don't know it exists. Committed as `6817a90`.
+Log convention:
 `specs/log-events.md`. User-facing doc: `console/README.md`.
 
 ## Decisions (agreed with the user)
@@ -42,7 +42,7 @@ services don't know it exists. Committed as `6817a90`. Plan:
   message lines.
 
 ## Console crate (`console/`)
-- `src/config.rs` (TOML; commented examples `dev/console*.toml`): `http_addr` (default `127.0.0.1:8095`),
+- `src/config.rs` (TOML; options documented in `nix/modules/console.nix`): `http_addr` (default `127.0.0.1:8095`),
   `bootstrap_entries` (2000), `stale_after_millis` (15000), `sources`
   `[[sources]]` tables `{name, service: control_plane|worker:<id>, kind, <kind fields>}`
   (`kind`: `file` + `path`, `journal_gateway` + `url`/`unit`, `journal_local` + `unit`). `service` resolves the
@@ -68,10 +68,9 @@ services don't know it exists. Committed as `6817a90`. Plan:
   `local.*` → `journal_local`, `extraSources` raw flat tables; rendered with
   `pkgs.formats.toml`. DynamicUser in
   `systemd-journal` group.
-- `nix/modules/journal-gateway.nix` (`services.procurator.journalGateway`:
+- `nix/modules/journal-gateway.nix` was deleted 2026-12-04; `plans/platform-local.md` T05 adds it back (`services.procurator.journalGateway`:
   `enable`, `port` 19531, `openFirewall`).
-- Package `console` in `nix/flake/packages.nix`; check `nixos-console-fast`
-  (`nix/tests/console-fast.nix`).
+- Package `console` in `nix/flake/packages.nix`. Its Nix eval test was deleted 2026-12-04.
 
 ## Verified
 - `cargo test`: control_plane 29, worker 60, console 12. Clippy `-D warnings`

@@ -16,12 +16,12 @@ Quick navigation for AI sessions working on Procurator.
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
   - [stack/healthcheck.md](stack/healthcheck.md) — Healthcheck system (schema + runner)
-- [dev/local-dev.md](dev/local-dev.md) - Running every service by hand: `dev/` configs and ports, the `cargo run` monolith, `nix run .#dev-worker-<n>` (test-only QEMU workers, isolated stores), the dev cluster, gotchas
+- [dev/local-dev.md](dev/local-dev.md) - Running things by hand (stub: the old `dev/` setup was deleted; rewritten by `plans/platform-local.md` T14)
 - [decisions/](decisions/README.md) - Durable decisions, indexed in `decisions/README.md`; open design: repohub's own view of running services
 - [plans/](plans/) - Implementation plans and task tracking
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
-  - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security (progress: [plans/ci-service.md](plans/ci-service.md))
-  - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (progress: [plans/system-model.md](plans/system-model.md))
+  - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security
+  - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (its Nix and plan were deleted 2026-12-04; ideas kept for the project-infra plan)
   - [specs/log-events.md](specs/log-events.md) — Log convention (`log.schema = 1`): message, state and change lines the console parses
   - [specs/observability-ui.md](specs/observability-ui.md) — What the console and repohub show: identifiers, the per-project service map, per-service data, DORA and adjacent metrics, history in each service, app logs through the worker; open questions
 - [tmp/](tmp/) - Session scratch space
@@ -55,19 +55,15 @@ Quick navigation for AI sessions working on Procurator.
   - `ci_service/src/application/` - `Service` use cases, `service/pipeline.rs` (worker), `service/logs.rs` (stored/followed logs, dependency logs per check), `service/live.rs` (per-run broadcast), `service/outbox.rs` (dispatcher), `service/retention.rs`, `ports.rs` (`RunStore`, `Builder`, `ConfigSource`, `Notifier`, `SecretStore`, `Access`, `Clock`)
   - `ci_service/src/adapters/` - `sqlite.rs`, `memory.rs` (held to `store_contract.rs`), `nix/` (`NixBuilder`: nix-eval-jobs, nix build, internal-json, systems, requisites; `GitConfigSource`: procurator.nix), `webhook.rs` (`WebhookNotifier`, `HttpDeploy`), `notify.rs` (`Routed`), `secrets.rs`, `access.rs` (`OpenAccess`), `system.rs`, `http/` (incl. SSE)
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
-  - NixOS: `nix/modules/ci-service.nix` (`remoteBuilders` → `nix.buildMachines`), `nix/modules/ci-builder.nix` (remote builder host)
-  - Deploy format: `nix/lib/deployment.nix` (`libs.<system>.deployment`, test `nix/tests/deployment-fast.nix`)
-- `nix/` - Nix lib, modules, tests (Procurator only; examples live in `examples/`); usage guide `nix/README.md`
-  - `nix/lib/system/` (EXPERIMENTAL `libs.<system>.mkSystem`: services + VMs from one definition; example `examples/shop/`)
-  - `nix/lib/mkVm.nix` + `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`, `kernel-modules`): VM artifacts from NixOS modules (`libs.<system>.mkVm`); `nix/lib/vmRunner.nix`: launcher generated from `vm.hypervisor`; check `vm-eval` (`nix/tests/vm-eval.nix`)
-  - `nix/tests/dev-cluster/` (`default.nix` topology + test script, `app.nix` sample app): `checks.nixos-dev-cluster`, `nix run .#dev-cluster`
-  - `nix/flake/packages.nix`: the Rust packages and `rust-lints`, crane (shared dependency build, filtered source; [decisions/nix-crane.md](decisions/nix-crane.md)); `nix/flake/apps.nix`: dev apps, `dev-worker-host` (worker-1 on `dev/worker.json` under sudo)
-  - `nix/dev/worker-vm.nix`: `nix run .#dev-worker-<n>`, test-only workers in QEMU (own store, substitute from the monolith's cache) for the `cargo run` monolith
-- `dev/` - local configs for `cargo run -- --config dev/procurator.toml` (CI, repohub, cache, control plane in TOML), the host worker and the console (JSON); see `dev/local-dev.md` in context
-- `examples/` - self-contained example projects, each shaped like a user repo (code, its own `flake.nix`, VM NixOS files, `procurator.nix`):
-  - `hello-python/` - today's loop: package + pytest, ruff, NixOS VM test, `mkVm` VM, `runVm` on br0, `procuratorDeployment` (format 1)
-  - `python-workload/` - opencode VM for the worker and its proxy (`runVm`, artifacts)
-  - `shop/` - EXPERIMENTAL system model (`mkSystem`): Python API + worker + migration, postgres, redis
+  - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
+- `nix/` - Procurator's own Nix (examples live in `examples/`); being rebuilt by `plans/platform-local.md`
+  - `nix/flake/packages.nix`: the Rust packages and `rust-lints`, crane (shared dependency build, filtered source; [decisions/nix-crane.md](decisions/nix-crane.md)); `nix/flake/shell.nix`: dev shell
+  - `nix/modules/`: NixOS modules: `control-plane.nix`, `worker/` (`service.nix`, `vmm.nix` bridge + NAT), `console.nix`, `cache.nix`, `ci.nix`, `repohub/` (being repaired: they still reference the deleted `cluster.vms` and `nix/lib/worker.nix`)
+  - `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`, `kernel-modules`, `guest-agent`): VM NixOS modules left from the deleted `mkVm`; `nix/lib/system/options.nix`: leftover schema prototype
+- `examples/` - self-contained example projects, each shaped like a user repo (its own `flake.nix`):
+  - `python-server/` - stdlib HTTP server (`/`, `/health`) with pytest; `service.nix` runs it as a NixOS service. Being rebuilt as the deploy example in `plans/platform-local.md` T13
+  - `opencode/` - opencode VM for the worker and its proxy
+  - `multi-repo/` - backend and frontend flakes (draft)
 - `src/` (root `procurator` crate) - the monolith: `main.rs` starts `ci_service::runtime`, repohub, the cache and optionally the control plane (`control_plane::start`) in one process; `config.rs` names their config files; `deploy.rs` (`ControlPlaneDeploy`: CI deploys published in process, with ingress routes; `Deploys`: in process or HTTP); `delivery.rs` (repohub's in-process CI and cache adapters)
 - `control_plane/src/embedded.rs` - `start` (node + Cap'n Proto server on their own thread), `Publisher`, `DesiredVm`/`VmImage` (VM spec encoding)
 
@@ -92,25 +88,9 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/src/adapters/` - `http/` (axum router: Nix routes under `/<cache>/`, token API under `/_api/v1/tokens`), `fs.rs` (disk blobs), `sqlite.rs` (index), `memory.rs` (in-memory blobs and index), `system.rs` (clock, randomness)
 - `cache/src/config.rs`, `cache/src/main.rs` - TOML config and the composition root
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
-
-## Current Work
-- **Plan:** `plans/manual-flow-test.md` (the user, 2026-12-01): test push → deployment by hand on the monolith + three workers (host worker-1, QEMU `dev-worker-2`/`-3`, different sizes) with the shop; log what is missing or broken in its Findings table, then turn them into tasks (T09).
-- **Plan:** `plans/system-model.md`
-  - **In progress:**
-    - T12, the local dev bundle: the git-push loop works; QEMU workers are now isolated (`nix run .#dev-worker-<n>`), and a full deploy onto one is not rerun yet; the `pcr cp` path waits on T11.
-    - T13, the dev cluster: passes with KVM (2026-12-01, now deploying a format 2 app; `dev/local-dev.md` §3).
-  - **Done:** T16 and T17 (smaller VM images).
-  - **How to run things by hand:** `dev/local-dev.md`.
-- **Plan:** `plans/observability-ui.md` (the user, 2026-12-01: "make everything" in `specs/observability-ui.md`, format 2 first)
-  - **Done:** T01–T12 (live on dev-worker-2 and in the dev cluster with KVM).
-- **Plan:** `plans/ci-service.md`
-  - **Done:** T01–T09 and T11–T14.
-  - **Blocked:** T10, VM isolation, waiting on approval of `specs/ci-isolation.md`.
-  - **Decided 2026-11-30:** a deploy pushes the deployment's whole closure, `decisions/ci-deploy-push-scope.md`.
-- **Plan:** `plans/control-plane-web-console.md` (T01–T14, T16 done, committed as 6817a90; T15 inside-VM data deferred pending discussion; summary in `console/console.md`): read-only `console` service, live map/machine/unit/VM/sources pages from JSON `tracing` logs (file / journal-gatewayd / journalctl); convention in `specs/log-events.md`
-- **Completed plan:** `plans/cache-hexagonal-rewrite.md` (T01–T14 done; cache rewritten as a hexagonal library with named public/private caches and token auth)
+- **Plan:** `plans/platform-local.md` (the user, 2026-12-04): rebuild the platform's Nix. Control plane, cache and console on the host (`~/.dotfiles/services/procurator.nix`), worker-1 on the host (`nix run .#worker-1`), worker-2 in QEMU with its own store (`nix run .#qemu-worker`); then deploy `examples/python-server` through the control plane with `pcr-test cp` and test workers directly with `pcr-test worker` (`devtools/`). Test scenario: [devtools/README.md](../devtools/README.md) (T02). Decision: `decisions/cp-worker-separate.md`.
+  - **The CI still deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), but the Nix that produced one (mkVm, mkSystem, format 1/2 releases) was deleted on 2026-12-04, and so were the plans that built it (system-model, ci-service, observability-ui, manual-flow-test and others). CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
 - **Pending plan:** `plans/rust-log-env-var.md` (T01 done, T02 pending)
-- **Completed plan:** `plans/control-plane-pull-assignments.md` (T01–T09 done; control-plane pull loop, worker poll/reconcile/heartbeat, Nix inventory, cross-crate e2e)
 - **Completed plan:** `plans/healthcheck.md` (T01–T05 done)
 - **Completed plan:** `plans/orchestrator-lifecycle.md` (T01–T04 done)
 - **Completed plan:** `plans/source-file-watch.md` (T01–T05 done)

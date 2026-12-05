@@ -1,37 +1,43 @@
 # Overview
 
 ## Current focus
-- **System model** (spec `specs/system-model.md`, plan
-  `plans/system-model.md`, designed 2026-11-23, in progress): describe a
-  whole system in Nix with C4 vocabulary (people, external systems,
-  containers, components, relationships, per-environment nodes), compile it
-  to VMs and a release JSON, and have the control plane place the VMs on
-  workers by labels and resources. Includes manual-test tooling (`pcr cp`,
-  a local dev bundle, a QEMU dev cluster, dogfooding). The VM layer is
-  `libs.<system>.mkVm` (`nix/lib/mkVm.nix`, `nix/lib/vm/`, usage in
-  `nix/README.md`; no microvm.nix): a full root disk (default, what format 1
-  and today's worker use) or a shared read-only erofs store image
-  (`procurator.vm.storeImage`, optional tmpfs overlay), plus volumes by
-  virtio serial (`procurator.vm.volumes`), resources
-  (`procurator.vm.cpus`/`memoryMiB`), the cloud-hypervisor call as data
-  (`vm.hypervisor`, `hypervisor.json`) and a generated launcher
-  (`vm.runner`). Done: T01, T02, T06, T07, T10 (worker store disk and
-  volumes), T16, T17; open: placement (T08), CP persistence (T09), `pcr cp`
-  (T11), dev bundle (T12), dev cluster (T13), dogfooding (T14).
-- **CI service** (`ci_service/`, spec `specs/ci-service.md`, plan
-  `plans/ci-service.md`): spec build steps 1–8 done (2026-11-15 → 11-16).
-  Hexagonal service that evaluates every flake check with `nix-eval-jobs`,
-  builds misses in one `nix build --keep-going` (remote builders per system,
-  else the host, else `skipped`), reads `procurator.nix` (checks, reruns,
-  timeouts, webhooks, cache, retention, deploy), stores and streams
-  per-check logs with their dependencies, pushes what it built to the
-  cache, delivers webhook events through an outbox, and deploys passing
-  runs on the deploy branch (`procuratorDeployment` flake output → embedded
-  control plane in the monolith, or POST to `deploy.url`). The root
-  `procurator` binary runs CI, repohub, cache and optionally the control
-  plane in one process. Open: real access control (blocked on repohub
-  credentials), VM isolation, NixOS e2e test, hook port/token, monolith
-  packaging, deploy ordering and store-path fetching on workers.
+- **Platform on one machine** (plan `plans/platform-local.md`, decision
+  `decisions/cp-worker-separate.md`, started 2026-12-04):
+  - **Why:** the old Nix (mkVm, mkSystem, format 1/2 releases, dev apps,
+    the QEMU dev workers, the dev cluster, Nix tests) and the hand-written
+    `dev/` configs were deleted on 2026-12-04, and the platform's Nix is
+    being rebuilt.
+  - **Target:**
+    - control plane, cache and console as NixOS services on the host;
+    - worker-1 on the host (`nix run .#worker-1`);
+    - worker-2 in QEMU with its own store;
+    - then `examples/python-server` deployed through the control plane
+      (`pcr-test cp`), with workers tested directly (`pcr-test worker`): one CLI in a
+      new `devtools/` crate.
+  - **Test scenario:** `devtools/README.md`.
+  - **Not yet in scope:** project infra (what a repo declares to run) and a
+    system model. The ideas in `specs/system-model.md` are kept for that
+    later plan.
+- **CI service** (`ci_service/`, spec `specs/ci-service.md`):
+  - **What it does:**
+    - evaluates every flake check with `nix-eval-jobs`;
+    - builds misses in one `nix build --keep-going` (remote builders per
+      system, else the host, else `skipped`);
+    - reads `procurator.nix` (checks, reruns, timeouts, webhooks, cache,
+      retention, deploy);
+    - stores and streams per-check logs with their dependencies;
+    - pushes what it built to the cache;
+    - delivers webhook events through an outbox;
+    - deploys passing runs on the deploy branch (`procuratorDeployment`
+      flake output → the control plane embedded in the monolith, or POST
+      to `deploy.url`).
+  - The root `procurator` binary runs CI, repohub, cache and optionally the
+    control plane in one process.
+  - **No Nix library currently produces a `procuratorDeployment`** (deleted
+    2026-12-04).
+  - **Open:** real access control (blocked on repohub credentials), VM
+    isolation (`specs/ci-isolation.md`), the hook port and token, deploy
+    ordering.
 - Control plane ↔ worker **pull-based assignment** over the Cap'n Proto
   `Master` RPC surface is implemented end to end. The cross-crate e2e test
   that once proved this (`worker/src/e2e.rs`) was deleted in commit
@@ -42,7 +48,7 @@
   `intentHash`, `vmSpecs` with `id` + `targetWorker`); workers poll
   `getAssignment`, reconcile locally, and report `pushData` heartbeats;
   `getClusterStatus` serves generation/commit/convergence.
-- Worker inventory is deterministic + Nix-configured (`cluster.vms`, CP
+- Worker inventory is deterministic + Nix-configured (the control plane's
   `workers` list) with dynamic liveness from heartbeats; both binaries fail
   fast on invalid config.
 - Worker runtime now supervises five concurrent tasks: RPC server, TLS proxy,

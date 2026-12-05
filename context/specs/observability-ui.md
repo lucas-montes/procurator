@@ -1,6 +1,6 @@
 # Observability UI: what the console and repohub show
 
-Status: built (plan `../plans/observability-ui.md`, 2026-12-01): repohub delivery pages (`../repohub/delivery-pages.md`), console overview/placement/origin, health checks and logs through the worker, the worker ingress, cache stats. Open: observed traffic between VMs (below). Screens drawn so far: https://claude.ai/artifact/M6MV4AF93dcZkdEirUGdRT (drawn before the service map and metrics requirements below).
+Status: built 2026-12-01 (its plan was deleted 2026-12-04): repohub delivery pages (`../repohub/delivery-pages.md`), console overview/placement/origin, health checks and logs through the worker, the worker ingress, cache stats. Open: observed traffic between VMs (below). Screens drawn so far: https://claude.ai/artifact/M6MV4AF93dcZkdEirUGdRT (drawn before the service map and metrics requirements below).
 
 Related decisions:
 - [../decisions/repohub-services-ui.md](../decisions/repohub-services-ui.md): the split between the two apps.
@@ -34,7 +34,7 @@ The two link through a deployed VM: repohub → the console's VM page, and the c
 - **Edges, observed later:** real traffic overlaid on the declared edges, starting with what the worker's proxy sees. Traffic between VMs needs new instrumentation.
 - **Overlay per node:** what is deployed (generation, commit), where (worker, VM, IP), load, errors and health. Each edge gets request rate and errors once traffic is observed.
 - **Depends on:**
-  - **The model reaching the services:** the system model must be published with the release (system-model plan T06/T07, format 2). Format 1 deployments (`hello-python`) carry VMs only, with no containers or relationships.
+  - **The model reaching the services:** the system model must be published with the release. The format 2 releases that carried it were deleted on 2026-12-04, along with the Nix that built them; a later project-infra plan replaces them.
   - **Repo ↔ service mapping:** which repo a container comes from. For a single-repo system it is the repo itself. Multi-repo systems are in the system-model backlog.
 
 ### Per-service data (user, 2026-12-01: all four)

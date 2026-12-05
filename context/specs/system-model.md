@@ -1,7 +1,6 @@
 # System model: from a local Nix file to running VMs
 
-Status: design agreed 2026-11-23; VM layer (plan T01–T02) built, schema v1 proposed (T03). Progress:
-[`../plans/system-model.md`](../plans/system-model.md).
+Status: design agreed 2026-11-23. **Its implementation was deleted on 2026-12-04**: `mkVm`, `mkSystem`, release formats 1 and 2, the QEMU dev workers, the dev cluster, the Nix tests, and `plans/system-model.md`. This spec stays as design input for the later project-infra plan. Read every path to `nix/lib/*` (other than `nix/lib/vm/`), `nix/tests/*`, `dev/` and `examples/{hello-python,shop}` below as describing removed code. Current work: `../plans/platform-local.md`. The worked example in `system-model-example/` is design material only.
 
 ## Problem
 
