@@ -238,15 +238,18 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     implementation task names the scenario steps it makes pass.
   - Verified 2026-12-05: `devtools/README.md` has steps 1–17 with commands, expectations and where to look; `context-map.md` links it (Current Work); T03–T13 each carry a "Scenario steps" line, mirrored in the README's task table. Spec format for `publish` and the netrc path are left to T11.
 
-- [ ] T03: `Root flake evaluates` (status:todo)
+- [x] T03: `Lean root flake` (status:done, 2026-12-05)
   - Scenario steps (`devtools/README.md`): all (every `nix run` and `nix build`).
-  - Restore `nix/flake/workspaceRoot.nix` (`git show 0db67dd~1:nix/flake/workspaceRoot.nix`).
-  - **Keep:** `packages`, `devShells`, `checks.rust-lints`, the `stack` attr.
-  - **Remove:** the overlay, `libs`, old apps, the dev cluster, and checks whose files were deleted.
-  - `nixosModules.<system>.procurator` stays per-system (the dotfiles import
-    it that way) and passes the flake's packages to the modules, so no
-    overlay is needed.
-  - Done: `nix flake show` and `nix build .#worker .#control_plane .#console .#cache` succeed.
+  - The user, 2026-12-05: no `workspaceRoot.nix`; only `nixosModules` and the dev shell for now; drop `stack`; keep rust-overlay and crane; the shell lives in `flake.nix`, the packages in their own file and read from the Cargo.toml files; nixpkgs `nixos-26.11`, crane unpinned (the user's edit).
+  - `flake.nix` now:
+    - inputs: nixpkgs, rust-overlay (follows nixpkgs), crane, sce. `flake-utils` is gone.
+    - **one toolchain:** `rust-bin.stable.latest` (with `rust-src`) for the dev shell and for crane (`overrideToolchain`).
+    - **packages, not exported** (`nix/packages.nix`): one crane package per `workspace.members` entry of the root `Cargo.toml`, named after its `package.name`, sharing one `buildDepsOnly`. Source: crane's `commonCargoSources` plus `.capnp`/`.sql` files and the asset/template dirs.
+    - `nixosModules.default`: imports `nix/modules` and sets `_module.args.procuratorPackages` to those packages for the host's system. No overlay.
+    - `devShells.x86_64-linux.default`, inline.
+  - Removed: `nix/flake/` (`packages.nix`, `shell.nix`; packages now in `nix/packages.nix`), the overlay, `libs`, `stack`, old apps, the dev cluster, every check.
+  - Later tasks add outputs only when they need them: `apps`/`packages` for `worker-1` and `qemu-worker` (T06, T07), the VM image builder (T10), `pcr-test` (T11).
+  - Verified 2026-12-05: `nix flake show` lists `devShells.x86_64-linux.default` and `nixosModules.default`; `nix develop -c cargo --version` → 1.100.0; `procuratorPackages` evaluates to 11 packages (`worker` → `worker-0.1.0.drv`). No package was built (stopped by the user); the first build is T05/T08.
 
 - [ ] T04: `Shared worker config and launcher` (status:todo)
   - Scenario steps (`devtools/README.md`): 2, 8.
@@ -260,6 +263,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
 
 - [ ] T05: `NixOS modules repaired` (status:todo)
   - Scenario steps (`devtools/README.md`): 8, 9.
+  - Every `package` option defaults to `procuratorPackages.<crate>` (set by `nixosModules.default`, T03) instead of `pkgs.<crate>`.
   - **`nix/modules/default.nix`:** import `./worker`, `./control-plane.nix`,
     `./cache.nix`, `./console.nix` and a new `./journal-gateway.nix`. No
     `builder.nix`; `ci` and `repohub` are not imported.
@@ -317,6 +321,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     - `cache` on `0.0.0.0:8081`: cache `public` (public read, token write), the dev sign key, and the admin token `dev-admin-token` (its sha256 committed in plain sight: a throwaway test token, no secret handling);
     - `vmm` as today, optionally with `dnsWildcardDomain = "apps.local"`;
     - `console` with the local control plane, local `worker-1 → procurator-worker-1`, and the gateway `worker-2 → http://127.0.0.1:19532`.
+  - Import `inputs.procurator.nixosModules.default` instead of `nixosModules.x86_64-linux.procurator` (luctop and lucver).
   - Apply with `nixos-rebuild switch --flake ~/.dotfiles#luctop --override-input procurator path:/home/lucas/Projects/procurator`.
   - The user applies this; it's outside the repo.
   - Done: `systemctl status procurator-control-plane procurator-cache procurator-console` shows all active.
@@ -382,7 +387,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Done: `/` and `/health` answer through both ingresses, the console shows the requests, and the `host` field in the `/` reply differs between the two VMs.
 
 - [ ] T14: `Validation and cleanup` (status:todo)
-  - Run `nix flake show`, `nix build .#checks.x86_64-linux.rust-lints` and `cargo test -p control_plane -p worker -p devtools -p cli`.
+  - Run `nix flake show`, `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` (the dev shell has the same toolchain as the Nix builds) and `cargo test -p control_plane -p worker -p devtools -p cli`.
   - Run the whole scenario in `devtools/README.md` (T02) from a clean state, with the worker-2 qcow2 deleted so it substitutes everything again. Record the result of each step, and add a row to **Findings** for anything that fails.
   - Update `nix/README.md`, `context-map.md` (the codebase map: `nix/`, `devtools/`, `examples/`) and a new `context/dev/local-dev.md` describing this setup.
   - Mark the task statuses.

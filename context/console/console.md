@@ -70,7 +70,7 @@ Log convention:
   `systemd-journal` group.
 - `nix/modules/journal-gateway.nix` was deleted 2026-12-04; `plans/platform-local.md` T05 adds it back (`services.procurator.journalGateway`:
   `enable`, `port` 19531, `openFirewall`).
-- Package `console` in `nix/flake/packages.nix`. Its Nix eval test was deleted 2026-12-04.
+- Package `console`: the crane build in `nix/packages.nix`, passed to the module as `procuratorPackages.console`. Its Nix eval test was deleted 2026-12-04.
 
 ## Verified
 - `cargo test`: control_plane 29, worker 60, console 12. Clippy `-D warnings`

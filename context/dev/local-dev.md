@@ -16,11 +16,10 @@ The manual test scenario is in [devtools/README.md](../../devtools/README.md). P
 task T14 rewrites this file to describe the setup as built.
 
 ## Lessons kept from the old setup
-- **Two toolchains:** the dev shell (rustup) runs a newer rustc and clippy
-  than nixpkgs, and the packages and `checks.rust-lints` use nixpkgs'. Code
-  must build on the older one. An `allow` of a lint the older clippy lacks
-  needs `unknown_lints` too. Run
-  `nix build .#checks.x86_64-linux.rust-lints` before calling lints clean.
+- **One toolchain:** the dev shell and the crane builds both use
+  rust-overlay's `rust-bin.stable.latest` (`flake.nix`), so `cargo clippy`
+  in the dev shell matches what Nix builds. Bumping it is `nix flake update
+  rust-overlay`.
 - **Nested KVM for a worker in QEMU:** the host needs
   `/sys/module/kvm_{intel,amd}/parameters/nested` = `Y`/`1`, and QEMU needs
   `-cpu max`.

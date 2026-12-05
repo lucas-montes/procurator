@@ -57,7 +57,7 @@ Quick navigation for AI sessions working on Procurator.
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
   - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
 - `nix/` - Procurator's own Nix (examples live in `examples/`); being rebuilt by `plans/platform-local.md`
-  - `nix/flake/packages.nix`: the Rust packages and `rust-lints`, crane (shared dependency build, filtered source; [decisions/nix-crane.md](decisions/nix-crane.md)); `nix/flake/shell.nix`: dev shell
+  - `flake.nix`: `nixosModules.default` (imports `nix/modules`, passes the crane packages from `nix/packages.nix` as `procuratorPackages`; [decisions/nix-crane.md](decisions/nix-crane.md)) and the dev shell. No exported packages, checks or apps yet
   - `nix/modules/`: NixOS modules: `control-plane.nix`, `worker/` (`service.nix`, `vmm.nix` bridge + NAT), `console.nix`, `cache.nix`, `ci.nix`, `repohub/` (being repaired: they still reference the deleted `cluster.vms` and `nix/lib/worker.nix`)
   - `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`, `kernel-modules`, `guest-agent`): VM NixOS modules left from the deleted `mkVm`; `nix/lib/system/options.nix`: leftover schema prototype
 - `examples/` - self-contained example projects, each shaped like a user repo (its own `flake.nix`):
