@@ -58,7 +58,7 @@ Quick navigation for AI sessions working on Procurator.
   - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
 - `nix/` - Procurator's own Nix (examples live in `examples/`); being rebuilt by `plans/platform-local.md`
   - `flake.nix`: `nixosModules.default` (imports `nix/modules`, passes the crane packages from `nix/packages.nix` as `procuratorPackages`; [decisions/nix-crane.md](decisions/nix-crane.md)) and the dev shell. No exported packages, checks or apps yet
-  - `nix/modules/`: NixOS modules: `control-plane.nix`, `worker/` (`service.nix`, `vmm.nix` bridge + NAT), `console.nix`, `cache.nix`, `ci.nix`, `repohub/` (being repaired: they still reference the deleted `cluster.vms` and `nix/lib/worker.nix`)
+  - `nix/modules/`: NixOS modules: `worker/` (`options.nix`: options, `settings` = the TOML keys, `configFile`, `launcher`; `service.nix`: user + hardened unit; `launcher.nix`: dirs, dev TLS, exec; `vmm.nix`: bridge + NAT + `netdev`), `control-plane.nix`, `console.nix`, `cache.nix`, `ci.nix`, `repohub/` (the non-worker ones are repaired in T05: they still reference the deleted `cluster.vms`)
   - `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`, `kernel-modules`, `guest-agent`): VM NixOS modules left from the deleted `mkVm`; `nix/lib/system/options.nix`: leftover schema prototype
 - `examples/` - self-contained example projects, each shaped like a user repo (its own `flake.nix`):
   - `python-server/` - stdlib HTTP server (`/`, `/health`) with pytest; `service.nix` runs it as a NixOS service. Being rebuilt as the deploy example in `plans/platform-local.md` T13

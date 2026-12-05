@@ -13,10 +13,10 @@ pub struct Config<F: Factory> {
     rpc_listen_addr: SocketAddr,
     health_tick_millis: NonZeroU64,
     /// This worker's id, matching the control-plane declared inventory.
-    /// Required: blank ids fail startup (T07 sources it from Nix).
+    /// Required: blank ids fail startup.
     worker_id: String,
     /// Control-plane address polled for assignments and heartbeats.
-    /// Required: already emitted by `nix/lib/worker.nix` as `master_addr`.
+    /// Required (`nix/modules/worker/options.nix`: `settings.master_addr`).
     master_addr: SocketAddr,
     /// Interval between assignment polls.
     #[serde(default = "default_poll_interval_millis")]
@@ -98,12 +98,12 @@ fn default_heartbeat_interval_millis() -> NonZeroU64 {
 
 impl<F: Factory> Config<F> {
     pub fn from_file(path: impl AsRef<Path> + std::fmt::Debug) -> Self {
-        let contents = std::fs::read(&path).unwrap_or_else(|e| {
+        let contents = std::fs::read_to_string(&path).unwrap_or_else(|e| {
             tracing::error!(path = ?path, error = %e, "Could not read config");
             std::process::exit(1);
         });
 
-        let config: Self = serde_json::from_slice(&contents).unwrap_or_else(|e| {
+        let config: Self = toml::from_str(&contents).unwrap_or_else(|e| {
             tracing::error!(path = ?path, error = %e, "Failed to parse config");
             std::process::exit(1);
         });
@@ -218,28 +218,31 @@ mod tests {
     use super::{Config, ProxyConfig};
     use crate::test_support::FakeFactory;
 
-    fn worker_json(extra: &str) -> String {
+    /// A worker config in TOML; `extra` holds top-level keys, which TOML
+    /// requires before the first table.
+    fn worker_toml(extra: &str) -> String {
         format!(
-            r#"{{
-                "rpc_listen_addr": "127.0.0.1:8080",
-                "health_tick_millis": 1000,
-                "proxy": {{
-                    "public_listen_addr": "0.0.0.0:8443",
-                    "tls_cert_path": "/tmp/cert.pem",
-                    "tls_key_path": "/tmp/key.pem",
-                    "base_domain": "vm.example.test",
-                    "jwt_hs256_secret": "super-secret",
-                    "upstream_request_timeout_millis": 30000
-                }},
-                "vmm": {{}},
-                {extra}
-            }}"#,
+            r#"
+rpc_listen_addr = "127.0.0.1:8080"
+health_tick_millis = 1000
+{extra}
+
+[proxy]
+public_listen_addr = "0.0.0.0:8443"
+tls_cert_path = "/tmp/cert.pem"
+tls_key_path = "/tmp/key.pem"
+base_domain = "vm.example.test"
+jwt_hs256_secret = "super-secret"
+upstream_request_timeout_millis = 30000
+
+[vmm]
+"#,
         )
     }
 
     fn parse(extra: &str) -> Config<FakeFactory> {
         let config: Config<FakeFactory> =
-            serde_json::from_str(&worker_json(extra)).expect("test config must parse");
+            toml::from_str(&worker_toml(extra)).expect("test config must parse");
         config.validate().expect("test config must validate");
         config
     }
@@ -290,7 +293,10 @@ mod tests {
     #[test]
     fn parses_pull_fields() {
         let config = parse(
-            r#""worker_id": "w1", "master_addr": "127.0.0.1:5000", "poll_interval_millis": 2500, "heartbeat_interval_millis": 7000"#,
+            r#"worker_id = "w1"
+master_addr = "127.0.0.1:5000"
+poll_interval_millis = 2500
+heartbeat_interval_millis = 7000"#,
         );
 
         assert_eq!(config.worker_id, "w1");
@@ -301,7 +307,10 @@ mod tests {
 
     #[test]
     fn defaults_poll_intervals() {
-        let config = parse(r#""worker_id": "w1", "master_addr": "127.0.0.1:5000""#);
+        let config = parse(
+            r#"worker_id = "w1"
+master_addr = "127.0.0.1:5000""#,
+        );
 
         assert_eq!(config.poll_interval_millis.get(), 2000);
         assert_eq!(config.heartbeat_interval_millis.get(), 5000);
@@ -309,18 +318,19 @@ mod tests {
 
     #[test]
     fn rejects_missing_worker_id() {
-        let result = serde_json::from_str::<Config<FakeFactory>>(&worker_json(
-            r#""master_addr": "127.0.0.1:5000""#,
+        let result = toml::from_str::<Config<FakeFactory>>(&worker_toml(
+            r#"master_addr = "127.0.0.1:5000""#,
         ));
         assert!(result.is_err(), "missing worker_id must fail to parse");
     }
 
     #[test]
     fn rejects_blank_worker_id() {
-        let config: Config<FakeFactory> = serde_json::from_str(&worker_json(
-            r#""worker_id": "  ", "master_addr": "127.0.0.1:5000""#,
+        let config: Config<FakeFactory> = toml::from_str(&worker_toml(
+            r#"worker_id = "  "
+master_addr = "127.0.0.1:5000""#,
         ))
-        .expect("blank worker_id still parses as JSON");
+        .expect("blank worker_id still parses as TOML");
         assert!(
             config.validate().is_err(),
             "blank worker_id must fail validation"
@@ -329,8 +339,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_master_addr() {
-        let result =
-            serde_json::from_str::<Config<FakeFactory>>(&worker_json(r#""worker_id": "w1""#));
+        let result = toml::from_str::<Config<FakeFactory>>(&worker_toml(r#"worker_id = "w1""#));
         assert!(result.is_err(), "missing master_addr must fail to parse");
     }
 
@@ -338,41 +347,48 @@ mod tests {
     fn parses_nix_rendered_shape_for_real_backend() {
         use crate::ch::Factory as ChFactory;
 
-        // Mirrors nix/lib/worker.nix mkWorkerConfig output key-for-key
-        // (worker_id, master_addr, both intervals, proxy, vmm); if nix adds
-        // a key, add it here too.
-        let rendered = r#"{
-            "rpc_listen_addr": "0.0.0.0:8080",
-            "master_addr": "192.168.1.10:5000",
-            "health_tick_millis": 1000,
-            "worker_id": "worker-1",
-            "poll_interval_millis": 2000,
-            "heartbeat_interval_millis": 5000,
-            "proxy": {
-                "public_listen_addr": "0.0.0.0:8443",
-                "tls_cert_path": "/var/lib/procurator-worker/tls/server.crt",
-                "tls_key_path": "/var/lib/procurator-worker/tls/server.key",
-                "base_domain": "vm.example.test",
-                "jwt_hs256_secret": "super-secret",
-                "upstream_request_timeout_millis": 30000
-            },
-            "vmm": {
-                "binary_path": "/bin/cloud-hypervisor",
-                "runtime_dir": "/run/procurator-worker",
-                "state_dir": "/var/lib/procurator-worker",
-                "bridge_name": "br0",
-                "bridge_gateway": "10.0.0.1",
-                "ip_pool_start": "10.0.0.2",
-                "ip_pool_end": "10.255.255.254",
-                "ip_netmask": "255.0.0.0"
-            }
-        }"#;
-        let config: Config<ChFactory> =
-            serde_json::from_str(rendered).expect("nix-shaped config must parse");
+        // Mirrors the TOML that nix/modules/worker/options.nix renders from
+        // its `settings` defaults (keys sorted, as pkgs.formats.toml writes
+        // them); if the module adds a key, add it here too.
+        let rendered = r#"
+health_tick_millis = 1000
+heartbeat_interval_millis = 5000
+master_addr = "192.168.1.10:7001"
+poll_interval_millis = 2000
+rpc_listen_addr = "0.0.0.0:7100"
+worker_id = "worker-1"
+
+[ingress]
+domain = "apps.local"
+listen_addr = "0.0.0.0:18100"
+
+[proxy]
+base_domain = "vm.example.test"
+jwt_hs256_secret = "super-secret"
+public_listen_addr = "0.0.0.0:8443"
+tls_cert_path = "/var/lib/procurator-worker/tls/server.crt"
+tls_key_path = "/var/lib/procurator-worker/tls/server.key"
+upstream_request_timeout_millis = 30000
+
+[vmm]
+binary_path = "/bin/cloud-hypervisor"
+bridge_gateway = "10.0.0.1"
+bridge_name = "br0"
+guest_log_bytes = 1048576
+ip_netmask = "255.0.0.0"
+ip_pool_end = "10.255.255.254"
+ip_pool_start = "10.0.0.2"
+runtime_dir = "/var/lib/procurator-worker/run"
+state_dir = "/var/lib/procurator-worker"
+"#;
+        let mut config: Config<ChFactory> =
+            toml::from_str(rendered).expect("nix-shaped config must parse");
         config.validate().expect("nix-shaped config must validate");
         assert_eq!(config.worker_id, "worker-1");
-        assert_eq!(config.master_addr.to_string(), "192.168.1.10:5000");
+        assert_eq!(config.master_addr.to_string(), "192.168.1.10:7001");
         assert_eq!(config.poll_interval_millis.get(), 2000);
         assert_eq!(config.heartbeat_interval_millis.get(), 5000);
+        let ingress = config.take_ingress().expect("ingress is set");
+        assert_eq!(ingress.domain(), "apps.local");
     }
 }

@@ -251,29 +251,32 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Later tasks add outputs only when they need them: `apps`/`packages` for `worker-1` and `qemu-worker` (T06, T07), the VM image builder (T10), `pcr-test` (T11).
   - Verified 2026-12-05: `nix flake show` lists `devShells.x86_64-linux.default` and `nixosModules.default`; `nix develop -c cargo --version` → 1.100.0; `procuratorPackages` evaluates to 11 packages (`worker` → `worker-0.1.0.drv`). No package was built (stopped by the user); the first build is T05/T08.
 
-- [ ] T04: `Shared worker config and launcher` (status:todo)
+- [x] T04: `Worker module: options/service split, TOML config, shared launcher` (status:done, 2026-12-05)
   - Scenario steps (`devtools/README.md`): 2, 8.
-  - `nix/lib/worker/config.nix`: the defaults and the JSON builder, from the deleted `nix/lib/worker.nix`, with `controlPlaneAddr` instead of `masterAddr`, and the ingress (`listenAddr`, `domain`).
-  - `nix/lib/worker/launcher.nix`: `{ pkgs, worker, config }` → a script that:
-    - creates the runtime and state directories;
-    - creates a self-signed proxy cert if `devTls` is set and none exists;
-    - sets `PATH` (cloud-hypervisor, nix, coreutils);
-    - `exec`s the worker.
-  - Done: both are used by T05 and T06, and nothing else builds worker JSON.
+  - The user, 2026-12-05: split options from the systemd logic; the worker reads TOML like the other services; drop the cluster-derived master address; pull stays (open questions in `decisions/cp-worker-separate.md`).
+  - **Rust:** `worker/src/config.rs` parses TOML (`toml` 0.8) instead of JSON; its tests use TOML, and `parses_nix_rendered_shape_for_real_backend` mirrors the module's output.
+  - **`nix/modules/worker/options.nix`** (plain module, readable with `lib.evalModules`):
+    - `enable`, `package` (default `procuratorPackages.worker`), `devTls`;
+    - `settings`: freeform TOML whose option names are the Rust fields; `worker_id` and `master_addr` required; RPC defaults to `127.0.0.1:7100` (no auth); `vmm.runtime_dir` defaults to `<state_dir>/run` (on disk); proxy TLS paths under `state_dir`;
+    - read-only `configFile` (`pkgs.formats.toml`, nulls dropped) and `launcher`.
+  - **`launcher.nix`:** `mkdir` of state and runtime dirs, a self-signed EC wildcard cert when `devTls` and none exists, `PATH` = coreutils + nix (+ openssl), `exec worker <configFile>`.
+  - **`service.nix`:** user `procurator-worker` (groups kvm, netdev), tmpfiles for both dirs, the unit (`ExecStart` = launcher; capabilities, device allowlist, `ProtectSystem=strict`, `ReadWritePaths`), and the public-proxy-with-default-secret assertion. Dropped: `master`/`masterAddr`/`cluster.vms`, the `user`/`group` options, the `/run` name parsing, `ExecStartPre` chown, `with lib`.
+  - `vmm.nix` declares the `netdev` group (it owns the udev rule).
+  - Verified 2026-12-05:
+    - `cargo test -p worker --lib config::` → 9 passed; `cargo clippy -p worker --all-targets -- -D warnings` clean; `cargo fmt` applied;
+    - a `nixosSystem` with only `nix/modules/worker` evaluates `toplevel.drvPath`; its TOML equals the `lib.evalModules` one of `options.nix` alone except the overridden dev paths;
+    - with the proxy on `0.0.0.0` and the default secret, the assertion fails as intended;
+    - the dev launcher (`devTls = true`) builds (shellcheck passes).
 
 - [ ] T05: `NixOS modules repaired` (status:todo)
   - Scenario steps (`devtools/README.md`): 8, 9.
-  - Every `package` option defaults to `procuratorPackages.<crate>` (set by `nixosModules.default`, T03) instead of `pkgs.<crate>`.
+  - Every `package` option defaults to `procuratorPackages.<crate>` (set by `nixosModules.default`, T03) instead of `pkgs.<crate>`; the worker already does (T04).
   - **`nix/modules/default.nix`:** import `./worker`, `./control-plane.nix`,
     `./cache.nix`, `./console.nix` and a new `./journal-gateway.nix`. No
     `builder.nix`; `ci` and `repohub` are not imported.
   - **`control-plane.nix`:** drop `cluster.vms`, `peers`/`peersAddr` and
     name-based `workers`, leaving one `workers = listOf { id; labels; }`.
     Drop the `role` envelope from the TOML.
-  - **`worker/service.nix`:**
-    - the config comes from T04, and `ExecStart` is the T04 launcher;
-    - drop `master`/`cluster.vms`;
-    - add `controlPlaneAddr` and `devTls`.
   - **`cache.nix`:** check it evaluates as-is. It has no `cluster.vms`
     reference; fix whatever else is stale.
   - **`console.nix`:**
@@ -286,11 +289,11 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
 
 - [ ] T06: `worker-1 on the host: nix run .#worker-1` (status:todo)
   - Scenario steps (`devtools/README.md`): 1, 2, 6, 8, 17.
-  - `nix/dev/worker-1.nix`: the T04 launcher with:
-    - `workerId = "worker-1"`, `controlPlaneAddr = "127.0.0.1:7001"`;
+  - `nix/dev/worker-1.nix`: `lib.evalModules` of `nix/modules/worker/options.nix` (T04), and its `launcher`, with:
+    - `settings.worker_id = "worker-1"`, `settings.master_addr = "127.0.0.1:7001"`;
     - RPC on `127.0.0.1:7100`, ingress on `127.0.0.1:18100` (domain `apps.local`);
     - bridge `br0` (from the dotfiles' `vmm`);
-    - state under `/var/lib/procurator-dev/worker-1`, and `devTls`.
+    - `settings.vmm.state_dir = "/var/lib/procurator-dev/worker-1"`, and `devTls`.
   - The script runs `sudo systemd-run --unit=procurator-worker-1 --collect …launcher`, then follows `journalctl -fu procurator-worker-1`. Ctrl-C stops following, and `nix run .#worker-1 -- stop` stops the unit.
   - Done: the unit is active and its journal shows polls to the control plane.
 
@@ -298,7 +301,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Scenario steps (`devtools/README.md`): 8, 9, 14, 17.
   - `nix/dev/qemu-worker.nix`: a NixOS VM (nixpkgs' `qemu-vm.nix`) with the worker, `vmm` (`br0` inside the VM, NAT out through `eth0`) and journal-gateway modules.
   - Settings:
-    - `workerId = "worker-2"`, `controlPlaneAddr = "10.0.2.2:7001"`;
+    - `settings.worker_id = "worker-2"`, `settings.master_addr = "10.0.2.2:7001"`, `settings.rpc_listen_addr = "0.0.0.0:7100"` (QEMU's port forward reaches the guest's eth0, not its loopback);
     - ingress `0.0.0.0:18100` (domain `apps.local`);
     - nested KVM (`-cpu max`).
   - **Own store, nothing shared with the host:**

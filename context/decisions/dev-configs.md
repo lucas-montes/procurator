@@ -13,7 +13,7 @@ Date: 2026-11-29. Status: accepted (user).
   - A source is a flat `[[sources]]` table: `kind = "file" | "journal_gateway" | "journal_local"` and that kind's fields sit next to `name` and `service` (`#[serde(tag = "kind")]`, flattened).
   - `nix/modules/console.nix` renders it with `pkgs.formats.toml`; `extraSources` takes the same flat shape.
   - Every key is documented on the module option that renders it.
-- **Not TOML:** the worker's config is still JSON (rendered by Nix; the builder is rebuilt in `plans/platform-local.md` T04).
+- **The worker's TOML:** `nix/modules/worker/options.nix` renders `services.procurator.worker.settings` with `pkgs.formats.toml`; the option names are the Rust field names (`worker/src/config.rs`, `worker/src/ch/factory.rs`), so there is no Nix-to-Rust renaming.
 
 ## No defaults or fallbacks in code for local runs
 

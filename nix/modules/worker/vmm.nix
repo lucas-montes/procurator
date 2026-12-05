@@ -97,8 +97,8 @@ in
       KERNEL=="vhost-net", GROUP="kvm", MODE="0660"
     '';
 
-    # TODO: add user to the groups
-    # users.users.<worker-user>.extraGroups = [ "kvm" "netdev" ];
+    # Owns /dev/net/tun (the udev rule above); the worker's user joins it.
+    users.groups.netdev = { };
 
     networking = {
       # Create the bridge (no physical ports). TAPs are attached at runtime.

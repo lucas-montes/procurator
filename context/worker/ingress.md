@@ -2,8 +2,8 @@
 
 Plain HTTP into deployed apps, routed by Host (decision
 `../decisions/worker-app-ingress.md`). Code: `worker/src/ingress/`.
-
-- **Config:** `ingress = { listen_addr, domain }` in the worker JSON (NixOS
+- **Config:** `[ingress]` `listen_addr`, `domain` in the worker TOML (NixOS
+  `services.procurator.worker.settings.ingress`); absent: no ingress.
   `services.procurator.worker.ingress`); absent: no ingress.
 - **Routes:** a release service with a port named `http` gets host
   `<service>.<environment>.<system>` (`src/deploy.rs` in the monolith) →

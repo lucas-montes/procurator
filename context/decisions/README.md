@@ -4,7 +4,7 @@ Durable decisions, one file each: what, why, how to apply. Status `open` means w
 
 | File | Decision | Status |
 |---|---|---|
-| [dev-configs.md](dev-configs.md) | Service configs are TOML (the worker's is JSON); binaries take an explicit config path, no defaults in code | accepted |
+| [dev-configs.md](dev-configs.md) | Service configs are TOML; binaries take an explicit config path, no defaults in code | accepted |
 | [repohub-default-branch-main.md](repohub-default-branch-main.md) | Bare repos are created with `main` as `HEAD` | done |
 | [ci-deploy-push-scope.md](ci-deploy-push-scope.md) | The CI pushes a deployment's whole closure; checks keep the built-here rule | done |
 | [repohub-services-ui.md](repohub-services-ui.md) | Console shows the control plane and workers; repohub shows CI, cache and deployments | done (data path: repohub-delivery-reads.md) |
