@@ -15,9 +15,17 @@ interval_secs = 3600
 # How long an uploaded NAR may wait for its narinfo before GC removes it.
 orphan_grace_secs = 86400
 
+[stats]
+# Seconds between writes of the lookup and upload counts.
+flush_secs = 60
+# Kept counts: { resolution_secs, keep_secs } tiers. Empty: counted, not kept.
+retention = []
+
 # Anyone can read; pushing needs a token with a `write` grant.
 # Served at http://127.0.0.1:8081/public
 [caches.public]
+kind = "nix"
+store_dir = "/nix/store"
 visibility = "public"
 # Throwaway dev key committed next to this file. Generate your own:
 #   nix-store --generate-binary-cache-key my-cache-1 secret.pem public.pem
@@ -29,7 +37,10 @@ retention_days = 0    # 0 = keep until space is needed
 # Reading and pushing both need a token.
 # Served at http://127.0.0.1:8081/private
 [caches.private]
+kind = "nix"
+store_dir = "/nix/store"
 visibility = "private"
 sign_key_file = "./cache/cache-private.pem"
+priority = 30
 max_size = "50G"
 retention_days = 90

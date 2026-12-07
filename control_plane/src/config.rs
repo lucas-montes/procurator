@@ -3,11 +3,8 @@
 //! The TOML file is rendered by `nix/modules/control-plane.nix`. The `workers`
 //! array carries the deterministic worker inventory (see
 //! `crate::registry::DeclaredWorker`); it is validated fail-fast at startup,
-//! mirroring `worker/src/config.rs`. Unknown keys (e.g. the `role` envelope)
-//! are ignored so the file stays forward-compatible in both directions.
-//!
-//! Seeding the parsed inventory into `Node`'s registry happens in T03; this
-//! module only parses and validates.
+//! mirroring `worker/src/config.rs`. Every value comes from the file: there
+//! are no defaults here. The `log` section is read by `crate::logging`.
 
 use std::{
     fmt::{Display, Formatter},
@@ -22,19 +19,18 @@ use super::registry::{DeclaredWorker, RegistryError, WorkerId};
 
 /// One Nix-declared worker.
 ///
-/// One `[[workers]]` table: `id = "..."`, optional `addr = "..."` and
-/// `labels = [...]`. `addr` is informational only in pull mode (see
+/// One `[[workers]]` table: `id = "..."`, `labels = [...]` and optional
+/// `addr = "..."`. `addr` is informational only in pull mode (see
 /// `DeclaredWorker`), kept for logs, status views, and a future push
 /// transport.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkerEntry {
-    /// Worker id, matching the Nix `cluster.vms` name.
+    /// Worker id, matching the worker's `worker_id`.
     id: String,
     /// Informational deployment address hint from Nix, if any.
-    #[serde(default)]
     addr: Option<String>,
     /// Scheduling labels from Nix (reserved for a later scheduler plan).
-    #[serde(default)]
     labels: Vec<String>,
 }
 
@@ -63,14 +59,11 @@ pub struct Config {
     hostname: String,
     /// Address the Cap'n Proto `Master` listener binds to.
     addr: SocketAddr,
-    /// Deterministic worker inventory; empty when unconfigured.
-    #[serde(default)]
+    /// Deterministic worker inventory.
     workers: Vec<WorkerEntry>,
     /// Period of the state log lines (see `context/specs/log-events.md`).
-    #[serde(default = "default_state_log_interval_millis")]
     state_log_interval_millis: std::num::NonZeroU64,
     /// Metric history (`src/metrics/`); none: no history is kept.
-    #[serde(default)]
     metrics: Option<MetricsConfig>,
 }
 
@@ -95,10 +88,6 @@ impl Config {
     pub fn metrics(&self) -> Option<&MetricsConfig> {
         self.metrics.as_ref()
     }
-}
-
-fn default_state_log_interval_millis() -> std::num::NonZeroU64 {
-    std::num::NonZeroU64::new(10_000).unwrap_or(std::num::NonZeroU64::MIN)
 }
 
 impl Config {
@@ -204,11 +193,10 @@ impl std::error::Error for ConfigError {}
 mod tests {
     use super::Config;
 
-    /// A config with the `role` envelope the NixOS module writes, then the
-    /// `[[workers]]` tables in `workers`.
+    /// A config with the `[[workers]]` tables in `workers`.
     fn config_toml(workers: &str) -> String {
         format!(
-            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\n\n{workers}\n[role.Master]\npeers_addr = []\n"
+            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\n\n{workers}"
         )
     }
 
@@ -229,6 +217,7 @@ labels = ["gpu"]
 
 [[workers]]
 id = "w2"
+labels = []
 "#,
         );
 
@@ -245,17 +234,9 @@ id = "w2"
     }
 
     #[test]
-    fn tolerates_missing_workers_key() {
-        let config: Config = toml::from_str("hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\n")
-            .expect("config without workers must parse");
-        assert_eq!(config.workers.len(), 0);
-        assert_eq!(config.declared_workers().expect("empty inventory"), []);
-    }
-
-    #[test]
     fn rejects_duplicate_worker_ids() {
         let config: Config = toml::from_str(&config_toml(
-            "[[workers]]\nid = \"w1\"\n\n[[workers]]\nid = \"w1\"\n",
+            "[[workers]]\nid = \"w1\"\nlabels = []\n\n[[workers]]\nid = \"w1\"\nlabels = []\n",
         ))
         .expect("duplicate config still parses as TOML");
 
@@ -271,7 +252,7 @@ id = "w2"
     #[test]
     fn rejects_empty_worker_ids() {
         for id in ["", "   "] {
-            let workers = format!("[[workers]]\nid = {id:?}\n");
+            let workers = format!("[[workers]]\nid = {id:?}\nlabels = []\n");
             let config: Config = toml::from_str(&config_toml(&workers))
                 .expect("blank-id config still parses as TOML");
             assert!(
@@ -288,7 +269,7 @@ id = "w2"
     #[test]
     fn rejects_empty_hostname() {
         let config: Config =
-            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nworkers = []\n")
+            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nworkers = []\n")
                 .expect("blank-hostname config still parses as TOML");
         let err = format!(
             "{}",

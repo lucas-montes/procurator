@@ -46,13 +46,23 @@
       pkgs = pkgsFor system;
     in
     {
-      # Every Procurator role module. Each service's `package` defaults to
-      # the crane build for the host's system (`procuratorPackages`).
+      packages.${system} = packagesFor system;
+
+      # Every Procurator role module. The modules have no package defaults;
+      # this sets each one to the crane build for the host's system.
       nixosModules.default =
-        { pkgs, ... }:
+        { lib, pkgs, ... }:
+        let
+          packages = packagesFor pkgs.stdenv.hostPlatform.system;
+        in
         {
           imports = [ ./nix/modules ];
-          _module.args.procuratorPackages = packagesFor pkgs.stdenv.hostPlatform.system;
+          services.procurator = {
+            worker.package = lib.mkDefault packages.worker;
+            control-plane.package = lib.mkDefault packages.control_plane;
+            console.package = lib.mkDefault packages.console;
+            cache.package = lib.mkDefault packages.cache;
+          };
         };
 
       devShells.${system}.default = pkgs.mkShell {

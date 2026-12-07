@@ -102,7 +102,7 @@ pcr-test worker read
     polling `127.0.0.1:7001`;
   - `read` shows id `worker-1`, healthy, with 0 VMs.
 - **If not:** `journalctl -u procurator-worker-1`. Missing
-  `cloud-hypervisor` or `nix-store` means the launcher's `PATH` is wrong.
+  `cloud-hypervisor` or `nix-store` means the script's config or `PATH` is wrong.
 
 ### 3. Create a VM
 
@@ -376,7 +376,7 @@ Revert the `HELLO_NAME` change from step 12.
 | Task | Steps |
 |---|---|
 | T03 root flake evaluates | all (`nix run`, `nix build`) |
-| T04 shared worker config and launcher | 2, 8 |
+| T04 worker config | 2, 8 |
 | T05 NixOS modules | 8, 9 |
 | T06 `nix run .#worker-1` | 1, 2, 6, 8, 17 |
 | T07 `nix run .#qemu-worker` | 8, 9, 14, 17 |

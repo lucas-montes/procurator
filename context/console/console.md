@@ -63,21 +63,15 @@ Log convention:
   machine/unit/VM/sources pages, client-side filtering.
 
 ## Nix
-- `nix/modules/console.nix` (`services.procurator.console`): `controlPlane`/
-  `workers` names from `cluster.vms` → `journal_gateway` sources,
-  `local.*` → `journal_local`, `extraSources` raw flat tables; rendered with
-  `pkgs.formats.toml`. DynamicUser in
+- `nix/modules/console.nix` (`services.procurator.console`): `settings` is the
+  TOML (`settings.sources` = the flat source tables). DynamicUser in the
   `systemd-journal` group.
-- `nix/modules/journal-gateway.nix` was deleted 2026-12-04; `plans/platform-local.md` T05 adds it back (`services.procurator.journalGateway`:
-  `enable`, `port` 19531, `openFirewall`).
-- Package `console`: the crane build in `nix/packages.nix`, passed to the module as `procuratorPackages.console`. Its Nix eval test was deleted 2026-12-04.
+- A host read through `journal_gateway` sets NixOS' `services.journald.gateway.enable` and opens port 19531.
+- Package `console`: the crane build in `nix/packages.nix`, set as the module's `package` by `nixosModules.default` (no default in the module). No Nix eval test in the repo.
 
 ## Verified
-- `cargo test`: control_plane 29, worker 60, console 12. Clippy `-D warnings`
+- `cargo test`: control_plane 38, worker 79, console 13. Clippy `-D warnings`
   clean for the three crates.
-- Pure-eval checks: `console-fast`, `control-plane-fast`,
-  `worker-service-fast`, `services-system-eval` (fixed: it now declares a
-  cache, it was broken by the cache rewrite).
 - Manual e2e: real CP + worker logging to files; real journal-gatewayd
   (incl. disconnect + cursor resume); Chromium via puppeteer (map pulses,
   feeds update, no JS errors, repeated reloads don't stall).

@@ -12,7 +12,7 @@
   keys against its registry into supervisor `Create`/`Delete`, and pushes
   `pushData` heartbeats (`worker/src/heartbeat.rs`) tracking the last applied
   generation in a shared cell.
-- Inventory is Nix-declared on both sides (`cluster.vms`, CP `workers` list,
+- Inventory is Nix-declared on both sides (CP `settings.workers` list,
   worker `worker_id`); heartbeats add dynamic liveness. No persistence, no
   worker↔master auth (private net assumption).
 

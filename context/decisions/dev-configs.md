@@ -6,14 +6,13 @@ Date: 2026-11-29. Status: accepted (user).
 
 - **What:**
   - `control_plane::config::Config::read` parses TOML (`toml = "0.8"`), the same as the CI, repohub, cache and monolith configs; its `log` section too.
-  - The NixOS module renders it with `pkgs.formats.toml` (`nix/modules/control-plane.nix`). TOML has no null, so a worker's optional `addr` is dropped when null.
+  - The NixOS module renders `services.procurator.control-plane.settings` with `pkgs.formats.toml` (`nix/modules/control-plane.nix`).
 - **Why:** one format for every service config. The user asked for it before running the monolith by hand.
 - **The console is TOML too (2026-11-30, user):**
   - `console::config::Config::from_file` parses TOML.
   - A source is a flat `[[sources]]` table: `kind = "file" | "journal_gateway" | "journal_local"` and that kind's fields sit next to `name` and `service` (`#[serde(tag = "kind")]`, flattened).
-  - `nix/modules/console.nix` renders it with `pkgs.formats.toml`; `extraSources` takes the same flat shape.
-  - Every key is documented on the module option that renders it.
-- **The worker's TOML:** `nix/modules/worker/options.nix` renders `services.procurator.worker.settings` with `pkgs.formats.toml`; the option names are the Rust field names (`worker/src/config.rs`, `worker/src/ch/factory.rs`), so there is no Nix-to-Rust renaming.
+  - `nix/modules/console.nix` renders `settings` with `pkgs.formats.toml`.
+- **All modules (2026-12-06, user):** `settings` is the TOML itself, with no Nix option per key and no renaming. Default values live only in the module's config attrset; the Rust config structs have none, so a value missing from the file stops startup. Why: one place for defaults, and the least code.
 
 ## No defaults or fallbacks in code for local runs
 

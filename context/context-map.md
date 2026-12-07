@@ -57,8 +57,8 @@ Quick navigation for AI sessions working on Procurator.
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
   - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
 - `nix/` - Procurator's own Nix (examples live in `examples/`); being rebuilt by `plans/platform-local.md`
-  - `flake.nix`: `nixosModules.default` (imports `nix/modules`, passes the crane packages from `nix/packages.nix` as `procuratorPackages`; [decisions/nix-crane.md](decisions/nix-crane.md)) and the dev shell. No exported packages, checks or apps yet
-  - `nix/modules/`: NixOS modules: `worker/` (`options.nix`: options, `settings` = the TOML keys, `configFile`, `launcher`; `service.nix`: user + hardened unit; `launcher.nix`: dirs, dev TLS, exec; `vmm.nix`: bridge + NAT + `netdev`), `control-plane.nix`, `console.nix`, `cache.nix`, `ci.nix`, `repohub/` (the non-worker ones are repaired in T05: they still reference the deleted `cluster.vms`)
+  - `flake.nix`: `packages.x86_64-linux` (the crane packages of `nix/packages.nix`; [decisions/nix-crane.md](decisions/nix-crane.md)), `nixosModules.default` (imports `nix/modules` and sets each service's `package` with `mkDefault` to those builds; the modules have no package default and no extra module argument) and the dev shell. No checks or apps yet
+  - `nix/modules/`: `worker/`, `control-plane.nix`, `console.nix`, `cache.nix`. Each is a default config attrset (worker: `worker/config.nix`), the options `enable`/`package`/`settings` (the TOML itself, merged over the defaults), and the systemd unit. Defaults live only there, never in Rust ([decisions/dev-configs.md](decisions/dev-configs.md)). `worker/vmm.nix`: bridge, NAT, `netdev`. `ci.nix` and `repohub/` are on disk, not imported
   - `nix/lib/vm/` (`base`, `disk-image`, `store-image`, `volumes`, `resources`, `dns-filter`, `kernel-modules`, `guest-agent`): VM NixOS modules left from the deleted `mkVm`; `nix/lib/system/options.nix`: leftover schema prototype
 - `examples/` - self-contained example projects, each shaped like a user repo (its own `flake.nix`):
   - `python-server/` - stdlib HTTP server (`/`, `/health`) with pytest; `service.nix` runs it as a NixOS service. Being rebuilt as the deploy example in `plans/platform-local.md` T13
@@ -79,7 +79,7 @@ Read-only web UI built only from the services' own JSON logs (no RPC, no pushed 
 - `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, snapshot JSON
 - `console/src/http.rs` - axum: UI shell, `/api/model`, one SSE `/api/stream`
 - `console/assets/` - `index.html`, `app.js` (routing, map, pages), `app.css` (console-only rules; shared look from `ui/`)
-- Service side: `control_plane/src/{logging,msglog}.rs`, `worker/src/{logging,msglog,metrics}.rs` write the convention lines; `nix/modules/{console,journal-gateway}.nix`
+- Service side: `control_plane/src/{logging,msglog}.rs`, `worker/src/{logging,msglog,metrics}.rs` write the convention lines; `nix/modules/console.nix`
 
 ### Cache (`cache/`)
 Embeddable artifact cache in a hexagonal layout: named public/private caches, token auth, Nix front-end only. Plain HTTP, no TLS.

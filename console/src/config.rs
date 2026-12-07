@@ -1,5 +1,5 @@
 //! Console configuration (TOML, rendered by `nix/modules/console.nix` or
-//! written by hand for manual runs; commented examples in `dev/console*.toml`).
+//! written by hand for manual runs).
 //!
 //! ```toml
 //! http_addr = "127.0.0.1:8095"
@@ -92,33 +92,18 @@ impl SourceConfig {
     }
 }
 
-fn default_http_addr() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], 8095))
-}
-
-fn default_bootstrap_entries() -> u64 {
-    2000
-}
-
-fn default_stale_after_millis() -> u64 {
-    15_000
-}
-
 /// Console startup configuration.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
-    #[serde(default = "default_http_addr")]
     http_addr: SocketAddr,
     /// How many recent lines each source reads back at startup to rebuild
     /// the current state (state lines repeat every few seconds, so a few
     /// thousand lines is plenty).
-    #[serde(default = "default_bootstrap_entries")]
     bootstrap_entries: u64,
     /// A worker with no state line for this long is shown as unhealthy.
-    #[serde(default = "default_stale_after_millis")]
     stale_after_millis: u64,
     /// Repohub's base URL: the VM page links the run that deployed it.
-    #[serde(default)]
     repohub_url: Option<String>,
     sources: Vec<SourceConfig>,
 }
@@ -202,9 +187,15 @@ impl Config {
 mod tests {
     use super::{Config, SourceKind};
 
+    fn parse(sources: &str) -> Result<Config, String> {
+        Config::parse(&format!(
+            "http_addr = \"127.0.0.1:8095\"\nbootstrap_entries = 2000\nstale_after_millis = 15000\n{sources}"
+        ))
+    }
+
     #[test]
     fn parses_every_source_kind() {
-        let config = Config::parse(
+        let config = parse(
             r#"
             [[sources]]
             name = "cp"
@@ -242,7 +233,7 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_names_bad_services_and_unknown_kinds() {
-        let duplicate = Config::parse(
+        let duplicate = parse(
             r#"
             [[sources]]
             name = "a"
@@ -258,7 +249,7 @@ mod tests {
             "#,
         );
         assert!(duplicate.is_err());
-        let bad = Config::parse(
+        let bad = parse(
             r#"
             [[sources]]
             name = "a"
@@ -268,7 +259,7 @@ mod tests {
             "#,
         );
         assert!(bad.is_err());
-        let unknown = Config::parse(
+        let unknown = parse(
             r#"
             [[sources]]
             name = "a"
@@ -278,6 +269,6 @@ mod tests {
             "#,
         );
         assert!(unknown.is_err());
-        assert!(Config::parse("sources = []").is_err());
+        assert!(parse("sources = []").is_err());
     }
 }

@@ -9,11 +9,11 @@ The user, 2026-12-04: rebuild the platform's Nix after deleting the old `nix/`, 
   | What | How | Config source |
   |---|---|---|
   | control plane, cache, console, `vmm` bridge (`br0`) | NixOS services on the host | `~/.dotfiles/services/procurator.nix` (the user applies it) |
-  | worker-1 | host, `nix run .#worker-1` (a bash script) | the shared worker launcher |
-  | worker-2 | QEMU VM, `nix run .#qemu-worker` | the NixOS worker module, using the same launcher |
+  | worker-1 | host, `nix run .#worker-1` (a bash script) | `nix/modules/worker/config.nix` |
+  | worker-2 | QEMU VM, `nix run .#qemu-worker` | the NixOS worker module |
 
 - **worker-2 is a different machine.** It has its own Nix store (no share with the host) and its own `br0`. Everything it runs arrives through the **cache**, as it would on a remote server. worker-1 shares the host's store, so it finds the paths locally.
-- **Same worker everywhere:** the NixOS module and the host script run the worker through **one launcher**, built from one config builder (`nix/lib/worker/`). The launcher prepares the directories and dev TLS, then execs `worker <config.json>`. The module's `ExecStart` is that launcher. The host script runs it as a transient unit with `sudo systemd-run`, so worker-1 logs to the journal like a NixOS unit would.
+- **Same worker config everywhere:** the NixOS module and the host script both start from `nix/modules/worker/config.nix`. The host script runs the worker as a transient unit with `sudo systemd-run`, so worker-1 logs to the journal like a NixOS unit would.
 - **Out:**
   - CI and repohub: their modules stay on disk, not imported;
   - HA;
@@ -268,40 +268,34 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     - with the proxy on `0.0.0.0` and the default secret, the assertion fails as intended;
     - the dev launcher (`devTls = true`) builds (shellcheck passes).
 
-- [ ] T05: `NixOS modules repaired` (status:todo)
+- [x] T05: `NixOS modules: config, module, systemd unit` (status:done, 2026-12-06)
   - Scenario steps (`devtools/README.md`): 8, 9.
-  - Every `package` option defaults to `procuratorPackages.<crate>` (set by `nixosModules.default`, T03) instead of `pkgs.<crate>`; the worker already does (T04).
-  - **`nix/modules/default.nix`:** import `./worker`, `./control-plane.nix`,
-    `./cache.nix`, `./console.nix` and a new `./journal-gateway.nix`. No
-    `builder.nix`; `ci` and `repohub` are not imported.
-  - **`control-plane.nix`:** drop `cluster.vms`, `peers`/`peersAddr` and
-    name-based `workers`, leaving one `workers = listOf { id; labels; }`.
-    Drop the `role` envelope from the TOML.
-  - **`cache.nix`:** check it evaluates as-is. It has no `cluster.vms`
-    reference; fix whatever else is stale.
-  - **`console.nix`:**
-    - drop `cluster.vms`; gateway sources become `{ name; url; }`;
-    - add `local.workerUnits` (worker id → unit name; worker-1's unit is
-      `procurator-worker-1`);
-    - give the console journal read access.
-  - **`journal-gateway.nix`:** `services.journald.gateway` on a port, opened in the firewall.
-  - Done: a NixOS eval with all five enabled builds `toplevel.drvPath`.
+  - The user, 2026-12-06: as simple as possible: the config, a module the user configures, the systemd logic; no option per key; no defaults in Rust. Replaces T04's options/service/launcher split.
+  - **Every module** (`worker/`, `control-plane.nix`, `console.nix`, `cache.nix`) has:
+    - a plain attrset of default config, in the TOML's own keys (the worker's is `worker/config.nix`, so T06 can import it);
+    - three options: `enable`, `package` (no default; `nixosModules.default` sets it to the flake's `packages`), `settings` (`pkgs.formats.toml` type, merged over the defaults);
+    - the systemd unit; state in `StateDirectory`.
+  - **Rust:** no `#[serde(default)]` in the four services' config structs. Only `Option` fields may be absent (`ingress`, `metrics`, a worker entry's `addr`, `repohub_url`, `admin_token_sha256`). Exception: the `[log]` section (`logging.rs`), read before the config is validated.
+  - **No default, the user sets them:** worker `worker_id`, `master_addr`, `proxy.jwt_hs256_secret`; control plane `addr`; console `sources`; cache `caches.<name>.{visibility,sign_key_file}`.
+  - **Gone:** the worker launcher and `devTls`, the default JWT secret and its assertion, `cluster.vms`, peers, the `role` envelope, the cache's `openFirewall`/`user`/`group`/`extraArgs`. A watched remote host sets NixOS' own `services.journald.gateway.enable`.
+  - Checks are at startup: a missing or mistyped value is a Rust parse error in the journal, not an eval error.
+  - Verified 2026-12-06: a `nixosSystem` with the four services evaluates `toplevel.drvPath`; all four binaries load the rendered TOMLs (ports and paths moved to a scratch dir); tests of the four crates pass, clippy `-D warnings` and `cargo fmt --check` clean.
 
 - [ ] T06: `worker-1 on the host: nix run .#worker-1` (status:todo)
   - Scenario steps (`devtools/README.md`): 1, 2, 6, 8, 17.
-  - `nix/dev/worker-1.nix`: `lib.evalModules` of `nix/modules/worker/options.nix` (T04), and its `launcher`, with:
-    - `settings.worker_id = "worker-1"`, `settings.master_addr = "127.0.0.1:7001"`;
+  - `nix/dev/worker-1.nix`: a TOML from `lib.recursiveUpdate (import ../modules/worker/config.nix { inherit pkgs; stateDir = "/var/lib/procurator-dev/worker-1"; })` and:
+    - `worker_id = "worker-1"`, `master_addr = "127.0.0.1:7001"`, a throwaway `proxy.jwt_hs256_secret`;
     - RPC on `127.0.0.1:7100`, ingress on `127.0.0.1:18100` (domain `apps.local`);
-    - bridge `br0` (from the dotfiles' `vmm`);
-    - `settings.vmm.state_dir = "/var/lib/procurator-dev/worker-1"`, and `devTls`.
-  - The script runs `sudo systemd-run --unit=procurator-worker-1 --collect …launcher`, then follows `journalctl -fu procurator-worker-1`. Ctrl-C stops following, and `nix run .#worker-1 -- stop` stops the unit.
+    - bridge `br0` (from the dotfiles' `vmm`).
+  - The script creates a self-signed certificate at the proxy's TLS paths if there is none (openssl command: `git show edca616:nix/modules/worker/launcher.nix`), then runs `sudo systemd-run --unit=procurator-worker-1 --collect … worker <config.toml>` with `nix` on `PATH`, then follows `journalctl -fu procurator-worker-1`. Ctrl-C stops following, and `nix run .#worker-1 -- stop` stops the unit.
   - Done: the unit is active and its journal shows polls to the control plane.
 
 - [ ] T07: `worker-2 in QEMU: nix run .#qemu-worker` (status:todo)
   - Scenario steps (`devtools/README.md`): 8, 9, 14, 17.
-  - `nix/dev/qemu-worker.nix`: a NixOS VM (nixpkgs' `qemu-vm.nix`) with the worker, `vmm` (`br0` inside the VM, NAT out through `eth0`) and journal-gateway modules.
+  - `nix/dev/qemu-worker.nix`: a NixOS VM (nixpkgs' `qemu-vm.nix`) with the worker, `vmm` (`br0` inside the VM, NAT out through `eth0`) modules, and `services.journald.gateway.enable` with port 19531 open.
   - Settings:
     - `settings.worker_id = "worker-2"`, `settings.master_addr = "10.0.2.2:7001"`, `settings.rpc_listen_addr = "0.0.0.0:7100"` (QEMU's port forward reaches the guest's eth0, not its loopback);
+    - a throwaway `settings.proxy.jwt_hs256_secret`, and a self-signed certificate created before the worker starts (as T06);
     - ingress `0.0.0.0:18100` (domain `apps.local`);
     - nested KVM (`-cpu max`).
   - **Own store, nothing shared with the host:**
@@ -325,6 +319,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     - `vmm` as today, optionally with `dnsWildcardDomain = "apps.local"`;
     - `console` with the local control plane, local `worker-1 → procurator-worker-1`, and the gateway `worker-2 → http://127.0.0.1:19532`.
   - Import `inputs.procurator.nixosModules.default` instead of `nixosModules.x86_64-linux.procurator` (luctop and lucver).
+  - Everything goes in `<service>.settings`, in the TOML's keys: `control-plane.settings.workers = [ { id = "worker-1"; labels = [ ]; } … ]`; `metrics = { database; retention = [ { resolution_secs; keep_secs; } ]; }`; `console.settings.sources = [ { name; service; kind; unit; } … ]` (plus `url` for `journal_gateway`); `cache.settings.caches.public = { visibility; sign_key_file; }`.
   - Apply with `nixos-rebuild switch --flake ~/.dotfiles#luctop --override-input procurator path:/home/lucas/Projects/procurator`.
   - The user applies this; it's outside the repo.
   - Done: `systemctl status procurator-control-plane procurator-cache procurator-console` shows all active.

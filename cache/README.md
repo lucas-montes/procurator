@@ -89,15 +89,19 @@ cache's public key at startup.
 
 ## Configuration
 
-One TOML file, passed with `--config`. See [example.toml](example.toml).
+One TOML file, passed with `--config`. See [example.toml](example.toml). The server has no
+defaults: only `admin_token_sha256` may be left out. The defaults below are the
+NixOS module's.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `addr` | `127.0.0.1:8081` | Address to bind. Plain HTTP only. |
+| `addr` | `0.0.0.0:8081` | Address to bind. Plain HTTP only. |
 | `storage_dir` | `/var/lib/procurator-cache` | Holds `blobs/`, `staging/`, `index.sqlite`. |
 | `admin_token_sha256` | none | Hex SHA-256 of the bootstrap admin token. |
 | `gc.interval_secs` | `3600` | Seconds between GC passes. |
 | `gc.orphan_grace_secs` | `86400` | How long an uploaded NAR may wait for its narinfo. |
+| `stats.flush_secs` | `60` | Seconds between writes of the lookup and upload counts. |
+| `stats.retention` | 1 min for 7 days, 1 h for 90 days | Kept counts, as `{ resolution_secs, keep_secs }` tiers. |
 
 Each `[caches.<name>]` table (at least one is required):
 
@@ -126,9 +130,7 @@ The flake ships a NixOS module ([../nix/modules/cache.nix](../nix/modules/cache.
 that generates the TOML config and runs the server as a hardened systemd unit
 (`procurator-cache.service`) under its own user.
 
-### 1) Add the module and the overlay
-
-The overlay provides `pkgs.cache`, which the module uses as its default package.
+### 1) Add the module
 
 ```nix
 {
@@ -138,8 +140,7 @@ The overlay provides `pkgs.cache`, which the module uses as its default package.
     nixosConfigurations.cache-host = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
-        procurator.nixosModules.x86_64-linux.procurator
-        { nixpkgs.overlays = [ procurator.overlays.default ]; }
+        procurator.nixosModules.default
         ./cache.nix
       ];
     };
@@ -164,7 +165,7 @@ printf %s "$TOKEN" | sha256sum
 The `procurator-cache` user exists once the module has been deployed; until
 then, create the files as root and `chown` them after the first switch (the
 service restarts on failure, so it picks them up). Use a secrets manager
-(sops-nix, agenix) in place of `install` in real deployments. Pass `signKeyFile` as a **string** path: a Nix path literal
+(sops-nix, agenix) in place of `install` in real deployments. Pass `sign_key_file` as a **string** path: a Nix path literal
 (`./public.secret`) would copy the key into the world-readable Nix store.
 
 ### 3) Configure the caches
@@ -175,19 +176,19 @@ service restarts on failure, so it picks them up). Use a secrets manager
   services.procurator.cache = {
     enable = true;
     # Bind locally; a TLS reverse proxy is the only public entry point.
-    addr = "127.0.0.1:8081";
-    adminTokenSha256 = "<output of sha256sum above>";
+    settings.addr = "127.0.0.1:8081";
+    settings.admin_token_sha256 = "<output of sha256sum above>";
 
-    caches.public = {
+    settings.caches.public = {
       visibility = "public";
-      signKeyFile = "/etc/procurator-cache/public.secret";
-      maxSize = "100G";
+      sign_key_file = "/etc/procurator-cache/public.secret";
+      max_size = "100G";
     };
-    caches.internal = {
+    settings.caches.internal = {
       visibility = "private";
-      signKeyFile = "/etc/procurator-cache/internal.secret";
-      maxSize = "200G";
-      retentionDays = 90;
+      sign_key_file = "/etc/procurator-cache/internal.secret";
+      max_size = "200G";
+      retention_days = 90;
     };
   };
 
@@ -211,20 +212,9 @@ service restarts on failure, so it picks them up). Use a secrets manager
 }
 ```
 
-| Option | Default | Maps to |
-|---|---|---|
-| `enable` | `false` | Runs `procurator-cache.service`. |
-| `package` | `pkgs.cache` | The server binary. |
-| `addr` | `0.0.0.0:8081` | `addr` |
-| `storageDir` | `/var/lib/procurator-cache` | `storage_dir` (the only writable path) |
-| `adminTokenSha256` | `null` | `admin_token_sha256` (must be 64 lowercase hex characters) |
-| `gc.intervalSecs`, `gc.orphanGraceSecs` | `3600`, `86400` | `[gc]` |
-| `caches.<name>.{visibility, signKeyFile, kind, storeDir, priority, maxSize, retentionDays}` | see [Configuration](#configuration) | `[caches.<name>]` |
-| `openFirewall` | `false` | Opens the port from `addr`. |
-| `user`, `group` | `procurator-cache` | Service account. |
-| `extraArgs` | `[]` | Extra command-line arguments. |
-
-Evaluation fails if no cache is defined or the admin hash is malformed.
+`settings` is the TOML of [Configuration](#configuration), over the defaults
+listed there. Invalid config stops the service at startup: see
+`journalctl -u procurator-cache`.
 
 ### 4) Mint tokens and point clients at it
 

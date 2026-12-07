@@ -54,19 +54,13 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileConfig {
-    #[serde(default = "default_addr")]
     addr: String,
-    #[serde(default = "default_storage_dir")]
     storage_dir: PathBuf,
     /// Hex SHA-256 of the bootstrap admin token.
-    #[serde(default)]
     admin_token_sha256: Option<String>,
-    #[serde(default)]
     gc: GcSection,
     /// Lookup and upload counts (`domain::stats`); none: counted, not kept.
-    #[serde(default)]
     stats: StatsSection,
-    #[serde(default)]
     caches: BTreeMap<String, CacheSection>,
 }
 
@@ -74,23 +68,8 @@ struct FileConfig {
 #[serde(deny_unknown_fields)]
 struct StatsSection {
     /// Seconds between writes of the counts to the index.
-    #[serde(default = "default_stats_flush")]
     flush_secs: u64,
-    #[serde(default)]
     retention: Vec<TierSection>,
-}
-
-impl Default for StatsSection {
-    fn default() -> Self {
-        Self {
-            flush_secs: default_stats_flush(),
-            retention: Vec::new(),
-        }
-    }
-}
-
-fn default_stats_flush() -> u64 {
-    60
 }
 
 #[derive(Debug, Deserialize)]
@@ -103,45 +82,28 @@ struct TierSection {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GcSection {
-    #[serde(default = "default_gc_interval")]
     interval_secs: u64,
-    #[serde(default = "default_orphan_grace")]
     orphan_grace_secs: u32,
-}
-
-impl Default for GcSection {
-    fn default() -> Self {
-        Self {
-            interval_secs: default_gc_interval(),
-            orphan_grace_secs: default_orphan_grace(),
-        }
-    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CacheSection {
-    #[serde(default)]
     kind: Kind,
     visibility: VisibilityName,
     sign_key_file: PathBuf,
-    #[serde(default = "default_store_dir")]
     store_dir: String,
-    #[serde(default = "default_priority")]
     priority: u32,
     /// Quota such as `50G`; `0` is unlimited.
-    #[serde(default = "default_max_size")]
     max_size: String,
     /// Days an unread path is kept; `0` keeps it until space runs out.
-    #[serde(default)]
     retention_days: u32,
 }
 
 /// Which front-end a cache speaks. Why: Bazel and REAPI come later.
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
-    #[default]
     Nix,
 }
 
@@ -150,34 +112,6 @@ enum Kind {
 enum VisibilityName {
     Public,
     Private,
-}
-
-fn default_addr() -> String {
-    String::from("127.0.0.1:8081")
-}
-
-fn default_storage_dir() -> PathBuf {
-    PathBuf::from("/var/lib/procurator-cache")
-}
-
-fn default_gc_interval() -> u64 {
-    3600
-}
-
-fn default_orphan_grace() -> u32 {
-    86_400
-}
-
-fn default_store_dir() -> String {
-    String::from("/nix/store")
-}
-
-fn default_priority() -> u32 {
-    30
-}
-
-fn default_max_size() -> String {
-    String::from("0")
 }
 
 /// Parse `50G` / `100M` / `10K` / plain bytes.
@@ -374,28 +308,37 @@ mod tests {
         assert_eq!(parse_size("99999999999999999999G"), None);
     }
 
-    #[test]
-    fn loads_public_and_private_caches() {
-        let config = load(
-            r#"
+    const VALID: &str = r#"
 addr = "127.0.0.1:9000"
 storage_dir = "/tmp/x"
 admin_token_sha256 = "1734d503f6aa6a047c36d113cbad769f719c93784b469b771c4c3e7c63adbefd"
 [gc]
 interval_secs = 60
+orphan_grace_secs = 86400
+[stats]
+flush_secs = 30
+retention = []
 [caches.public]
+kind = "nix"
 visibility = "public"
 sign_key_file = "KEY"
+store_dir = "/nix/store"
+priority = 30
+max_size = "0"
+retention_days = 0
 [caches.internal]
 kind = "nix"
 visibility = "private"
 sign_key_file = "KEY"
+store_dir = "/nix/store"
+priority = 10
 max_size = "10G"
 retention_days = 30
-priority = 10
-"#,
-        )
-        .unwrap();
+"#;
+
+    #[test]
+    fn loads_public_and_private_caches() {
+        let config = load(VALID).unwrap();
         assert_eq!(config.addr().port(), 9000);
         assert_eq!(config.storage_dir(), Path::new("/tmp/x"));
         assert!(config.admin_token().is_some());
@@ -417,29 +360,36 @@ priority = 10
 
     #[test]
     fn refuses_bad_configs() {
-        let cache = "[caches.c]\nvisibility = \"public\"\nsign_key_file = \"KEY\"\n";
+        let (no_caches, _) = VALID.split_once("[caches.public]").unwrap();
+        let error = load(&format!("{no_caches}[caches]\n"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("at least one"), "{error:?}");
+
+        // One edit to the valid config, and the error it gives.
         let cases = [
-            (String::from("addr = \"127.0.0.1:1\"\n"), "at least one"),
-            (format!("addr = \"nope\"\n{cache}"), "not ip:port"),
-            (format!("admin_token_sha256 = \"abc\"\n{cache}"), "64 hex"),
-            (format!("{cache}max_size = \"lots\"\n"), "bad max_size"),
-            (format!("{cache}store_dir = \"nix/store\"\n"), "store_dir"),
-            (format!("{cache}unknown = 1\n"), "unknown field"),
+            ("127.0.0.1:9000", "nope", "not ip:port"),
+            ("1734d503", "abc", "64 hex"),
+            ("\"10G\"", "\"lots\"", "bad max_size"),
+            ("\"/nix/store\"", "\"nix/store\"", "store_dir"),
             (
-                format!("[gc]\ninterval_secs = 0\n{cache}"),
+                "priority = 10",
+                "priority = 10\nunknown = 1",
+                "unknown field",
+            ),
+            (
+                "interval_secs = 60",
+                "interval_secs = 0",
                 "must be positive",
             ),
-            (cache.replace("caches.c", "caches.Bad_Name"), "cache names"),
-            (cache.replace("KEY", "/nonexistent/key"), "sign_key_file"),
-            (cache.replace("public", "open"), "unknown variant"),
-            (
-                String::from("[caches.c]\nvisibility = \"public\"\n"),
-                "sign_key_file",
-            ),
+            ("caches.public", "caches.Bad_Name", "cache names"),
+            ("\"KEY\"", "\"/nonexistent/key\"", "sign_key_file"),
+            ("\"public\"", "\"open\"", "unknown variant"),
+            ("sign_key_file = \"KEY\"\n", "", "sign_key_file"),
         ];
-        for (body, expected) in cases {
-            let error = load(&body).unwrap_err().to_string();
-            assert!(error.contains(expected), "{body:?} gave {error:?}");
+        for (from, to, expected) in cases {
+            let error = load(&VALID.replace(from, to)).unwrap_err().to_string();
+            assert!(error.contains(expected), "{to:?} gave {error:?}");
         }
     }
 

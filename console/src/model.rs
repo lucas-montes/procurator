@@ -657,6 +657,10 @@ mod tests {
     fn model() -> Model {
         let config: Config = toml::from_str(
             r#"
+            http_addr = "127.0.0.1:8095"
+            bootstrap_entries = 2000
+            stale_after_millis = 15000
+
             [[sources]]
             name = "cp"
             service = "control_plane"

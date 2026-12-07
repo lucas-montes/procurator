@@ -505,7 +505,7 @@ mod tests {
             .and_then(|listener| listener.local_addr())
             .unwrap();
         let config: Config = toml::from_str(&format!(
-            "hostname = \"cp\"\naddr = \"{addr}\"\n\n[[workers]]\nid = \"w1\"\n"
+            "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\n\n[[workers]]\nid = \"w1\"\nlabels = []\n"
         ))
         .unwrap();
         let publisher = start(&config).unwrap();
@@ -533,7 +533,7 @@ mod tests {
     #[tokio::test]
     async fn deployments_reach_the_embedded_node() {
         let config: Config = toml::from_str(
-            "hostname = \"cp\"\naddr = \"127.0.0.1:0\"\n\n[[workers]]\nid = \"w1\"\n",
+            "hostname = \"cp\"\naddr = \"127.0.0.1:0\"\nstate_log_interval_millis = 10000\n\n[[workers]]\nid = \"w1\"\nlabels = []\n",
         )
         .expect("test config must parse");
         let publisher = start(&config).unwrap();

@@ -241,6 +241,7 @@ impl VmFactory for Factory {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Config {
     binary_path: PathBuf,
     runtime_dir: PathBuf,
@@ -255,15 +256,9 @@ pub struct Config {
     ip_pool_start: Ipv4Addr,
     ip_pool_end: Ipv4Addr,
     ip_netmask: Ipv4Addr,
-    #[serde(default)]
     artifact_sources: Vec<String>, //TODO: this hsould probably come from the ArtifactsResolver or something
     /// How much of each VM's journal is kept for `readLogs`, in bytes.
-    #[serde(default = "default_guest_log_bytes")]
     guest_log_bytes: usize,
-}
-
-fn default_guest_log_bytes() -> usize {
-    1 << 20
 }
 
 impl Config {

@@ -30,7 +30,7 @@ At startup each source reads back its last `bootstrap_entries` lines to rebuild 
 
 ## Configuration
 
-One TOML file, passed as the only argument. Every key is explained in the commented examples [`dev/console.toml`](../dev/console.toml) (worker on this machine) and [`dev/console-qemu.toml`](../dev/console-qemu.toml) (workers in QEMU VMs). The NixOS module writes the same format.
+One TOML file, passed as the only argument. Every key is required. The NixOS module writes the same format.
 
 ```toml
 http_addr = "127.0.0.1:8095"     # the web UI; no authentication, keep it on loopback
@@ -64,14 +64,17 @@ nix develop -c cargo run -p console -- dev/console-qemu.toml    # then open http
 ## NixOS
 
 ```nix
-# On the hosts being watched:
-services.procurator.journalGateway.enable = true;   # unauthenticated: trusted network only
+# On the remote hosts being watched (unauthenticated: trusted network only):
+services.journald.gateway.enable = true;
+networking.firewall.allowedTCPPorts = [ 19531 ];
 
 # On the console host:
 services.procurator.console = {
   enable = true;
-  controlPlane = "cp-1";            # names in cluster.vms
-  workers = [ "worker-1" "worker-2" ];
+  settings.sources = [
+    { name = "cp"; service = "control_plane"; kind = "journal_local"; unit = "procurator-control-plane.service"; }
+    { name = "worker-2"; service = "worker:worker-2"; kind = "journal_gateway"; url = "http://10.0.0.12:19531"; unit = "procurator-worker.service"; }
+  ];
 };
 ```
 

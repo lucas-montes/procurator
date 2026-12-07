@@ -80,9 +80,7 @@ These are the steps in order. The 2026-11-30 bring-up through a QEMU worker hit 
    - **Disk `image_type`** is sent as `Raw`, the variant name the API takes (`RAW_IMAGE` in `ch/dtos.rs`). The control plane encodes `Raw` (`control_plane/src/embedded.rs` `DISK_TYPE`), and the worker maps `""` and `"raw"` to `Raw`.
    - **Why:** cloud-hypervisor's API rejects `"raw"` (`unknown variant raw`). The `--disk image_type=raw` CLI flag is a different parser and is fine.
 
-The NixOS module (`nix/modules/worker/service.nix`):
-- **Tools and groups:** the unit has `nix` on `path` and declares the `netdev` group.
-- **Directories:** tmpfiles creates `vmRuntimeDir` and `vmStateDir`, because `ReadWritePaths` must exist before `ExecStartPre`. `RuntimeDirectory` is set only when `vmRuntimeDir` is under `/run/`.
+The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `path` and the user in `kvm` and `netdev` (declared by `vmm.nix`). State and runtime dirs are under its `StateDirectory`, `/var/lib/procurator-worker`.
 
 ## Tests
 

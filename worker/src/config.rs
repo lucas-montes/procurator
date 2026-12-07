@@ -16,23 +16,20 @@ pub struct Config<F: Factory> {
     /// Required: blank ids fail startup.
     worker_id: String,
     /// Control-plane address polled for assignments and heartbeats.
-    /// Required (`nix/modules/worker/options.nix`: `settings.master_addr`).
     master_addr: SocketAddr,
     /// Interval between assignment polls.
-    #[serde(default = "default_poll_interval_millis")]
     poll_interval_millis: NonZeroU64,
     /// Interval between heartbeat pushes.
-    #[serde(default = "default_heartbeat_interval_millis")]
     heartbeat_interval_millis: NonZeroU64,
     proxy: ProxyConfig,
     /// The app ingress (D5); none: apps are not served through the worker.
-    #[serde(default)]
     ingress: Option<IngressConfig>,
     vmm: F::Config,
 }
 
 /// Where the app ingress listens and the domain its hosts end in.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct IngressConfig {
     listen_addr: SocketAddr,
     /// A request for `<service>.<environment>.<system>.<domain>` reaches the
@@ -88,14 +85,6 @@ impl<F: Factory> Config<F> {
     }
 }
 
-fn default_poll_interval_millis() -> NonZeroU64 {
-    NonZeroU64::new(2000).unwrap_or(NonZeroU64::MIN)
-}
-
-fn default_heartbeat_interval_millis() -> NonZeroU64 {
-    NonZeroU64::new(5000).unwrap_or(NonZeroU64::MIN)
-}
-
 impl<F: Factory> Config<F> {
     pub fn from_file(path: impl AsRef<Path> + std::fmt::Debug) -> Self {
         let contents = std::fs::read_to_string(&path).unwrap_or_else(|e| {
@@ -125,6 +114,7 @@ impl<F: Factory> Config<F> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProxyConfig {
     public_listen_addr: SocketAddr,
     tls_cert_path: PathBuf,
@@ -225,6 +215,8 @@ mod tests {
             r#"
 rpc_listen_addr = "127.0.0.1:8080"
 health_tick_millis = 1000
+poll_interval_millis = 2500
+heartbeat_interval_millis = 7000
 {extra}
 
 [proxy]
@@ -294,26 +286,13 @@ upstream_request_timeout_millis = 30000
     fn parses_pull_fields() {
         let config = parse(
             r#"worker_id = "w1"
-master_addr = "127.0.0.1:5000"
-poll_interval_millis = 2500
-heartbeat_interval_millis = 7000"#,
+master_addr = "127.0.0.1:5000""#,
         );
 
         assert_eq!(config.worker_id, "w1");
         assert_eq!(config.master_addr.to_string(), "127.0.0.1:5000");
         assert_eq!(config.poll_interval_millis.get(), 2500);
         assert_eq!(config.heartbeat_interval_millis.get(), 7000);
-    }
-
-    #[test]
-    fn defaults_poll_intervals() {
-        let config = parse(
-            r#"worker_id = "w1"
-master_addr = "127.0.0.1:5000""#,
-        );
-
-        assert_eq!(config.poll_interval_millis.get(), 2000);
-        assert_eq!(config.heartbeat_interval_millis.get(), 5000);
     }
 
     #[test]
@@ -347,8 +326,8 @@ master_addr = "127.0.0.1:5000""#,
     fn parses_nix_rendered_shape_for_real_backend() {
         use crate::ch::Factory as ChFactory;
 
-        // Mirrors the TOML that nix/modules/worker/options.nix renders from
-        // its `settings` defaults (keys sorted, as pkgs.formats.toml writes
+        // Mirrors the TOML that nix/modules/worker renders from its
+        // config.nix and the user's `settings` (keys sorted, as pkgs.formats.toml writes
         // them); if the module adds a key, add it here too.
         let rendered = r#"
 health_tick_millis = 1000
@@ -371,6 +350,7 @@ tls_key_path = "/var/lib/procurator-worker/tls/server.key"
 upstream_request_timeout_millis = 30000
 
 [vmm]
+artifact_sources = []
 binary_path = "/bin/cloud-hypervisor"
 bridge_gateway = "10.0.0.1"
 bridge_name = "br0"
