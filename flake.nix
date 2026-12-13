@@ -44,9 +44,24 @@
 
       system = "x86_64-linux";
       pkgs = pkgsFor system;
+
+      # VM image builder for workers (nix/lib/vmImage.nix).
+      vmImage = import ./nix/lib/vmImage.nix {
+        inherit pkgs nixpkgs system;
+      };
     in
     {
-      packages.${system} = packagesFor system;
+      lib.${system}.vmImage = vmImage;
+
+      packages.${system} = packagesFor system // {
+        # A minimal VM image, to check that the builder works (T10).
+        vm-image =
+          (vmImage {
+            modules = [
+              { networking.hostName = "vm-example"; }
+            ];
+          }).dir;
+      };
 
       # Every Procurator role module. The modules have no package defaults;
       # this sets each one to the crane build for the host's system.

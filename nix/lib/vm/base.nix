@@ -63,9 +63,7 @@
     # Off: its timer delayed boot (minimal.nix only sets it as a default).
     logrotate.enable = false;
     # limit journal disk usage to avoid long journal maintenance stalls
-    journald = {
-      extraConfig = "SystemMaxUse=50m";
-    };
+    journald.settings.Journal.SystemMaxUse = "50m";
   };
 
   users.users.root = {

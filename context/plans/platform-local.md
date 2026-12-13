@@ -333,11 +333,13 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
 
 ### Step 2: deploy the python server and send requests to it
 
-- [ ] T10: `VM image builder` (status:todo)
+- [x] T10: `VM image builder` (status:done, 2026-12-13)
   - Scenario steps (`devtools/README.md`): 3.
   - `nix/lib/vmImage.nix`: `lib.<system>.vmImage { modules }` → `{ kernel, initrd, disk, cmdline }`, in one output directory.
   - It's a slim copy of the deleted `mkVm.nix` (`git show 0db67dd~1:nix/lib/mkVm.nix`) with only the full root disk mode, reusing `nix/lib/vm/{base,disk-image,kernel-modules,guest-agent}.nix`.
   - Done: `nix build` of an image works, and so does booting it by hand on worker-1 (T11 `worker create`).
+  - Evidence: `nix build .#packages.x86_64-linux.vm-image` builds `kernel`, `initrd`, `rootfs.img` (1.1 GB, sparse) and `cmdline` (with `init=`) in one directory. Booting is not checked yet: that is T11.
+  - Built as `nix/lib/vmImage.nix`, exposed as `lib.<system>.vmImage`. `nix/lib/vm/base.nix` moved to the journald `settings` option, which the nixpkgs in use requires.
 
 - [ ] T11: `Manual-test CLI: pcr-test` (status:todo)
   - Scenario steps (`devtools/README.md`): 2–5, 8, 10–16.
