@@ -322,12 +322,14 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Written 2026-12-13 (dotfiles `services/procurator.nix`, not committed there): worker-2 in the control plane and in the console (gateway 19532), metrics on. The luctop toplevel evaluates and the generated TOML is as above. Apply: `nixos-rebuild test --sudo --flake ~/.dotfiles#luctop`. The control plane should reload its inventory without restarting; that is the first live check of the reload path.
   - Done: `systemctl status procurator-control-plane procurator-cache procurator-console` shows all active.
 
-- [ ] T09: `Verify step 1` (status:todo)
+- [x] T09: `Verify step 1` (status:done, 2026-12-13)
   - Scenario steps (`devtools/README.md`): 8.
   - The console at http://127.0.0.1:8095 shows worker-1 and worker-2 healthy, with poll and heartbeat traffic to the control plane.
   - `curl 127.0.0.1:8095/api/model` agrees.
   - The cache answers `GET /public/nix-cache-info`.
   - Record the evidence here.
+  - Evidence, 2026-12-13: the console model at 127.0.0.1:8095/api/model lists worker-1 and worker-2 healthy, and all three sources (control plane, worker-1, worker-2 via the gateway) connected, with lines flowing (last line under 1 s old). The control plane log shows getAssignment polls and pushData heartbeats from both workers every few seconds. GET 127.0.0.1:8081/public/nix-cache-info returns 200. No deployment yet (generation 0): T10 onward deploy.
+
 
 ### Step 2: deploy the python server and send requests to it
 
