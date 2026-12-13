@@ -248,7 +248,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     - `nixosModules.default`: imports `nix/modules` and sets `_module.args.procuratorPackages` to those packages for the host's system. No overlay.
     - `devShells.x86_64-linux.default`, inline.
   - Removed: `nix/flake/` (`packages.nix`, `shell.nix`; packages now in `nix/packages.nix`), the overlay, `libs`, `stack`, old apps, the dev cluster, every check.
-  - Later tasks add outputs only when they need them: `apps`/`packages` for `worker-1` and `qemu-worker` (T06, T07), the VM image builder (T10), `pcr-test` (T11).
+  - Later tasks add outputs only when they need them: `apps.worker`, the QEMU worker (T06), the VM image builder (T10), `pcr-test` (T11).
   - Verified 2026-12-05: `nix flake show` lists `devShells.x86_64-linux.default` and `nixosModules.default`; `nix develop -c cargo --version` → 1.100.0; `procuratorPackages` evaluates to 11 packages (`worker` → `worker-0.1.0.drv`). No package was built (stopped by the user); the first build is T05/T08.
 
 - [x] T04: `Worker module: options/service split, TOML config, shared launcher` (status:done, 2026-12-05)
@@ -281,35 +281,29 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Checks are at startup: a missing or mistyped value is a Rust parse error in the journal, not an eval error.
   - Verified 2026-12-06: a `nixosSystem` with the four services evaluates `toplevel.drvPath`; all four binaries load the rendered TOMLs (ports and paths moved to a scratch dir); tests of the four crates pass, clippy `-D warnings` and `cargo fmt --check` clean.
 
-- [ ] T06: `worker-1 on the host: nix run .#worker-1` (status:todo)
-  - Scenario steps (`devtools/README.md`): 1, 2, 6, 8, 17.
-  - `nix/dev/worker-1.nix`: a TOML from `lib.recursiveUpdate (import ../modules/worker/config.nix { inherit pkgs; stateDir = "/var/lib/procurator-dev/worker-1"; })` and:
-    - `worker_id = "worker-1"`, `master_addr = "127.0.0.1:7001"`, a throwaway `proxy.jwt_hs256_secret`;
-    - RPC on `127.0.0.1:7100`, ingress on `127.0.0.1:18100` (domain `apps.local`);
-    - bridge `br0` (from the dotfiles' `vmm`).
-  - The script creates a self-signed certificate at the proxy's TLS paths if there is none (openssl command: `git show edca616:nix/modules/worker/launcher.nix`), then runs `sudo systemd-run --unit=procurator-worker-1 --collect … worker <config.toml>` with `nix` on `PATH`, then follows `journalctl -fu procurator-worker-1`. Ctrl-C stops following, and `nix run .#worker-1 -- stop` stops the unit.
-  - Done: the unit is active and its journal shows polls to the control plane.
-
-- [ ] T07: `worker-2 in QEMU: nix run .#qemu-worker` (status:todo)
-  - Scenario steps (`devtools/README.md`): 8, 9, 14, 17.
-  - `nix/dev/qemu-worker.nix`: a NixOS VM (nixpkgs' `qemu-vm.nix`) with the worker, `vmm` (`br0` inside the VM, NAT out through `eth0`) modules, and `services.journald.gateway.enable` with port 19531 open.
+- [x] T06: `nix run .#worker: boot a worker in QEMU` (status:done, 2026-12-13)
+  - `apps.<system>.worker` builds and boots a QEMU VM running worker-2. Nothing else needs to be set up.
+  - `nix/dev/qemu-worker.nix`: a NixOS VM (nixpkgs' `qemu-vm.nix`) with the worker and `vmm` (`br0` inside the VM, NAT out through `eth0`) modules, and `services.journald.gateway.enable` with port 19531 open.
   - Settings:
     - `settings.worker_id = "worker-2"`, `settings.master_addr = "10.0.2.2:7001"`, `settings.rpc_listen_addr = "0.0.0.0:7100"` (QEMU's port forward reaches the guest's eth0, not its loopback);
-    - a throwaway `settings.proxy.jwt_hs256_secret`, and a self-signed certificate created before the worker starts (as T06);
+    - a throwaway `settings.proxy.jwt_hs256_secret`, and a self-signed certificate created before the worker starts;
     - ingress `0.0.0.0:18100` (domain `apps.local`);
     - nested KVM (`-cpu max`).
   - **Own store, nothing shared with the host:**
     - `virtualisation.mountHostNixStore = false` and `useNixStoreImage = true`, with a writable store on the qcow2 (`writableStoreUseTmpfs = false`; lessons in the old `dev/local-dev.md` §2–3);
     - substituters as described in "How a deploy reaches each worker";
-    - qcow2 at `~/.local/state/procurator/worker-2.qcow2`, and QEMU's
-      `TMPDIR` under `~/.local/state/procurator/worker-2/`, never `/tmp`.
+    - qcow2 at `~/.local/state/procurator/worker-2.qcow2`, and QEMU's `TMPDIR` under `~/.local/state/procurator/worker-2/`, never `/tmp`.
   - Forwards 7102 → 7100, 18102 → 18100, 19532 → 19531, 2222 → 22 (ssh, root/`dev`).
   - Reference: `git show 0db67dd~1:nix/dev/worker-vm.nix`, simplified (one worker, no index arithmetic).
+  - Done: `nix run .#worker` boots the VM and its worker starts. Evidence: the VM reaches its login prompt, and the journal gateway on 19532 shows `procurator-worker.service` polling and reconciling every second, with heartbeats pushed.
+
+- [ ] T07: `Verify the QEMU worker` (status:todo)
+  - Scenario steps (`devtools/README.md`): 8, 9, 14, 17.
   - Done:
-    - it boots;
     - its worker polls the control plane;
     - `findmnt /nix/store` inside shows its own store, not a host share;
-    - `nix-store --realise` of a path pushed to the host cache substitutes from `10.0.2.2:8081`.
+    - `nix-store --realise` of a path pushed to the host cache substitutes from `10.0.2.2:8081`;
+    - the forwards in T06 answer from the host.
 
 - [ ] T08: `Host config in the dotfiles` (status:todo)
   - Scenario steps (`devtools/README.md`): 1, 7, 8, 15.

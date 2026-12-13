@@ -65,6 +65,17 @@
           };
         };
 
+      # `nix run .#worker`: boots worker-2 in a QEMU VM (nix/dev/qemu-worker.nix).
+      apps.${system}.worker = {
+        type = "app";
+        program = "${
+          import ./nix/dev/qemu-worker.nix {
+            inherit pkgs nixpkgs;
+            packages = packagesFor system;
+          }
+        }/bin/worker";
+      };
+
       devShells.${system}.default = pkgs.mkShell {
         name = "procurator";
         packages = [
