@@ -297,7 +297,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Reference: `git show 0db67dd~1:nix/dev/worker-vm.nix`, simplified (one worker, no index arithmetic).
   - Done: `nix run .#worker` boots the VM and its worker starts. Evidence: the VM reaches its login prompt, and the journal gateway on 19532 shows `procurator-worker.service` polling and reconciling every second, with heartbeats pushed.
 
-- [ ] T07: `Verify the QEMU worker` (status:in-progress, 2026-12-13)
+- [x] T07: `Verify the QEMU worker` (status:done, 2026-12-13)
   - Scenario steps (`devtools/README.md`): 8, 9, 14, 17.
   - Done:
     - its worker polls the control plane;
@@ -305,7 +305,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     - `nix-store --realise` of a path pushed to the host cache substitutes from `10.0.2.2:8081`;
     - the forwards in T06 answer from the host.
     - Checked 2026-12-13: the worker is active; `/nix/store` is the VM overlay; ports 7102, 18102, 19532, 2222 open; ingress answers 404 for an unknown host (no app deployed).
-    - Blocked: the VM trusts the repo dev key (`cache.local:…`, `cache/cache-public.pem`), but the host cache in the dotfiles signs with a key generated at start (`luctop-dev-1`). Fix in T08: set `caches.public.sign_key_file` to the repo dev key (`cache/cache-private.pem`), a throwaway key committed to the repo. Then re-run the substitution check.
+    - Substitution, 2026-12-13: a path pushed to `public` from the host was realised in the VM from `http://10.0.2.2:8081/public`, signature checked against the repo dev key. The host cache now signs with that key (dotfiles `services/procurator.nix`, applied with `nixos-rebuild test`).
 
 - [ ] T08: `Host config in the dotfiles` (status:todo)
   - Scenario steps (`devtools/README.md`): 1, 7, 8, 15.
