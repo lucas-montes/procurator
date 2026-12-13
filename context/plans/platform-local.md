@@ -307,7 +307,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
     - Checked 2026-12-13: the worker is active; `/nix/store` is the VM overlay; ports 7102, 18102, 19532, 2222 open; ingress answers 404 for an unknown host (no app deployed).
     - Substitution, 2026-12-13: a path pushed to `public` from the host was realised in the VM from `http://10.0.2.2:8081/public`, signature checked against the repo dev key. The host cache now signs with that key (dotfiles `services/procurator.nix`, applied with `nixos-rebuild test`).
 
-- [ ] T08: `Host config in the dotfiles` (status:todo)
+- [ ] T08: `Host config in the dotfiles` (status:in-progress, 2026-12-13)
   - Scenario steps (`devtools/README.md`): 1, 7, 8, 15.
   - `~/.dotfiles/services/procurator.nix`:
     - `control-plane` on `0.0.0.0:7001` with workers `worker-1` and `worker-2`, and metrics on;
@@ -318,6 +318,7 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - Everything goes in `<service>.settings`, in the TOML's keys: `control-plane.settings.workers = [ { id = "worker-1"; labels = [ ]; } … ]`; `metrics = { database; retention = [ { resolution_secs; keep_secs; } ]; }`; `console.settings.sources = [ { name; service; kind; unit; } … ]` (plus `url` for `journal_gateway`); `cache.settings.caches.public = { visibility; sign_key_file; }`.
   - Apply with `nixos-rebuild switch --flake ~/.dotfiles#luctop --override-input procurator path:/home/lucas/Projects/procurator`.
   - The user applies this; it's outside the repo.
+  - Written 2026-12-13 (dotfiles `services/procurator.nix`, not committed there): worker-2 in the control plane and in the console (gateway 19532), metrics on. The luctop toplevel evaluates and the generated TOML is as above. Apply: `nixos-rebuild test --sudo --flake ~/.dotfiles#luctop`. The control plane should reload its inventory without restarting; that is the first live check of the reload path.
   - Done: `systemctl status procurator-control-plane procurator-cache procurator-console` shows all active.
 
 - [ ] T09: `Verify step 1` (status:todo)
