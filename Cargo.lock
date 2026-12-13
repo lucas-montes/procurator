@@ -654,6 +654,7 @@ dependencies = [
  "capnp-rpc",
  "commands",
  "futures",
+ "libc",
  "serde",
  "serde_json",
  "sqlx",

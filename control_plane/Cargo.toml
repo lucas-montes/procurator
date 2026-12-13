@@ -19,6 +19,8 @@ serde_json.workspace = true
 sqlx.workspace = true
 # The config file (src/config.rs, src/logging.rs).
 toml = "0.8"
+# SIGHUP handler for config reload (src/reload.rs).
+libc = "0.2"
 
 [lints]
 workspace = true

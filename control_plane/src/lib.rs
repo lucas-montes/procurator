@@ -13,6 +13,7 @@ pub mod metrics;
 mod msglog;
 mod node;
 mod registry;
+mod reload;
 mod scheduler;
 mod server;
 mod store;
@@ -20,6 +21,7 @@ mod store;
 pub use embedded::{DesiredVm, ImageDisk, IngressRoute, Publisher, VmImage, start};
 
 pub async fn main<T: capnp::traits::Owned + 'static>(
+    config_path: std::path::PathBuf,
     addr: SocketAddr,
     peers_addr: Vec<SocketAddr>,
     declared: Vec<DeclaredWorker>,
@@ -27,6 +29,7 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     metrics: Option<&metrics::MetricsConfig>,
 ) {
     let (tx, rx) = channel(100);
+    let reload_task = task::spawn(reload::watch(config_path, tx.clone(), addr));
 
     let mut node = Node::new(rx, peers_addr, declared).with_state_log_interval(state_log_interval);
     let store = match metrics {
@@ -60,6 +63,7 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
         })
         .await;
 
+    reload_task.abort();
     if let Err(err) = node_task.await {
         tracing::error!(?err, "Node task panicked");
     }

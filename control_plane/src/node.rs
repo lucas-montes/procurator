@@ -225,6 +225,14 @@ impl NodeState {
         self.reports.insert(report.worker_id().clone(), report);
     }
 
+    /// Replaces the declared inventory after a config reload. Assignments of
+    /// dropped workers are not touched; only the registry changes.
+    fn redeclare(&mut self, workers: Vec<DeclaredWorker>) {
+        for id in self.registry.redeclare(workers) {
+            tracing::warn!(worker = %id, "worker removed from the config; its assignments are kept");
+        }
+    }
+
     /// Returns one worker's status view, or `None` when undeclared.
     #[must_use]
     fn worker_snapshot(&self, worker: &WorkerId) -> Option<WorkerStatusView> {
@@ -485,6 +493,10 @@ impl Node {
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetWorker { worker_id } => {
                 Ok(NodeReply::Worker(self.state.worker_snapshot(&worker_id)))
+            }
+            NodeEvent::Redeclare { workers } => {
+                self.state.redeclare(workers);
+                Ok(NodeReply::Declared)
             }
         }
     }

@@ -29,6 +29,7 @@ async fn main() {
     );
 
     control_plane::main::<capnp::any_pointer::Owned>(
+        config_path,
         config.addr(),
         Vec::new(),
         declared,

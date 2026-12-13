@@ -94,6 +94,19 @@ via `control_plane::main` ← crate binary `main.rs`. Fail-fast: unreadable,
 unparsable, or duplicate/blank-id inventory exits the process. Peer
 discovery from the `role` envelope stays dormant (no HA).
 
+## Config reload (`reload.rs`)
+
+The unit runs `control_plane /etc/procurator/control-plane.toml` (fixed path
+from `environment.etc`). `SIGHUP` sets an atomic flag; `reload::watch` polls
+it every 500 ms, re-reads the file with `Config::read`, and sends
+`NodeEvent::Redeclare { workers }`. `Node` replaces the inventory via
+`InMemoryWorkerRegistry::redeclare`: heartbeats of workers still declared are
+kept, dropped ids are logged. A rejected file (parse or inventory error) keeps
+the current inventory. Only `workers` reloads; `addr` changes log a warning
+and need a restart. Nix: `reloadTriggers` on the config makes
+switch-to-configuration reload the unit; a new binary changes `ExecStart`
+and restarts it.
+
 ## Embedded (`embedded.rs`)
 
 `control_plane::start(&Config)` binds `addr`, then runs the node and the

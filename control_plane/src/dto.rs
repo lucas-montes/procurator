@@ -14,7 +14,7 @@ use tokio::sync::{
 
 use super::{
     metrics::{HostSample, VmSample},
-    registry::WorkerId,
+    registry::{DeclaredWorker, WorkerId},
     scheduler::ScheduleError,
     store::{DesiredEntry, Generation, VmKey, WorkerAssignment},
 };
@@ -329,6 +329,11 @@ pub enum NodeEvent {
         /// Requested worker id.
         worker_id: WorkerId,
     },
+    /// A config reload replaces the declared worker inventory.
+    Redeclare {
+        /// The complete new inventory, already validated.
+        workers: Vec<DeclaredWorker>,
+    },
 }
 
 /// Typed replies, one per event variant in order.
@@ -344,6 +349,8 @@ pub enum NodeReply {
     Cluster(ClusterSnapshot),
     /// One worker's view, or `None` when undeclared.
     Worker(Option<WorkerStatusView>),
+    /// The declared inventory was replaced.
+    Declared,
 }
 
 /// Node failures with operator-facing messages (mapped to Cap'n Proto

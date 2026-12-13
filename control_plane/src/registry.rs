@@ -201,6 +201,21 @@ impl InMemoryWorkerRegistry {
             entries: HashMap::new(),
         }
     }
+
+    /// Replaces the declared inventory (config reload). Workers still
+    /// declared keep their last heartbeat; new ones start unobserved. Returns
+    /// the ids that were dropped, sorted.
+    pub fn redeclare(&mut self, workers: Vec<DeclaredWorker>) -> Vec<WorkerId> {
+        let mut previous = std::mem::take(&mut self.entries);
+        for worker in workers {
+            let id = worker.id().clone();
+            let observed = previous.remove(&id).and_then(|(_, observed)| observed);
+            self.entries.insert(id, (worker, observed));
+        }
+        let mut removed: Vec<WorkerId> = previous.into_keys().collect();
+        removed.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        removed
+    }
 }
 
 impl WorkerRegistry for InMemoryWorkerRegistry {
@@ -284,6 +299,38 @@ mod tests {
         assert_eq!(ids, vec!["w1", "w10", "w2"]);
         assert!(registry.is_known(&worker_id("w1")));
         assert!(!registry.is_known(&worker_id("ghost")));
+    }
+
+    #[test]
+    fn redeclare_keeps_heartbeats_and_reports_removed_workers() {
+        let mut registry = InMemoryWorkerRegistry::new();
+        for name in ["w1", "w2"] {
+            registry
+                .declare(DeclaredWorker::new(worker_id(name)))
+                .expect("declaration must succeed");
+        }
+        let observed = ObservedState::new(3, true, 1);
+        registry.record_heartbeat(&worker_id("w1"), observed);
+
+        let removed = registry.redeclare(vec![
+            DeclaredWorker::new(worker_id("w1")),
+            DeclaredWorker::new(worker_id("w3")),
+        ]);
+
+        assert_eq!(removed, vec![worker_id("w2")]);
+        assert!(!registry.is_known(&worker_id("w2")));
+        assert_eq!(
+            registry
+                .snapshot(&worker_id("w1"))
+                .map(|s| s.observed().copied()),
+            Some(Some(observed))
+        );
+        assert_eq!(
+            registry
+                .snapshot(&worker_id("w3"))
+                .map(|s| s.observed().copied()),
+            Some(None)
+        );
     }
 
     #[test]

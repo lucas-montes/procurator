@@ -7,6 +7,8 @@
 let
   cfg = config.services.procurator.control-plane;
   toml = pkgs.formats.toml { };
+  configFile = toml.generate "procurator-control-plane.toml" cfg.settings;
+  configPath = "/etc/procurator/control-plane.toml";
 
   # control_plane/src/config.rs. No default: `addr`. Optional: `metrics`.
   defaults = {
@@ -28,6 +30,11 @@ in
   config = lib.mkIf cfg.enable {
     services.procurator.control-plane.settings = lib.mapAttrsRecursive (_: lib.mkDefault) defaults;
 
+    # The config lives at a fixed path, so the unit below does not change when
+    # the config does. A config change reloads (SIGHUP) instead of restarting.
+    # A binary change changes ExecStart, which restarts the unit as usual.
+    environment.etc."procurator/control-plane.toml".source = configFile;
+
     users.users.procurator-control-plane = {
       isSystemUser = true;
       group = "procurator-control-plane";
@@ -38,11 +45,13 @@ in
       description = "Procurator control plane";
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
+      reloadTriggers = [ configFile ];
 
       serviceConfig = {
         User = "procurator-control-plane";
         Group = "procurator-control-plane";
-        ExecStart = "${cfg.package}/bin/control_plane ${toml.generate "procurator-control-plane.toml" cfg.settings}";
+        ExecStart = "${cfg.package}/bin/control_plane ${configPath}";
+        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         Restart = "on-failure";
         RestartSec = "10s";
         StateDirectory = "procurator-control-plane";
