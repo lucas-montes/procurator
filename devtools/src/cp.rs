@@ -283,6 +283,10 @@ fn cache_token(args: &CacheTokenArgs) -> Result<(), Error> {
         .next()
         .unwrap_or("127.0.0.1");
     let netrc = expand_home(&args.netrc);
+    // Why: the default lives in ~/.config/nix, which a fresh machine lacks.
+    if let Some(parent) = netrc.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
