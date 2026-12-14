@@ -1,0 +1,25 @@
+[package]
+name = "devtools"
+version = "0.1.0"
+edition = "2024"
+
+# pcr-test: manual tests for workers and the control plane (devtools/README.md).
+[[bin]]
+name = "pcr-test"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.5.40", features = ["derive", "env"] }
+capnp.workspace = true
+capnp-rpc.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "macros"] }
+tokio-util.workspace = true
+futures.workspace = true
+commands.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+jsonwebtoken = "9"
+toml = "0.8"
+
+[lints]
+workspace = true

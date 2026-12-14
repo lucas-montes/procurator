@@ -7,21 +7,12 @@ edition = "2024"
 name = "pcr"
 path = "pcr/main.rs"
 
-[[bin]]
-name = "pcr-worker-test"
-path = "worker/main.rs"
-
 [dependencies]
 clap = { version = "4.5.40", features = ["derive"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-capnp.workspace = true
-capnp-rpc.workspace = true
 tokio = { workspace = true, features = ["io-util", "signal", "time"] }
-tokio-util.workspace = true
-commands.workspace = true
 autonix.workspace = true
-futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true

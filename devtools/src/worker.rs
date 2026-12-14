@@ -1,0 +1,274 @@
+//! `pcr-test worker …`: one worker over its Cap'n Proto `Worker`. No control
+//! plane is involved; the worker reconciles to its own assignment.
+
+use std::{net::SocketAddr, path::PathBuf, process::Command};
+
+use commands::{ch_capnp::vm_config, worker_capnp::worker};
+use serde::{Deserialize, Serialize};
+
+use crate::{error::Error, output::Table, rpc, spec};
+
+#[derive(Debug, clap::Subcommand)]
+pub enum WorkerCommand {
+    /// Worker status: id, health, generation, running VMs.
+    Read,
+    /// The VMs the worker runs, with their state and routes' request counts.
+    List,
+    /// Create a VM from an image directory (`nix build .#vm-image`).
+    Create(CreateArgs),
+    /// Delete a VM.
+    Delete { id: String },
+    /// Pause a running VM.
+    Pause { id: String },
+    /// Resume a paused VM.
+    Resume { id: String },
+    /// The VM's journal, oldest first.
+    Logs(LogsArgs),
+    /// GET a path on a VM through the worker's TLS proxy, minting its JWT.
+    /// Arguments after `--` go to curl.
+    Curl(CurlArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CreateArgs {
+    /// The image directory: kernel, initrd, rootfs.img and cmdline.
+    #[arg(long)]
+    image: PathBuf,
+    /// The VM's id. Omit it to let the worker pick one.
+    #[arg(long)]
+    id: Option<String>,
+    #[arg(long, default_value_t = 1)]
+    cpus: u32,
+    #[arg(long, default_value_t = 1024)]
+    memory_mib: u64,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct LogsArgs {
+    id: String,
+    /// Entries after this seq (0: the oldest kept).
+    #[arg(long, default_value_t = 0)]
+    after: u64,
+    /// Entries per request.
+    #[arg(long, default_value_t = 500)]
+    limit: u32,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CurlArgs {
+    /// The VM, as the proxy's host name starts with it.
+    vm: String,
+    /// The path on the VM, e.g. `/`.
+    path: String,
+    /// The worker's TOML config: its `proxy.jwt_hs256_secret` signs the JWT
+    /// and its `proxy.base_domain` names the host.
+    #[arg(long, env = "PCR_WORKER_CONFIG")]
+    config: PathBuf,
+    /// The proxy's address.
+    #[arg(long, default_value = "127.0.0.1:8443")]
+    proxy: SocketAddr,
+    /// Arguments for curl, after `--`.
+    #[arg(last = true)]
+    extra: Vec<String>,
+}
+
+/// The parts of the worker's TOML that `curl` needs.
+#[derive(Deserialize)]
+struct WorkerConfig {
+    proxy: ProxyConfig,
+}
+
+#[derive(Deserialize)]
+struct ProxyConfig {
+    jwt_hs256_secret: String,
+    base_domain: String,
+}
+
+/// The claims the worker's proxy requires: `vm_id` and `exp`.
+#[derive(Serialize)]
+struct Claims<'a> {
+    vm_id: &'a str,
+    exp: u64,
+}
+
+pub async fn run(
+    client: worker::Client<vm_config::Owned>,
+    command: WorkerCommand,
+    json: bool,
+) -> Result<(), Error> {
+    match command {
+        WorkerCommand::Read => read(client, json).await,
+        WorkerCommand::List => list(client, json).await,
+        WorkerCommand::Create(args) => create(client, args).await,
+        WorkerCommand::Delete { id } => {
+            let mut request = client.delete_vm_request();
+            request.get().set_id(&id);
+            request.send().promise.await?;
+            println!("deleted {id}");
+            Ok(())
+        }
+        WorkerCommand::Pause { id } => {
+            let mut request = client.pause_vm_request();
+            request.get().set_id(&id);
+            request.send().promise.await?;
+            println!("paused {id}");
+            Ok(())
+        }
+        WorkerCommand::Resume { id } => {
+            let mut request = client.resume_vm_request();
+            request.get().set_id(&id);
+            request.send().promise.await?;
+            println!("resumed {id}");
+            Ok(())
+        }
+        WorkerCommand::Logs(args) => logs(client, args, json).await,
+        WorkerCommand::Curl(args) => curl(&args),
+    }
+}
+
+async fn read(client: worker::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.read_request().send().promise.await?;
+    let data = response.get()?.get_data()?;
+    let mut table = Table::new(&["id", "healthy", "generation", "running_vms", "up_to_date"]);
+    table.row(vec![
+        rpc::text(data.get_id()?)?,
+        data.get_healthy().to_string(),
+        data.get_generation().to_string(),
+        data.get_running_vms().to_string(),
+        data.get_up_to_date().to_string(),
+    ]);
+    table.print(json)
+}
+
+async fn list(client: worker::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.list_vms_request().send().promise.await?;
+    let vms = response.get()?.get_vms()?;
+    let mut table = Table::new(&[
+        "id", "worker", "status", "ip", "uptime_s", "drifted", "health", "requests",
+    ]);
+    for vm in vms {
+        let health: Vec<String> = vm
+            .get_health()?
+            .iter()
+            .map(|check| {
+                Ok(format!(
+                    "{}: {}",
+                    rpc::text(check.get_service()?)?,
+                    rpc::text(check.get_status()?)?
+                ))
+            })
+            .collect::<Result<_, Error>>()?;
+        let requests: u64 = vm
+            .get_requests()?
+            .iter()
+            .map(commands::common_capnp::endpoint_stats::Reader::get_requests)
+            .sum();
+        table.row(vec![
+            rpc::text(vm.get_id()?)?,
+            rpc::text(vm.get_worker_id()?)?,
+            rpc::text(vm.get_status()?)?,
+            rpc::text(vm.get_ip()?)?,
+            vm.get_uptime().to_string(),
+            vm.get_drifted().to_string(),
+            health.join(", "),
+            requests.to_string(),
+        ]);
+    }
+    table.print(json)
+}
+
+async fn create(client: worker::Client<vm_config::Owned>, args: CreateArgs) -> Result<(), Error> {
+    let image = spec::Image::load(&args.image)?;
+    let mut request = client.create_vm_request();
+    let vm = spec::VmInput::new(
+        args.id.as_deref().unwrap_or(""),
+        "",
+        &image,
+        args.cpus,
+        args.memory_mib * 1024 * 1024,
+        &[],
+    );
+    spec::fill(request.get().init_spec(), &vm)?;
+    let response = request.send().promise.await?;
+    println!("created {}", rpc::text(response.get()?.get_id()?)?);
+    Ok(())
+}
+
+async fn logs(
+    client: worker::Client<vm_config::Owned>,
+    args: LogsArgs,
+    json: bool,
+) -> Result<(), Error> {
+    let mut table = Table::new(&["seq", "at_us", "unit", "priority", "message"]);
+    let mut after = args.after;
+    loop {
+        let mut request = client.read_logs_request();
+        request.get().set_id(&args.id);
+        request.get().set_after(after);
+        request.get().set_limit(args.limit);
+        let response = request.send().promise.await?;
+        let reply = response.get()?;
+        if reply.get_dropped() {
+            eprintln!("note: entries after seq {after} were evicted from the worker's log");
+        }
+        let entries = reply.get_entries()?;
+        let count = entries.len();
+        for entry in entries {
+            table.row(vec![
+                entry.get_seq().to_string(),
+                entry.get_at().to_string(),
+                rpc::text(entry.get_unit()?)?,
+                entry.get_priority().to_string(),
+                rpc::text(entry.get_message()?)?,
+            ]);
+        }
+        let next = reply.get_next();
+        if count == 0 || next == after {
+            break;
+        }
+        after = next;
+    }
+    table.print(json)
+}
+
+/// Mints an HS256 JWT for `vm` (the proxy's `vm_id` claim), then runs curl
+/// against `https://<vm>.<base_domain>` through the proxy.
+fn curl(args: &CurlArgs) -> Result<(), Error> {
+    let text = std::fs::read_to_string(&args.config)?;
+    let config: WorkerConfig = toml::from_str(&text)
+        .map_err(|err| Error::Input(format!("{}: {err}", args.config.display())))?;
+    let exp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|err| Error::Input(format!("clock: {err}")))?
+        .as_secs()
+        + 900;
+    let claims = Claims {
+        vm_id: &args.vm,
+        exp,
+    };
+    let token = jsonwebtoken::encode(
+        &jsonwebtoken::Header::new(jsonwebtoken::Algorithm::HS256),
+        &claims,
+        &jsonwebtoken::EncodingKey::from_secret(config.proxy.jwt_hs256_secret.as_bytes()),
+    )?;
+
+    let host = format!(
+        "{}.{}",
+        args.vm,
+        config.proxy.base_domain.trim_end_matches('.')
+    );
+    let port = args.proxy.port();
+    let url = format!("https://{host}:{port}{}", args.path);
+    let status = Command::new("curl")
+        .args(["-sS", "-k"])
+        .args(["--resolve", &format!("{host}:{port}:{}", args.proxy.ip())])
+        .args(["-H", &format!("Authorization: Bearer {token}")])
+        .args(&args.extra)
+        .arg(&url)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(Error::Curl(format!("exited with {status} for {url}")))
+    }
+}

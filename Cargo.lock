@@ -579,19 +579,14 @@ name = "cli"
 version = "0.1.0"
 dependencies = [
  "autonix",
- "capnp",
- "capnp-rpc",
  "chrono",
  "clap",
- "commands",
- "futures",
  "notify",
  "repo_outils",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -784,6 +779,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cd812cc2bc1d69d4764bd80df88b4317eaef9e773c75226407d9bc0876b211c"
 dependencies = [
  "powerfmt",
+]
+
+[[package]]
+name = "devtools"
+version = "0.1.0"
+dependencies = [
+ "capnp",
+ "capnp-rpc",
+ "clap",
+ "commands",
+ "futures",
+ "jsonwebtoken",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "toml",
 ]
 
 [[package]]

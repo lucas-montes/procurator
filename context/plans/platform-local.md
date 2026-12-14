@@ -339,9 +339,10 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
   - It's a slim copy of the deleted `mkVm.nix` (`git show 0db67dd~1:nix/lib/mkVm.nix`) with only the full root disk mode, reusing `nix/lib/vm/{base,disk-image,kernel-modules,guest-agent}.nix`.
   - Done: `nix build` of an image works, and so does booting it by hand on worker-1 (T11 `worker create`).
   - Evidence: `nix build .#packages.x86_64-linux.vm-image` builds `kernel`, `initrd`, `rootfs.img` (1.1 GB, sparse) and `cmdline` (with `init=`) in one directory. Booting is not checked yet: that is T11.
+  - Booted by hand on worker-1 (2026-12-13, through `pcr-test worker create`): the VM started and its health check passed (`VM started successfully`, `health OK`). The worker deleted it about 1 s later, on its next poll (F3 in the Findings).
   - Built as `nix/lib/vmImage.nix`, exposed as `lib.<system>.vmImage`. `nix/lib/vm/base.nix` moved to the journald `settings` option, which the nixpkgs in use requires.
 
-- [ ] T11: `Manual-test CLI: pcr-test` (status:todo)
+- [ ] T11: `Manual-test CLI: pcr-test` (status:in-progress, 2026-12-13)
   - Scenario steps (`devtools/README.md`): 2–5, 8, 10–16.
   - A new workspace crate `devtools/`, separate from `cli/`, with **one binary, `pcr-test`**, and two subcommand groups: `pcr-test worker` tests a worker directly (Cap'n Proto `Worker`, no control plane involved), and `pcr-test cp` tests the control plane (Cap'n Proto `Master`; the control plane then drives the workers). Connecting, table/JSON output and errors are shared between the two groups. The crate's `README.md` is the test scenario from T02; T11 adds a command reference to it.
   - Move `cli/worker/main.rs` there and remove the `pcr-worker-test` bin from `cli/Cargo.toml`.
@@ -397,3 +398,8 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
 
 | ID | Scenario step | Kind | What happened | Evidence |
 |---|---|---|---|---|
+| F1 | Part A, 2 (worker read) | bug | `worker read` returns the worker's listen address as `id` (`127.0.0.1:7100`, `0.0.0.0:7100` on worker-2), not `worker-1` | `worker/src/server.rs:418`: `worker_id = self.listen_addr.to_string()` |
+| F2 | Part A, 3 (create --id) | bug | `createVm` ignores `VmSpec.id`: the VM gets a generated UUID, so `--id hello-a` is not honored | `worker/src/server.rs` create_vm uses `msg.id()`; `pcr-test worker create --id vm-example-a` returned `01a27122-…` |
+| F3 | Part A, 3–5 | design gap | a VM created by hand is deleted on the worker's next poll (about 2 s later), not "on the first poll after the worker starts": the reconcile drops every VM outside the assignment. Part A steps 3–5 cannot run as written | journal 2026-12-13 21:39:57: `reconciled … deleted:1`, then `vm.delete succeeded` ~1 s after `VM started successfully` and `health OK` |
+| F4 | Part B, `cp generations` | gap | a control-plane reload applies only `workers`; a `[metrics]` change is silently ignored until restart (only an `addr` change is warned). The dotfiles added metrics, but `cp generations` says "no [metrics]" | `pcr-test cp generations`; `control_plane/src/reload.rs` |
+| F5 | Part A, 2 | out of date | the scenario starts `nix run .#worker-1` (removed with T06). Host worker-1 runs as the NixOS unit `procurator-worker` | `nix/modules/worker/default.nix`; T06 |

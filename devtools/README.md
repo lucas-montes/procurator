@@ -13,7 +13,19 @@ This file is the manual test scenario. Plan
 builds what it needs (T03–T13), and T14 runs it from a clean state. The
 command reference is added with the code (T11).
 
-Commands are nushell. Run them from the repo root.
+Run everything from the repo root. Each example uses the short form
+`cargo run -p devtools -- <command>`; the full command reference is at the
+end of this file.
+
+```sh
+cargo run -p devtools -- worker read                  # worker-1 (127.0.0.1:7100)
+cargo run -p devtools -- worker --addr 127.0.0.1:7102 read   # worker-2
+cargo run -p devtools -- cp status                    # control plane (127.0.0.1:7001)
+```
+
+The scenario below was written for nushell and an older host layout. Its
+`pcr-test` lines mean `cargo run -p devtools --`, and it has known gaps
+(findings F1–F5 in the plan).
 
 ## The platform under test
 
@@ -387,3 +399,54 @@ Revert the `HELLO_NAME` change from step 12.
 | T12 health check in the guest | 4, 10 |
 | T13 python-server example | 3, 4, 10–12, 16 |
 | T14 validation | the whole run |
+
+## Command reference
+
+Global: `--json` prints tables as JSON (one object per row). Exit status is 1
+on any error, with the message on stderr.
+
+### `pcr-test worker` (one worker, its Cap'n Proto `Worker`)
+
+`--addr` (env `PCR_WORKER_ADDR`, default `127.0.0.1:7100`) before the command.
+
+| Command | What it does |
+|---|---|
+| `read` | Worker status: id, healthy, generation, running VMs, up to date. |
+| `list` | Its VMs: id, worker, status, ip, uptime, drifted, health, request count. |
+| `create --image <dir> [--id <id>] [--cpus 1] [--memory-mib 1024]` | Create a VM from an image directory (`nix build .#packages.x86_64-linux.vm-image`). Without `--id` the worker picks one. |
+| `delete <id>` / `pause <id>` / `resume <id>` | Lifecycle of one VM. |
+| `logs <id> [--after 0] [--limit 500]` | The VM's journal, oldest first, until the worker has no more. |
+| `curl <vm> <path> --config <worker.toml> [--proxy 127.0.0.1:8443] -- <curl args>` | GET through the worker's TLS proxy. Mints the HS256 JWT from the config's `proxy.jwt_hs256_secret`, for host `<vm>.<proxy.base_domain>`. Env `PCR_WORKER_CONFIG`. |
+
+### `pcr-test cp` (the control plane, its Cap'n Proto `Master`)
+
+`--addr` (env `PCR_CP_ADDR`, default `127.0.0.1:7001`) before the command.
+
+| Command | What it does |
+|---|---|
+| `status` | Active generation, commit, convergence, workers and VMs. |
+| `publish <spec.json> --netrc <file> [--cache http://127.0.0.1:8081/public]` | `nix copy` each VM's image to the cache, then publish generation + 1. |
+| `generations [--limit 20]` | Published generations, newest first (needs `[metrics]`). |
+| `events [--since 0] [--limit 100]` | Cluster events, oldest first (needs `[metrics]`). |
+| `cache-token <name> [--netrc ~/.config/nix/netrc] [--cache public]` | Mint a write token with the cache's admin API (env `PCR_CACHE_ADMIN_TOKEN`, default `dev-admin-token`) and write it to the netrc (mode 0600). The token is not printed. |
+
+Spec file for `publish`:
+
+```json
+{
+  "commit": "abc123",
+  "intent": "examples/python-server",
+  "vms": [
+    {
+      "id": "hello-a",
+      "worker": "worker-1",
+      "image": "/path/to/image-dir",
+      "cpus": 1,
+      "memory_mib": 1024,
+      "routes": [ { "host": "hello.dev.python-server", "service": "hello", "port": 8000 } ]
+    }
+  ]
+}
+```
+
+`cpus`, `memory_mib` and `routes` are optional.
