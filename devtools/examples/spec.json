@@ -1,0 +1,13 @@
+{
+  "commit": "example-1",
+  "intent": "devtools example",
+  "vms": [
+    {
+      "id": "example-a",
+      "worker": "worker-1",
+      "image": "/home/lucas/Projects/procurator/vm-image",
+      "cpus": 1,
+      "memory_mib": 512
+    }
+  ]
+}

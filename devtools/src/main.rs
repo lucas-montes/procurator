@@ -73,6 +73,12 @@ struct CpArgs {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    // Why: Rust ignores SIGPIPE, so `pcr-test … | head` panics on the broken
+    // pipe. Restoring the default makes the process exit quietly instead.
+    // SAFETY: setting a signal disposition at startup, before any threads run.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     let local = LocalSet::new();
     match local.run_until(run(cli)).await {

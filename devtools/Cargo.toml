@@ -9,6 +9,7 @@ name = "pcr-test"
 path = "src/main.rs"
 
 [dependencies]
+libc = "0.2"
 clap = { version = "4.5.40", features = ["derive", "env"] }
 capnp.workspace = true
 capnp-rpc.workspace = true

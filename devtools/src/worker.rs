@@ -234,7 +234,8 @@ async fn logs(
 /// Mints an HS256 JWT for `vm` (the proxy's `vm_id` claim), then runs curl
 /// against `https://<vm>.<base_domain>` through the proxy.
 fn curl(args: &CurlArgs) -> Result<(), Error> {
-    let text = std::fs::read_to_string(&args.config)?;
+    let text = std::fs::read_to_string(&args.config)
+        .map_err(|err| Error::Input(format!("{}: {err}", args.config.display())))?;
     let config: WorkerConfig = toml::from_str(&text)
         .map_err(|err| Error::Input(format!("{}: {err}", args.config.display())))?;
     let exp = std::time::SystemTime::now()

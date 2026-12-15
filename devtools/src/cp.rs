@@ -144,8 +144,10 @@ async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<
 }
 
 async fn publish(client: master::Client<vm_config::Owned>, args: PublishArgs) -> Result<(), Error> {
-    let text = std::fs::read_to_string(&args.spec)?;
-    let file: SpecFile = serde_json::from_str(&text)?;
+    let text = std::fs::read_to_string(&args.spec)
+        .map_err(|err| Error::Input(format!("{}: {err}", args.spec.display())))?;
+    let file: SpecFile = serde_json::from_str(&text)
+        .map_err(|err| Error::Input(format!("{}: {err}", args.spec.display())))?;
     let images: Vec<Image> = file
         .vms
         .iter()
@@ -154,13 +156,17 @@ async fn publish(client: master::Client<vm_config::Owned>, args: PublishArgs) ->
 
     // The worker substitutes the boot files from the cache, so they go there first.
     let paths: Vec<&str> = images.iter().flat_map(Image::store_paths).collect();
-    let status = Command::new("nix")
-        .args(["copy", "--to", &args.cache, "--option", "netrc-file"])
-        .arg(&args.netrc)
-        .args(&paths)
-        .status()?;
-    if !status.success() {
-        return Err(Error::Input(format!("nix copy to {} failed", args.cache)));
+    // Why: `nix copy` with no paths falls back to the flake in the cwd, so an
+    // empty spec (which removes every VM) must skip it.
+    if !paths.is_empty() {
+        let status = Command::new("nix")
+            .args(["copy", "--to", &args.cache, "--option", "netrc-file"])
+            .arg(&args.netrc)
+            .args(&paths)
+            .status()?;
+        if !status.success() {
+            return Err(Error::Input(format!("nix copy to {} failed", args.cache)));
+        }
     }
 
     let current = client.get_cluster_status_request().send().promise.await?;
@@ -292,7 +298,8 @@ fn cache_token(args: &CacheTokenArgs) -> Result<(), Error> {
         .create(true)
         .truncate(true)
         .mode(0o600)
-        .open(&netrc)?;
+        .open(&netrc)
+        .map_err(|err| Error::Input(format!("{}: {err}", netrc.display())))?;
     writeln!(file, "machine {host} password {token}")?;
     println!(
         "wrote a write token for '{}' to {}",

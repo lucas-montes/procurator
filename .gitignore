@@ -17,3 +17,4 @@ context/tmp
 mock/logs
 __pycache__/
 .procurator/logs
+vm-image

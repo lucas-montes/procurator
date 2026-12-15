@@ -791,6 +791,7 @@ dependencies = [
  "commands",
  "futures",
  "jsonwebtoken",
+ "libc",
  "serde",
  "serde_json",
  "tokio",
