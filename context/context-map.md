@@ -11,7 +11,7 @@ Quick navigation for AI sessions working on Procurator.
 ## Domain-Specific Context
 - [control-plane/](control-plane/) - Control plane pull-assignment node state
 - [worker/](worker/) - Worker pull reconciliation, guest channel (logs, health checks) in `pull-reconcile.md`, app ingress (`ingress.md`), public proxy
-- [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps
+- [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/console-atlas.md`)
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
@@ -21,8 +21,10 @@ Quick navigation for AI sessions working on Procurator.
 - [plans/](plans/) - Implementation plans and task tracking
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
   - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security
+  - [specs/deployment-schema.md](specs/deployment-schema.md) — Deployment file schema 3 (`procuratorDeployment`): VMs, placement, services, routes, health; `VmSpec` mapping. Plan: `plans/deployment-schema-v3.md`
   - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (its Nix and plan were deleted 2026-12-04; ideas kept for the project-infra plan)
   - [specs/log-events.md](specs/log-events.md) — Log convention (`log.schema = 1`): message, state and change lines the console parses
+  - [specs/console-atlas.md](specs/console-atlas.md) — Console atlas target design: auto-laid-out map of every component and flow, levels to services+ports, grouping, stackable overlays, rich clickable links and groups, views and user views, commands, and the data each needs. Plan: `plans/console-atlas.md`; choices: `decisions/console-atlas.md` (accepted)
   - [specs/observability-ui.md](specs/observability-ui.md) — What the console and repohub show: identifiers, the per-project service map, per-service data, DORA and adjacent metrics, history in each service, app logs through the worker; open questions
 - [tmp/](tmp/) - Session scratch space
 
