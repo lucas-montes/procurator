@@ -28,6 +28,7 @@
     accept-flake-config = true;
   };
 
+
   outputs = {
     self,
     nixpkgs,
@@ -36,7 +37,6 @@
   }: let
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
-    pLibs = procurator.libs.${system};
     py = pkgs.python3Packages;
 
     # The app; its pytest suite runs as part of the build.
@@ -49,23 +49,55 @@
       nativeCheckInputs = [py.pytestCheckHook];
       pythonImportsCheck = ["hello.server"];
     };
-
+    # Service files are data only (services/*.nix). Each one describes one VM;
+    # the worker is static for now (labels-based placement is a later section).
+    service = import ./services/hello.nix;
     vms = {
-      database = {
-        services = [];
-        cpu = 1;
-        memoryMiB = 512;
-      };
-      server = {
-        services = [];
-        cpu = 1;
-        memoryMiB = 512;
+      ${service.vm.id} = {
+        inherit (service.vm) worker cpus memoryMiB;
+        routes = [
+          {
+            host = service.route;
+            service = service.name;
+            port = service.port;
+          }
+        ];
       };
     };
+
+    vmImage = (procurator.lib.${system}.vmImage {
+      modules = [
+        ./vm.nix
+        {services.hello-python.package = app;}
+      ];
+    }).dir;
+
+    # The spec `pcr-test cp publish` reads, generated from `vms` so it is never
+    # hand-written. Each VM's image is its store path, which publish copies.
+    spec = pkgs.writeText "spec.json" (builtins.toJSON {
+      commit = self.rev or "dirty";
+      intent = "hello-python";
+      vms = pkgs.lib.mapAttrsToList (id: vm: {
+        inherit id;
+        inherit (vm) worker cpus routes;
+        memory_mib = vm.memoryMiB;
+        image = toString vmImage;
+      }) vms;
+    });
   in {
-    checks = {};
-    procurator = {
-      inherit vms;
+    packages.${system} = {
+      default = app;
+
+      # The VM image; `result/` holds kernel, initrd, rootfs.img and cmdline.
+      vm-image = vmImage;
+
+      # Deploy with: pcr-test cp publish result-spec --netrc <file>
+      inherit spec;
+    };
+
+    apps.${system}.default = {
+      type = "app";
+      program = "${app}/bin/hello-python";
     };
   };
 }
