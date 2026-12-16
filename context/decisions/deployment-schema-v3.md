@@ -4,7 +4,7 @@ Status: accepted (2026-12-15)
 
 ## Decision
 - The deployment file (`procuratorDeployment`) has one version, **3** ([../specs/deployment-schema.md](../specs/deployment-schema.md)). Versions 1 and 2 are removed with no compatibility.
-- The CI, the monolith and devtools all read it through one crate, `deployment` (parse, validate, `diff`, encode to `VmSpec`). devtools has no separate spec format.
+- The CI, the monolith and devtools all read it through one crate, `deployment`: parse, resolve into the graph IR, `diff`, `plan`, encode commands. devtools has no separate spec format. Publishing, reconciliation and labels: [deployment-pipeline.md](deployment-pipeline.md).
 - **Terms:**
   - an **app** is a package;
   - a **service** is the smallest runnable unit (one process, with its config file, secrets, ports, routes, health and metrics), run as the systemd unit `<service>.service`;
@@ -23,7 +23,7 @@ Status: accepted (2026-12-15)
   - base image or volumes: replace the VM.
 - **Config:** a JSON file written by Nix, at a stable path (`${config}`), with no env vars. **Secrets:** names in the file, values set as systemd credentials by the worker.
 - **Health:** a declared `{port, path}`: the worker probes it, the control plane aggregates it, and an external checker can use it later.
-- **Observability:** systemd's per-unit accounting and unit signals, the worker's own actions, and tap counters. Every metric, event and log line carries project, environment, VM, service, generation and commit.
+- **Observability:** systemd's per-unit accounting and unit signals, the worker's own actions, and tap counters. Every metric, event and log line carries project, environment, VM and service plus the service's store paths. The control plane resolves generation and commit from them ([deployment-pipeline.md](deployment-pipeline.md) P4).
 
 ## Why
 - Manual tests must exercise the exact data production sends. A test-only spec drifts from production and hides bugs.
@@ -35,6 +35,6 @@ Status: accepted (2026-12-15)
 
 ## How to apply
 - New deploy fields go into schema 3 and the `deployment` crate first, and never into a single consumer.
-- Examples output `procuratorDeployment` and are published with `cp publish <file>`.
+- Examples output `procuratorDeployment` and are published by store path with `cp publish`.
 - Apps read their config file, never env vars, and read secrets from `$CREDENTIALS_DIRECTORY`.
 - Anything that acts on services goes through `ServiceRuntime`. Nothing talks to systemd elsewhere.

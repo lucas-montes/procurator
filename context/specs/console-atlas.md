@@ -1,6 +1,6 @@
 # Console atlas: the cluster map
 
-Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Not built. Plan: [../plans/console-atlas.md](../plans/console-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
+Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Not built. Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
 
 Interactive prototype (canvas page "v7 — atlas", board `Atlas.dc.html`): https://claude.ai/artifact/WrdXarK2o1KWc4tzJiDxxp. The prototype uses invented data. Earlier pages on the same canvas (C4 diagrams, v3 cluster map, v5 question maps) are superseded by this design.
 
@@ -158,31 +158,32 @@ Tokens combine; plain words match names.
 Dangerous commands ask for confirmation. Command auth is an open decision.
 
 ## Data needed
-`Status`: **have** = exists today; **schema 3** = arrives with [../plans/deployment-schema-v3.md](../plans/deployment-schema-v3.md) (tasks `DS-Tnn`); **new** = this plan (tasks `Tnn`).
+`Status`: **have** = exists today; **new** = built by [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md) (task `Tnn`). Deployment data follows [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md).
 
 | Data | Used for | Source | Status | Task |
 |---|---|---|---|---|
-| Projects, VMs, services, ports, routes, health/metrics endpoints, placement | nodes, levels, grouping, port rows | deployment file schema 3, kept by the control plane per generation | schema 3 | DS-T03/T06 |
-| Labels on metrics, events and logs (project, env, VM, service, generation, commit) | joining observations to nodes | worker + control plane | schema 3 | DS-T11 |
-| Directory: users, groups, memberships, on-call, contacts, runbooks | Owners, Incident, on-call, login, view sharing | platform config (Nix) → control plane | new | T02 |
-| Service facts: owner group, port protocol and auth, declared calls, data classes, externals, zone, tags, **with provenance** | declared links, Owners, Auth, Data flow, Attack paths, zones, inspector | layered: cluster settings (defaults, tag definitions) → tags → VM → service, resolved by the `deployment` crate | new | T03 |
-| Every generation's full file + `deployment::diff` | Change overlay, rollback | control plane store | new (diff: schema 3) | T04 |
-| Topology read (effective facts with provenance, placement, inventory) | the whole map | `Master.getTopology` | new | T05 |
-| VM state, health status, time in state | Health, Incident | worker heartbeat → control plane | have (health: schema 3) | — |
-| VM CPU, memory, net/disk counters; service CPU, memory, restarts | Load, inspector | worker heartbeat, `getVmSeries`; systemd accounting | have / schema 3 | DS-T11 |
+| Projects, VMs, services, ports, routes, health/metrics endpoints, placement | nodes, levels, grouping, port rows | the deployment `Model` of each scope's current generation (control plane) | new | T04, T08 |
+| Labels on metrics, events and logs: identity (project, env, VM, service) + store paths; generation and revision resolved by the control plane | joining observations to nodes | worker + control plane label index | new | T08, T14 |
+| Directory: users, groups, memberships, on-call, contacts, runbooks | Owners, Incident, on-call, login, view sharing | platform config (Nix) → control plane | new | T17 |
+| Declared calls | declared links | `calls` edges in the `Model`, served through the ingress | new | T21 |
+| Service facts: owner group, port protocol and auth, data classes, externals, zone, tags, **with provenance** | Owners, Auth, Data flow, Attack paths, zones, inspector | layered: cluster settings (defaults, tag definitions) → tags → VM → service, resolved in the `deployment` crate's `Cluster` | new | T22 |
+| Generation history per scope (Nix profiles), `diff` between generations, `Plan` previews | Change overlay, rollback | control plane | new | T08 |
+| Topology read (placement, missing/orphan VMs, inventory, effective facts with provenance) | the whole map | `Master.getTopology` | new | T18 |
+| VM state, health status, time in state | Health, Incident | worker heartbeat → control plane | have (health prober: new) | T14 |
+| VM CPU, memory, net/disk counters; service CPU, memory, restarts | Load, inspector | worker heartbeat, `getVmSeries`; systemd accounting | have / new | T14 |
 | North-south req/s, status codes by Host | Traffic, Errors on ingress links | worker ingress, `getRequestSeries` | have | — |
-| Ingress latency histograms | Latency on ingress links | worker ingress | new | T06 |
-| Request spans (OpenTelemetry-style log lines: trace and span ids, parent, service, peer, route, status, duration) | req/s, errors and p50/p95/p99 per caller → callee; "trace a request" | app logs → guest journal → vsock → worker, aggregated per interval; recent spans kept | new | T06 |
-| Flows: peer pairs, bytes, packets, open connections, egress | bit-rate, connections, **undeclared** links, external links | conntrack accounting on each worker's bridge and NAT, mapped IP:port → VM/service; DNS filter log for names | new | T07 |
-| VM NIC: tap, MAC, IP, bridge | Hardware tab, routes | worker (cloud-hypervisor config) | have on the worker, not exported | T08 |
-| Host NIC model, driver, firmware, link speed; BIOS; CPU; disks + SMART; LLDP switch port | Hardware tab, Physical view, routes | sysfs, ethtool, DMI, smartctl, lldpd on the worker | new (CPU: have) | T08 |
-| Power draw per machine | Cost | RAPL energy counters or IPMI DCMI, by the worker | new | T08 |
-| Router / switch inventory, ports, errors, firmware, LLDP neighbours | network gear cards | SNMP polled by the control plane from devices in platform config | new, optional | T09 |
-| Machine prices (monthly, or purchase + lifetime + extras) and electricity price | Cost | platform config | new | T10 |
-| Incidents (open/closed, affected, start, owner group) | Incident | derived by the control plane from health transitions; owner from the directory | new | T11 |
-| Attack paths, blast radius, reachability, drift (undeclared links) | Attack paths, Incident, Data flow, link styling | computed from the graph | new (pure computation) | T12–T14 |
-| Saved views | Views | platform config `console.views` + console store | new | T15 |
-| Logins, audit log | commands | console against the directory | new | T16 |
+| Ingress latency histograms; per-caller requests on call links | Latency, Traffic on links | worker ingress (caller by source address) | new | T21, T23 |
+| Request spans (OpenTelemetry-style log lines: trace and span ids, parent, service, peer, route, status, duration) | req/s, errors and p50/p95/p99 per caller → callee; "trace a request" | app logs → guest journal → vsock → worker, aggregated per interval; recent spans kept | new | T23 |
+| Flows: peer pairs, bytes, packets, open connections, egress | bit-rate, connections, **undeclared** links, external links | conntrack accounting on each worker's bridge and NAT, mapped IP:port → VM/service; DNS filter log for names | new | T24 |
+| VM NIC: tap, MAC, IP, bridge | Hardware tab, routes | worker inventory report | have on the worker, not exported | T13, T14 |
+| Host NIC model, driver, firmware, link speed; BIOS; CPU; disks + SMART; LLDP switch port | Hardware tab, Physical view, routes | sysfs, ethtool, DMI, smartctl, lldpd on the worker, in the inventory report | new (CPU: have) | T25 |
+| Power draw per machine | Cost | RAPL energy counters or IPMI DCMI, by the worker | new | T25 |
+| Router / switch inventory, ports, errors, firmware, LLDP neighbours | network gear cards | SNMP polled by the control plane from devices in platform config | new, optional | T26 |
+| Machine prices (monthly, or purchase + lifetime + extras) and electricity price | Cost | platform config | new | T27 |
+| Incidents (open/closed, affected, start, owner group) | Incident | derived by the control plane from health transitions; owner from the directory | new | T28 |
+| Attack paths, blast radius, reachability, drift (undeclared links) | Attack paths, Incident, Data flow, link styling | computed from the graph | new (pure computation) | T19, T29 |
+| Saved views | Views | platform config `console.views` + console store | new | T30 |
+| Logins, audit log | commands | console against the directory | new | T31 |
 
 ## Data path
 ```mermaid

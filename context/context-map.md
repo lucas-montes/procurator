@@ -11,7 +11,7 @@ Quick navigation for AI sessions working on Procurator.
 ## Domain-Specific Context
 - [control-plane/](control-plane/) - Control plane pull-assignment node state
 - [worker/](worker/) - Worker pull reconciliation, guest channel (logs, health checks) in `pull-reconcile.md`, app ingress (`ingress.md`), public proxy
-- [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/console-atlas.md`)
+- [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/deploy-and-atlas.md`)
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
@@ -21,10 +21,10 @@ Quick navigation for AI sessions working on Procurator.
 - [plans/](plans/) - Implementation plans and task tracking
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
   - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security
-  - [specs/deployment-schema.md](specs/deployment-schema.md) — Deployment file schema 3 (`procuratorDeployment`): VMs, placement, services, routes, health; `VmSpec` mapping. Plan: `plans/deployment-schema-v3.md`
+  - [specs/deployment-schema.md](specs/deployment-schema.md) — Deployment file schema 3 (`procuratorDeployment`): VMs, placement, services, routes, health, `revision`; publish by store path, per-scope generations (Nix profiles), the `deployment` crate pipeline (Model graph IR, diff, Plan), worker commands and reports, labels. Decisions: `decisions/deployment-schema-v3.md`, `decisions/deployment-pipeline.md`. Plan: `plans/deploy-and-atlas.md`
   - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (its Nix and plan were deleted 2026-12-04; ideas kept for the project-infra plan)
   - [specs/log-events.md](specs/log-events.md) — Log convention (`log.schema = 1`): message, state and change lines the console parses
-  - [specs/console-atlas.md](specs/console-atlas.md) — Console atlas target design: auto-laid-out map of every component and flow, levels to services+ports, grouping, stackable overlays, rich clickable links and groups, views and user views, commands, and the data each needs. Plan: `plans/console-atlas.md`; choices: `decisions/console-atlas.md` (accepted)
+  - [specs/console-atlas.md](specs/console-atlas.md) — Console atlas target design: auto-laid-out map of every component and flow, levels to services+ports, grouping, stackable overlays, rich clickable links and groups, views and user views, commands, and the data each needs. Plan: `plans/deploy-and-atlas.md`; choices: `decisions/console-atlas.md` (accepted)
   - [specs/observability-ui.md](specs/observability-ui.md) — What the console and repohub show: identifiers, the per-project service map, per-service data, DORA and adjacent metrics, history in each service, app logs through the worker; open questions
 - [tmp/](tmp/) - Session scratch space
 
@@ -92,6 +92,7 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
 - **Plan:** `plans/platform-local.md` (the user, 2026-12-04): rebuild the platform's Nix. Control plane, cache and console on the host (`~/.dotfiles/services/procurator.nix`), worker-1 on the host (NixOS unit `procurator-worker`), worker-2 in QEMU with its own store (`nix run .#worker`); then deploy `examples/python-server` through the control plane with `pcr-test cp` and test workers directly with `pcr-test worker` (`devtools/`). Tool reference: [devtools/README.md](../devtools/README.md). No end-to-end scenario is kept there yet (see the plan). Decision: `decisions/cp-worker-separate.md`.
   - **The CI still deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), but the Nix that produced one (mkVm, mkSystem, format 1/2 releases) was deleted on 2026-12-04, and so were the plans that built it (system-model, ci-service, observability-ui, manual-flow-test and others). CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
+- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3, publish by store path, control-plane reconciler, dumb workers, python-server example), then the console atlas. T01–T03 done, next T04
 - **Pending plan:** `plans/rust-log-env-var.md` (T01 done, T02 pending)
 - **Completed plan:** `plans/healthcheck.md` (T01–T05 done)
 - **Completed plan:** `plans/orchestrator-lifecycle.md` (T01–T04 done)

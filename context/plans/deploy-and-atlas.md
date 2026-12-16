@@ -1,0 +1,541 @@
+# Plan: deployment pipeline (schema 3) and console atlas
+
+One plan, merged from the deployment schema 3 and console atlas plans (the user, 2026-12-16).
+
+**Goals:**
+- **Deployment** (the user, 2026-12-15): `examples/python-server` deploys the way production does. Every kind of change touches only what's necessary, and the same interface drives a service in a microVM or as a systemd unit on a host.
+- **Atlas** (the user, 2026-12-15): the console's main page becomes the cluster map designed in the canvas artifact (page "v7 — atlas", https://claude.ai/artifact/WrdXarK2o1KWc4tzJiDxxp).
+
+**Design:**
+- Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
+- Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
+
+Status: T01–T03 done. Next: T04. T17 (directory) can run at any time.
+
+## Terms (agreed)
+| Term | Meaning | Kubernetes analogue |
+|---|---|---|
+| **app** | The built artifact: a package | image |
+| **service** | The smallest runnable unit: one process with its config, secrets, ports, routes, health and metrics. It runs as the systemd unit `<service>.service`, in a microVM or on a host | container |
+| **VM** | The placement unit: resources, placement, volumes and services | pod |
+| **project / environment** | The scope of one deployment file (`python-server` / `dev`) | namespace |
+| **deployment file** | `procuratorDeployment`: the schema 3 JSON a flake outputs, published by store path | manifest |
+| **generation** | One entry of a scope's Nix profile on the control plane | Deployment revision |
+| **Model / Plan** | The validated graph IR of a file, and the ordered steps that make the cluster match it | API object / (Terraform plan) |
+
+## Project rules
+Private fields, getters only where read, no `pub(crate)`, no clones or other copying allocations (leverage lifetimes: `Source<'a>`, `Model<'a>`), hand-written error enums, `mod.rs` only re-exports, keep `async fn` unless `impl Future` is needed, no Python.
+
+## Phases
+1. **Foundation:** T04–T09 (the `deployment` crate, commands, cache roots, control plane).
+2. **Runtime:** T10–T14 (Nix lib, `service_runtime`, worker, observability).
+3. **Tools and example:** T15, T16.
+4. **Read-only atlas:** T17–T20.
+5. **Dependencies:** T21–T24 (calls, facts, spans, flows).
+6. **The rest of the atlas:** T25–T32.
+7. **Validation:** T33.
+
+## Tasks
+
+### T01: Schema 3 spec and decision
+- Status: done (2026-12-15). Files: `specs/deployment-schema.md`, `decisions/deployment-schema-v3.md`.
+
+### T02: Feasibility spike (gate)
+- Proved virtiofs store sharing with CPU and memory hotplug, systemd over vsock with no guest code, and `sd_notify` over vsock.
+- Status: done (2026-12-15). Findings S1–S9 below.
+
+### T03: Pipeline decisions and the atlas decision gate
+- Status: done (2026-12-16). Settled P1–P9 in `decisions/deployment-pipeline.md` and updated `specs/deployment-schema.md`. Atlas D1–D8 were accepted on 2026-12-15. D4a (precedence) and D4b (directory source) are defaults the user can still change.
+
+### T04: `deployment` crate: Source, Model, Cluster
+- **Boundaries:**
+  - a new crate `deployment/` with `Source<'a>` (parse, unknown fields rejected), `Model<'a>` and `Cluster<'a>`, as in the spec's pipeline;
+  - **`Model`:**
+    - a graph with typed IDs (`ScopeId`, `VmId`, `ServiceId`, `PortId`, `RouteId`) and edges (service→VM, route→port, health and metrics→port);
+    - only constructible by resolving, so every rule in the spec is checked there;
+    - it includes `revision`.
+  - **`Cluster`:** the union of scopes, with cross-scope checks: VM keys, route hosts and placement against a worker inventory.
+  - **ci_service:** `domain/deploy.rs` keeps the deploy settings, uses the crate for the file, and its v1/v2 code is deleted;
+  - **Nix:** the crate is added to `nix/packages.nix`.
+- **Done:** every validation rule is tested, and the example file parses and resolves. A `Model` can't be built from invalid input.
+- **Verify:** `cargo test -p deployment -p ci_service`, `cargo clippy` on both, `nix build .#ci_service`.
+- Status: todo
+
+### T05: `diff` and `plan`
+- **Boundaries:**
+  - **`diff(&Model, &Model) → Changes`:** per entity ID and field, old → new, with the spec's change classes.
+  - **`Observed`:** what a worker reports, keyed by the same IDs.
+  - **`plan(&Cluster, &Observed, ceilings) → Plan`:**
+    - ordered steps per worker, each naming the change it comes from;
+    - follows the spec's change table: resize vs replace against the ceilings; a placement move is create on the new worker, then delete on the old one;
+    - covers orphans (observed but not desired) and missing VMs (desired but not observed).
+  - **`Plan`:** displayable (stable text rendering).
+- **Done:** one test per row of the change table, plus mixed changes, a placement move, an orphan, a missing VM, a stopped unit (drift), and the empty plan for an unchanged cluster.
+- **Verify:** `cargo test -p deployment`.
+- Status: todo
+
+### T06: Worker command protocol and reports
+- **Boundaries:**
+  - **Commands:** `commands/schema/`: the spec's `VmSpec` with identity-only `Labels`, plus the self-contained idempotent commands (`createVm`, `deleteVm`, `resizeVm`, `startService`, `restartService`, `reloadService`, `updateService`, `stopService`).
+  - **Reports:**
+    - the heartbeat carries `Observed`, metrics and counters;
+    - a separate inventory report carries each VM's network identity (tap, MAC, IP, bridge), with room for T25's hardware;
+    - registration carries the hotplug ceilings.
+  - **Encoding:** `deployment::encode` from `Plan` steps, plus a decoder.
+  - **Readers:** `control_plane/src/embedded.rs`, `src/deploy.rs` and every reader of `targetWorker` switch over.
+- **Done:** one encoder, used only by the control plane. Round trips for each command and report.
+- **Verify:** `cargo test` for `commands`, `deployment`, `control_plane`, `worker` and the root crate.
+- Status: todo
+
+### T07: Cache GC roots
+- **Boundaries:**
+  - **Roots:** a roots table per named cache in `cache/`.
+  - **GC:** `expire` and `evict` skip every path in a root's closure (walked through the narinfo references).
+  - **API:** an authenticated endpoint to add and remove roots, with a token scope for it.
+  - **Context:** `context-map.md`'s cache entry.
+- **Done:** a rooted closure survives both expiry and quota eviction; unrooting it makes it collectable again; an unauthorised caller is refused.
+- **Verify:** `cargo test -p cache`, `cargo clippy -p cache`.
+- Status: todo
+
+### T08: Control plane: publish by store path, generations, history
+- **Boundaries:**
+  - **Publish:** the RPC takes only a store path. The control plane:
+    - realises the path from the cache (a Nix store on its host, read access to the cache);
+    - parses the file, resolves the `Model`, checks the `Cluster`;
+    - sets the scope's profile `/nix/var/nix/profiles/procurator/<project>/<environment>`;
+    - registers the cache root.
+
+    Republishing the current path is a no-op. `vms: []` removes the scope.
+  - **Placement:** `explicit_map` becomes a resolver over `static { worker }`. Unknown workers are rejected.
+  - **Retention:** keep the newest N generations per scope (platform config), delete older profile generations and unregister their roots.
+  - **Label index:** store paths → the scope, generation and revision that introduced them.
+  - **Reads (`Master`):** `listGenerations(project, environment)`, `getDeployment(project, environment, generation)`, `getDiff(project, environment, from, to)`, `getPlan(storePath)` (preview, no publish).
+  - **Rollback:** `rollback(project, environment, generation)` switches the profile.
+  - **CI:** the delivery publishes the store path after pushing the closure.
+- **Done:**
+  - publishing A, then B, keeps A, and an empty A removes only A;
+  - three publishes give three generations, and any two diff correctly;
+  - generations and the label index survive a restart;
+  - rollback restores the earlier file;
+  - retention prunes the profile and the roots;
+  - the rejection tests are kept.
+- **Verify:** `cargo test -p control_plane`, a Cap'n Proto round trip for each read, and `context/control-plane/node-state.md` updated.
+- Status: todo
+
+### T09: Control plane reconciler
+- **Boundaries:**
+  - **Trigger:** after each publish, rollback, worker registration and heartbeat, run `plan(Cluster, Observed, ceilings)`.
+  - **Execution:** send each step's command and track commands in flight with timeouts. Retry until the report matches; a timed-out command reappears in the next plan.
+  - **Ordering:** steps across workers are ordered (a placement move).
+  - **Events:** `vm_missing`, `vm_orphan`, `plan_applied`, `command_failed`.
+- **Done:**
+  - a lost command is retried;
+  - a worker that restarts empty is refilled;
+  - a unit stopped by hand is restarted;
+  - an unchanged cluster sends nothing;
+  - all of the above with a fake worker.
+- **Verify:** `cargo test -p control_plane`.
+- Status: todo
+
+### T10: Nix base VM image and service builder
+- **Boundaries:**
+  - **`nix/lib` base image:**
+    - root in memory, `/nix/store` from virtiofs;
+    - a systemd socket on vsock that runs `systemd-stdio-bridge`;
+    - the ready signal (S9 notify credential);
+    - CPU onlining udev rule and `memhp_default_state=online_movable` (S2);
+    - `DefaultIPAccounting`, `DefaultMemoryAccounting`, `DefaultIOAccounting`;
+    - trimmed for boot time: no firewall, no catalog update, no suid wrappers, the systemd initrd; target under 3 s (Findings);
+    - the existing log stream (`guest-agent.nix`).
+
+    The current `vmImage` is replaced by it, and `nix/lib/system/options.nix` is deleted.
+  - **`procurator.lib.<system>.service`:** `{ name; package; command; settings; reload; secrets; ports; routes; health; metrics; }` writes the config file and returns the schema's service entry. It is data, not a NixOS module.
+- **Done:** the base image boots under the T02 setup with a reachable D-Bus and the store visible, in under 3 s.
+- **Verify:** `nix build` of the base image, a boot timing, `nix flake check` at the repo root.
+- Status: todo
+
+### T11: Nix deployment builder
+- **Boundaries:** `procurator.lib.<system>.deployment { project; environment; vms.<id> = { placement; cpus; memoryMiB; volumes; services; }; }` writes the schema 3 JSON:
+  - route hosts are derived;
+  - the base image's boot files are filled in;
+  - `revision` comes from `self.rev`, `self.dirtyRev`, or `unknown`;
+  - store paths keep their string context.
+- **Done:** the output resolves with `deployment`, and `nix path-info -r` of the file lists the base image, the package and the config.
+- **Verify:** build the example's file, then resolve it in a test fixture.
+- Status: todo
+
+### T12: `service_runtime` crate
+- **Boundaries:** `trait ServiceRuntime` (async):
+  - `apply(service, command)`, `stop`, `status`, `units()` (what runs, for `Observed`);
+  - `metrics(service)`: systemd's per-unit accounting;
+  - `subscribe()`: unit-change signals.
+
+  One implementation over systemd's D-Bus API (zbus):
+  - transient units `<name>.service`;
+  - the stable config link;
+  - reload by signal;
+  - credentials through `SetCredential`.
+
+  Two connections: the local system bus (host), and a stream over cloud-hypervisor's vsock (VM).
+- **Done:** start, reload, restart, stop, status, metrics and a signal all work against a real systemd. The host path is covered by an integration test (on the user bus, skipped without systemd).
+- **Verify:** `cargo test -p service_runtime`, `cargo clippy`.
+- Status: todo
+
+### T13: Worker executor (fixes F12)
+- **Boundaries:**
+  - **Commands:** executes the T06 commands, and nothing else decides. Before a command, it downloads the needed store paths.
+  - **VMs:**
+    - a supervised `virtiofsd` per VM sharing the store;
+    - a per-VM share directory for the config links;
+    - vsock, owned by the worker, mode 0600;
+    - the hotplug ceilings from the worker config, reported at registration;
+    - resize through cloud-hypervisor's `vm.resize`.
+  - **Services:** through `ServiceRuntime`.
+  - **Secrets:** read from the local secrets file named in the worker config.
+  - **Reports:** `Observed` in the heartbeat, built from cloud-hypervisor and `units()`; the inventory report with each VM's network identity.
+  - **Persistence:** the last applied specs are stored locally and restored on boot, without the control plane.
+  - **Drift fields:** `contentHash` and `drifted` are filled.
+- **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and `Observed` after a unit is stopped by hand.
+- **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
+- Status: todo
+
+### T14: Observability
+- **Boundaries:**
+  - **Health:** a prober per service (interval, timeout and retries in the worker config) reports status, failures, the last output and the time to the first pass. The `PROCURATOR_HEALTH_*` journal parsing is removed.
+  - **Logs:** each line is tagged with its service by unit. The logs RPC takes a service filter, and devtools gets `worker logs <vm> --service`.
+  - **Metrics:**
+    - worker: CPU %, disk usage, uptime (the zeros today);
+    - per VM: tap packets, bytes, drops and errors; pressure from the VM's cgroup; balloon memory figures; startup timings (download with paths local or fetched, boot, ready);
+    - per service: systemd's CPU, memory (current, peak), IO, restarts, OOM kills, exit status, IP bytes and packets (S8); plus the app's `/metrics` when declared.
+  - **Events:**
+    - from systemd signals: `service_started`, `service_crashed`, `service_restarted`, `service_oom_killed`;
+    - from commands: `service_reloaded`, `service_updated`, `vm_resized`, `vm_replaced`;
+    - from the prober: `health_passing`, `health_failing`.
+  - **Labels (P4):** identity plus the service's store paths. The control plane resolves generation and revision through T08's index.
+  - **Control plane:** stores the samples, events and inventory reports, and emits `service_healthy` / `service_unhealthy`.
+  - **devtools:** `worker list`, `cp status` and `cp events` show them.
+- **Done:** each metric and event is visible in devtools on the T16 run, with the resolved generation and revision.
+- **Verify:** `cargo test -p worker -p control_plane -p devtools`, plus a prober test (pass, fail, recover) against a local HTTP server.
+- Status: todo
+
+### T15: devtools
+- **Boundaries:**
+  - `cp publish <store path or flake ref> --netrc <file>`: builds if needed, runs `nix copy` on the closure to the cache, then publishes the store path;
+  - `cp plan <store path>` prints the `Plan`;
+  - `cp generations <project> <environment>`, `cp diff … <from> <to>`, `cp rollback … <generation>`;
+  - `worker create` is removed or sends `createVm` through the shared encoder.
+
+  `devtools/examples/spec.json` and `devtools/src/spec.rs` are deleted. `devtools/README.md` is updated and links to `examples/python-server`.
+- **Done:** only schema 3 is accepted, and every command works against the dev cluster.
+- **Verify:** `cargo test -p devtools`, `cargo clippy -p devtools`.
+- Status: todo
+
+### T16: The python-server example
+- **Boundaries:** `examples/python-server`:
+  - the app reads `--config <file>` (port, greeting name), rereads it on SIGHUP, and uses no env vars; its tests cover the reload;
+  - `flake.nix` uses `procurator.lib.<system>.service` and `.deployment`: one service `hello` (port `http` 8000, routed, health `/health`, reload SIGHUP) and one VM `hello` (1 CPU, 512 MiB, `static worker-1`), with `project = "python-server"`, `environment = "dev"`;
+  - outputs: `packages.default`, `apps.default`, `procuratorDeployment`;
+  - `nixConfig` keeps the local cache;
+  - `service.nix`, `vm.nix`, `services/hello.nix` and the `vm-image` symlink are removed, and the work-in-progress commit aece370 is superseded;
+  - the README walks the devtools flow.
+- **Done:** the manual run works end to end:
+  1. Publish: `curl -H 'Host: hello.dev.python-server.apps.local' http://127.0.0.1:18100/health` returns `{"status": "ok"}`, and the timings and labels (with generation and revision) show up.
+  2. `cp plan` of a changed greeting shows one reload. Publishing it reloads the service, with no restart and no VM change. `/` shows the new greeting.
+  3. Change the code: only the service restarts.
+  4. Change the size to 2 CPUs and 1024 MiB: the VM is resized live, with the same uptime.
+  5. Change only the route or health: nothing restarts.
+  6. Add a test secret (local secrets file): the service restarts and reads it.
+  7. Move placement to worker-2: the VM is created there, then deleted on worker-1, and the timings show the cache download.
+  8. `cp rollback` to generation 1: the old greeting and size come back.
+  9. Stop the unit by hand inside the VM: the reconciler restarts it.
+  10. `worker logs <vm> --service hello` shows the app's lines. Per-service metrics and the events of every step are visible.
+  11. Break the health path: the service turns failing, with an event.
+- **Verify:** the commands and outputs are recorded in the README's verified section, with the date.
+- Status: todo
+
+### T17: Directory (independent, any time)
+- **Boundaries:**
+  - **Spec:** `specs/directory.md`.
+  - **Contents:** users (id, name, contacts), groups (members, nested groups), on-call per group (a simple rotation, or a fixed contact list for now), runbook links per group.
+  - **Source (D4b):** declared in platform config (Nix module option `services.procurator.directory`), which writes a file the control plane loads and validates. Unknown references are rejected.
+  - **Reads:** `Master.getDirectory()`.
+  - **Later, not here:** syncing from an external identity provider.
+- **Done:** a directory with nested groups and an on-call rotation loads, `getDirectory` returns it, and invalid references fail control-plane startup with a clear error.
+- **Verify:** control-plane tests on loading and validation; Nix module evaluation of an example directory.
+- Status: todo
+
+### T18: Topology read
+- **Boundaries:**
+  - **New read:** `Master.getTopology()`, built from the `Cluster` and the latest reports. It returns:
+    - scopes with their current generation and revision;
+    - VMs, services, ports, routes, health and metrics endpoints, placement;
+    - VMs missing or orphaned (from the reconciler);
+    - the inventory: machines with their state and VM subnet, each VM's network identity, and T25/T26 data when they land;
+    - effective facts with provenance (T22), once present.
+  - **Not in it:** metrics, which stay in the series reads.
+- **Done:** the topology matches what was published and placed. A VM missing on its worker shows as missing, and an extra one as orphan.
+- **Verify:** control-plane tests with two projects on two workers, plus a manual check with `pcr-test cp`.
+- Status: todo
+
+### T19: Console atlas server
+- **Boundaries:**
+  - **Module:** `console/src/atlas/`, a `Master` client and graph builder following repohub's `adapters/cluster` pattern.
+  - **Graph builder (D1):**
+    - nodes per unit (VM, platform part, external, network gear);
+    - links from routes now, and from declared calls after T21;
+    - observations attached to links (ingress requests now; spans and flows later), with undeclared pairs as their own links;
+    - per-link hop routes from the inventory: VM eth0 → tap → bridge → host NIC → switch port → peer;
+    - the derived zones;
+    - effective facts with provenance;
+    - the directory;
+    - generation history and `Plan` previews (T08) for the Change overlay.
+  - **Endpoints:** `GET /api/atlas` returns a snapshot; the existing SSE stream gains `atlas` delta events.
+  - **Unchanged:** the log sources and existing pages stay.
+  - **Config:** `master_addr` in the console TOML and `nix/modules/console.nix`.
+- **Done:** with the control plane and two workers, `/api/atlas` returns the placed example services, their routes, ingress observations and metrics. SSE deltas follow publishes and health changes.
+- **Verify:** console unit tests on the graph builder from fixtures; `curl` against the dev cluster.
+- Status: todo
+
+### T20: Atlas page: canvas, layout, selection
+- **Boundaries:**
+  - **Files (D2):** `console/assets/atlas/` as ES modules:
+    - `graph.js`: aggregation per level and group, collapse;
+    - `layout.js`: flow and radial;
+    - `canvas.js`: pan, zoom, fit, minimap, drawing only what is on screen;
+    - `select.js`: cards, link hit areas, groups, click versus drag;
+    - `inspect.js`: the three inspectors, with source tags and provenance;
+    - `query.js`.
+  - **Page:** it becomes `/`, and the old message map moves to `/messages`.
+  - **Look:** Ledger tokens (`ui/`), dark theme.
+  - **Prototype parity:** match `Atlas.dc.html` for:
+    - detail levels, grouping, card colour, connection layers, layout, pins and collapse;
+    - selection highlights and read-only inspectors;
+    - the query tokens, including `undeclared`/`declared` and `tag:`;
+    - the answer line.
+- **Done:**
+  - Every interaction in the spec's "Layout", "Selection and inspectors" and "Query bar" sections works on live data.
+  - 1000 generated VMs at App level pan at 60 fps on a mid-range laptop, and VM level inside one group stays responsive.
+- **Verify:** a puppeteer script (load, select a card, a link and a group, query, collapse, drag; no JS errors), and a perf trace on the generated 1000-VM fixture.
+- Status: todo
+
+### T21: Dependencies: calls through the ingress
+- **Boundaries:**
+  - **Schema and `Model`:** an optional `calls: [{ service, port }]` field per service, which becomes a call edge in the `Model`. Cross-project targets are checked in `Cluster`. No version bump: old files stay valid.
+  - **Routes:** call targets get internal-only routes, reachable from VMs through the worker ingress but not from outside. Hosts follow the route derivation.
+  - **Nix lib:** writes each call target's host into the caller's config.
+  - **Firewall:** a VM may reach only the ingress for the routes it calls (nftables on its tap), generated from the edges.
+  - **Observation:** the ingress attributes requests to the calling VM by source address, giving per-call req/s, errors and latency.
+  - **Diff and plan:** calls are meta changes (no restart), except where the caller's config changes.
+  - **Example:** a second example service that calls python-server, plus one call left undeclared on purpose.
+  - **Out of scope here:** the old schema plan's `dependsOn` (start ordering) is dropped.
+- **Done:**
+  - the second service reaches python-server by its host and is refused for an undeclared target;
+  - a call to a missing service is rejected at publish;
+  - ingress series show the call per caller.
+- **Verify:** `cargo test -p deployment -p worker -p control_plane`, plus a manual run with both examples.
+- Status: todo
+
+### T22: Layered facts with provenance
+- **Boundaries:**
+  - **The facts:** owner group (a directory group), port protocol and auth, data classes, external systems `[{ name, host, port }]`, zone, and tags. Calls are T21's edges.
+  - **Layers (D4):**
+    - **Cluster settings** in platform config: defaults for any fact, plus tag definitions (a tag is a named bundle of facts, for example `internal-api` = `{ protocol = "http"; auth = "jwt"; }` or `pii` = `{ data = [ "pii" ]; }`);
+    - **tags** listed on a VM or a service;
+    - **VM** fields in the file;
+    - **service** fields in the file.
+  - **Resolution:**
+    - `Cluster` resolves the effective facts with precedence D4a (cluster defaults < tags in listed order < VM < service);
+    - each value keeps its provenance (layer, plus the tag name when it came from one);
+    - owner groups are checked against the directory (T17).
+  - **Changes elsewhere:**
+    - `specs/deployment-schema.md`: the new fields;
+    - the Nix lib: writes them;
+    - the control plane: holds cluster settings;
+    - `plan`: facts never produce worker steps.
+- **Done:**
+  - each layer can set each fact and the precedence holds;
+  - provenance is right for every value;
+  - bad references are rejected;
+  - the python-server example declares an owner group and a tag.
+- **Verify:** `cargo test -p deployment` with a table of precedence cases and rejections; the example's file checked by hand.
+- Status: todo
+
+### T23: Request spans from app logs (D3)
+- **Boundaries:**
+  - **The convention:** in `specs/log-events.md`, or `specs/request-spans.md` linked from it.
+    - One JSON log line per handled or made request, named after OpenTelemetry's semantic conventions: `trace_id`, `span_id`, `parent_span_id`, `span.kind` (server/client), `service.name`, `peer.service` or `server.address`/`server.port`, `http.request.method`, `http.route`, `http.response.status_code`, `error.type`, `duration_ms`, start time.
+    - Apps that don't log spans still get ingress and conntrack data.
+  - **The worker:**
+    - picks span lines out of the guest log stream (tagged per service, T14);
+    - aggregates them per interval per caller → callee and port into request count, error count and a fixed-bucket latency histogram;
+    - keeps the newest N spans per service (config) for "trace a request";
+    - records latency histograms at its ingress.
+  - **Control plane:**
+    - `getRequestSeries` gains histograms and the caller → callee key;
+    - a new `getTrace(trace_id)` assembles spans from every worker's buffer.
+  - **Example:** both example services log spans.
+- **Done:** the two example services show req/s, errors and p50/p95/p99 on their link; one request's trace spans both services; ingress routes show latency.
+- **Verify:** worker unit tests on parsing and aggregation from fixture lines; a load test with a known artificial delay gives the right percentiles.
+- Status: todo
+
+### T24: Flow accounting and drift
+- **Boundaries:**
+  - **Collection:** the worker reads conntrack with accounting (netlink, `nf_conntrack_acct`) for flows through `br-vm` and its NAT egress.
+  - **Aggregation:** per interval, by (source VM, destination IP:port, protocol): bytes in and out, packets, open connections.
+  - **Mapping:** flows map to VMs and services through placement, ports and the ingress, and to externals by IP, or by name through the DNS filter's log.
+  - **Control plane:**
+    - keeps a series, `getFlowSeries(since)`, deduplicating flows seen by both workers;
+    - marks each observed pair `declared` or `undeclared` against the T21 edges.
+  - **Nix:** turn on conntrack accounting in `worker/vmm.nix`.
+- **Done:** two VMs talking show the right bytes and connection count; egress to an external system shows against it; the deliberately undeclared call comes out `undeclared`.
+- **Verify:** unit tests on aggregation, mapping and drift with conntrack fixtures; a manual run with both example services.
+- Status: todo
+
+### T25: Worker hardware and power
+- **Boundaries:**
+  - **The inventory report (T06/T13) gains:**
+    - per host NIC: name, driver, firmware, link speed, MAC (sysfs plus the ethtool ioctl);
+    - DMI BIOS vendor, version and date;
+    - CPU model and cores;
+    - disks with size, plus SMART health when `smartctl` exists;
+    - the LLDP neighbour per NIC when `lldpd` exists (`lldpcli -f json`);
+    - power from RAPL energy counters (`/sys/class/powercap`) or IPMI DCMI power readings when available (D8), sent as a series in the heartbeat.
+  - **Missing tools or sensors** give "unknown", not errors.
+  - **Nix:** optional `lldpd` and `smartmontools` in the worker module.
+- **Done:** worker-1 and the QEMU worker-2 report their inventory, and power shows on worker-1 (unknown on QEMU).
+- **Verify:** unit tests parse sysfs, powercap and lldpcli fixtures; a manual run on both workers.
+- Status: todo
+
+### T26: Network devices (optional, D7)
+- **Boundaries:**
+  - **Config:** platform config lists routers and switches. SNMP v2c/v3 credentials come from a file, never as plain text in Nix.
+  - **Polling:** the control plane polls interfaces (speed, status, octets, errors), `sysDescr` (firmware) and LLDP-MIB neighbours, and exposes them in `getTopology` and a series.
+  - Nothing runs when no devices are configured.
+- **Done:** one device simulated with snmpsim appears with its ports, linked to hosts through LLDP.
+- **Verify:** tests against snmpsim fixtures.
+- Status: todo
+
+### T27: Cost model (D8)
+- **Boundaries:**
+  - **Inputs:** platform config gives, per machine, either a monthly price, or purchase price + lifetime + fixed monthly extras; plus an electricity price per kWh.
+  - **Computation:** the control plane computes each machine's monthly cost as the fixed part plus measured average power (T25) × the electricity price. It spreads that over each VM's reserved vCPU and memory, and adds it to `getTopology` per VM.
+  - **Totals:** per service, app, project and group, summed in the console.
+- **Done:** a fully reserved machine's VMs add up to the machine's cost; machines without a price show "—"; the power share changes with measured power.
+- **Verify:** unit tests on the cost split and power averaging.
+- Status: todo
+
+### T28: Incidents
+- **Boundaries:**
+  - **Opening and resolving:** the control plane opens an incident when a service turns unhealthy or a VM goes missing or failed for longer than a threshold (config), and resolves it on recovery.
+  - **Contents:** id, start, end, cause, affected service, owner group, and on-call from the directory.
+  - **Persistence:** kept with the events.
+  - **Reads:** `getIncidents(open, since)`.
+  - **Not here:** paging integrations.
+- **Done:** stopping an example service (with the reconciler's retry exhausted or paused) opens one incident naming its owner group and on-call; recovery resolves it.
+- **Verify:** control-plane tests on the state machine; a manual stop and start.
+- Status: todo
+
+### T29: Overlays, link labels, declared and observed links
+- **Boundaries:**
+  - **Overlays:** all 12, with the spec's channels, option panels and legend, stackable.
+  - **Link labels:** each field, and "label every link".
+  - **Link styles:** declared links drawn first, stats on top, undeclared links dotted with their tag and a drift list. "Add to declarations" shows the Nix to add.
+  - **Change overlay:** a generation diff or a `Plan` preview (T08).
+  - **Data:** overlays show only data the server sends. When a source is missing, the overlay says so.
+- **Done:** every overlay turns on and off independently, and combinations render without conflict. The prototype's checks hold on live data (latency + data flow + owners; incident blast radius; attack paths with weak hops; an undeclared call).
+- **Verify:** puppeteer toggles each overlay and pairs of overlays; screenshot review.
+- Status: todo
+
+### T30: Views and the view builder (D5)
+- **Boundaries:**
+  - **Built-in views:** Topology, C4 (four levels), Physical and Cyber range.
+  - **Mine:** the menu, save current, and the builder with live preview and the Nix preview text.
+  - **Storage:**
+    - shared views are read from `console.views` in platform config (the Nix module writes them into the TOML);
+    - personal views go to the console's SQLite store, with share scopes naming directory users and groups.
+- **Done:** built-in views match the spec; a view built in the UI survives a restart; a view declared in Nix appears for everyone; the builder's Nix text, pasted into config, reproduces the view.
+- **Verify:** console store tests; a Nix module evaluation of a declared view; a puppeteer round trip.
+- Status: todo
+
+### T31: Console login and audit (D6)
+- **Boundaries:**
+  - **Login:** against the directory (T17), following repohub's access model. Settle the exact mechanism with the user in this task if repohub's doesn't fit.
+  - **Sessions:** HTTP sessions.
+  - **Audit log:** append-only: who, what, target, parameters, result and time, viewable in the console.
+  - **Without login:** the atlas stays read-only.
+- **Done:** only logged-in users with the right group see command buttons, and every command attempt (allowed, denied or failed) is audited.
+- **Verify:** console tests on sessions, authorization and audit; manual login and logout.
+- Status: todo
+
+### T32: Commands
+- **Boundaries (after T31):**
+  - **The catalogue per target, as in the spec:**
+    - existing worker RPCs: logs, pause, resume, delete or recreate, snapshot;
+    - control plane: roll back (T08's RPC); new: cordon, drain, pause all;
+    - worker: restart a service (a `restartService` command); new: packet capture for N seconds on a tap (bounded size, downloadable), and throttle or block a flow (nftables rules on the tap, with expiry, coexisting with T21's generated rules);
+    - "trace a request" uses `getTrace` (T23);
+    - deep links where Procurator doesn't own the action: runbooks, paging.
+  - **Danger confirmation:** dangerous commands confirm by name. Rollback shows the `Plan` first.
+- **Done:** each command runs against the dev cluster and shows its result and audit entry. Throttle and block expire on their own, and rollback restores the previous generation.
+- **Verify:** RPC tests per new command; a manual run of each command from the UI.
+- Status: todo
+
+### T33: Validation and cleanup
+- **Boundaries:**
+  - **Full run:** platform up with `pcr-test`, both example services (spans, one undeclared call), the T16 steps repeated, and the atlas exercised end to end. The python-server README's verified section is re-run, since T21–T23 changed the example.
+  - **Checks:** `cargo test` and `cargo clippy -D warnings` for the workspace, `nix flake check`, `nix build` for the packages and the examples, the puppeteer suite.
+  - **Context, rewritten to current state:**
+    - `specs/ci-service.md` Deploy section (schema 3, publish by store path, the lib);
+    - `specs/system-model.md`, `specs/observability-ui.md`, `specs/deployment-schema.md` and `specs/console-atlas.md` (built versus planned);
+    - `specs/directory.md`;
+    - `plans/platform-local.md` findings;
+    - the glossary: app, service, VM, project, deployment file, generation, Model, Plan, placement strategy, base image (replacing "Explicit placement");
+    - `console/console.md`, `worker/` context, `context-map.md`, `decisions/README.md`.
+  - **Leftovers:** remove the old console map code the atlas replaced. Promote durable outcomes into decisions and delete this plan.
+- **Done:** every check is green, and context and code have no drift.
+- **Verify:** test counts and command outputs recorded here.
+- Status: todo
+
+## Out of scope
+- **Hosts as a placement target:** schema, control plane, ingress. The host runtime exists and is only used in tests.
+- **A real secret source:** the worker reads a local file for now.
+- **A per-VM view of only the needed closure:** every guest sees the whole worker store, read-only (Findings).
+- **Also out:**
+  - eBPF, bandwidth limits;
+  - zero-downtime VM replacement;
+  - the worker or control plane acting on failing checks (auto-rollback);
+  - the external health checker crate;
+  - label-based placement;
+  - F13 (`worker curl` proxy port);
+  - env vars in the schema;
+  - syncing the directory from an identity provider, paging integrations, provider price APIs.
+
+## Findings
+
+T02 spike, 2026-12-15, on luctop, as the user (`kvm` group, no root):
+- **Setup:**
+  - cloud-hypervisor 55.0, virtiofsd 1.14.0; guest systemd 262.2, kernel 6.18.66 (procurator's nixpkgs);
+  - the guest is `base.nix` + `kernel-modules.nix` with root on tmpfs and `/nix/store` from virtiofs (`neededForBoot`, ro), `nix.enable = false`, and `procurator-netcfg` off;
+  - the client was `busctl --address=unixexec:…` through a CONNECT-handshake relay, not zbus (zbus over the same stream is T12);
+  - the spike files were in the scratchpad and are not kept.
+
+| # | Finding | Evidence |
+|---|---|---|
+| S1 | virtiofs store share + `memory shared=on` + virtio-mem + CPU hotplug work together. Guest boots from the host store | CH `--memory size=512M,shared=on,hotplug_method=virtio-mem,hotplug_size=1536M --cpus boot=1,max=4 --fs tag=store,…`; virtiofsd `--readonly --sandbox=namespace --cache=auto` as non-root |
+| S2 | Live **grow and shrink** both work and the guest onlines the new resources. Shrink doesn't need a replace: with `memhp_default_state=online_movable`, virtio-mem unplugs | guest `nproc`/`MemTotal`: 1 / 466508 kB → `resize --cpus 3 --memory 1536M` (33 ms call) → 3 / 1515084 kB → `resize --cpus 2 --memory 1024M` → 2 / 990796 kB. CPU onlining needs the udev rule `SUBSYSTEM=="cpu", ACTION=="add", ATTR{online}="1"` |
+| S3 | A running service is untouched by resizes | `hello.service` stayed `active` with the same `ActiveEnterTimestamp` through both resizes |
+| S4 | Host → guest systemd over vsock works with **no guest code**: a socket unit `ListenStream=vsock::5000`, `Accept=yes`, running `systemd-stdio-bridge` | host: connect to CH's vsock socket, send `CONNECT 5000\n`, drop the `OK <n>` line, then D-Bus. `Version` = `262.2`, `SystemState` = `running` |
+| S5 | Transient unit + credential + reload by signal work | `StartTransientUnit` with `ExecStart` and `SetCredential token=s3cret`, then `KillUnit main SIGHUP`. Journal: `started, secret=s3cret` and `reloaded, secret=s3cret` |
+| S6 | A store path built on the host **after** boot is visible in the guest at once | the rebuilt service script ran without touching the VM: the code-change path |
+| S7 | Unit-change signals reach the host | `busctl monitor` over the bridge: `UnitNew`, `JobRemoved`, 10 `PropertiesChanged` for `hello.service` |
+| S8 | Per-unit accounting over D-Bus: `CPUUsageNSec`, `MemoryCurrent`/`Peak`/`Available`, `IP{In,E}gress{Bytes,Packets}`, `IO{Read,Write}{Bytes,Operations}`, `TasksCurrent`, `NRestarts`, `OOMKills`, `ManagedOOMKills`, `Result`, `ExecMainStatus`. **Pressure (PSI) is not on D-Bus** | `introspect` of `org.freedesktop.systemd1.Service`. IO is 0 without `DefaultIOAccounting` |
+| S9 | `sd_notify` over vsock works: kernel cmdline `systemd.set_credential=vmm.notify_socket:vsock-stream:2:5001`, and the host listens on `<vsock socket>_5001`. It sends `READY=1` and target changes (`X_SYSTEMD_UNIT_ACTIVE=…`), but not service units | `READY=1` received |
+
+**Costs and issues for later tasks:**
+- **Boot to `READY=1` is about 11.0 s** (3 runs: 11016, 10987, 11069 ms): kernel 0.9 s, initrd 4.4 s, userspace 6.8 s.
+  - Slowest units: `firewall.service` 3.5 s, `initrd-switch-root` 2.0 s, `suid-sgid-wrappers` 1.8 s, `systemd-journal-catalog-update` 1.5 s. The device units (`dmi-id` 8.1 s, `module-fuse` 7.2 s) are device waits.
+  - **T10** trims the base image. Target: under 3 s.
+- **Memory per VM on the host:** cloud-hypervisor RSS about 262 MiB (512 MiB guest, shared memory), plus two virtiofsd processes (about 3 MiB and 77 MiB).
+- **The whole host store is visible in every guest** (read-only). Secrets must never be in the store, which the design already requires.
+- **Whoever can open a VM's vsock socket controls its systemd as root.** T13 keeps the socket owned by the worker, mode 0600.
+- **Per-service pressure** isn't available without guest code, so T14 drops it. Per-VM pressure (the host cgroup) stays.

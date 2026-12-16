@@ -1,6 +1,8 @@
 # Deployment file, schema 3
 
-The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI deploys it, and devtools `cp publish` publishes the same file. Parsing, validation, change detection and the encoding to `VmSpec` live in the `deployment` crate. Decision: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md). Plan: [../plans/deployment-schema-v3.md](../plans/deployment-schema-v3.md).
+The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md).
+
+Status: target design. Not built yet.
 
 Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 
@@ -11,6 +13,7 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
   "version": 3,
   "project": "python-server",
   "environment": "dev",
+  "revision": "3f1c2a9e…",
   "vms": [
     {
       "id": "hello",
@@ -45,6 +48,7 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 |---|---|---|
 | `version` | int | `3` |
 | `project`, `environment` | string | `[a-z][a-z0-9-]*`, at most 63 characters |
+| `revision` | string | the git commit the file was built from: the flake's `self.rev`, or `self.dirtyRev` (`<sha>-dirty`) for an uncommitted tree, or `unknown` when the flake has neither; non-empty, at most 64 characters |
 | `vms` | list | 0–256 entries; empty removes the scope |
 | `vms[].id` | string | `a-z 0-9 -`, at most 63 characters, unique in the file; the cluster key is `<id>.<environment>.<project>` |
 | `vms[].placement.strategy` | enum | `static` (the only one for now) |
@@ -77,13 +81,50 @@ Unknown fields are rejected everywhere.
 
 ## Scope of a publish
 - A file is the whole desired state of one scope: `project` + `environment`.
-- Publishing replaces that scope's VMs only. Other scopes are untouched, and the cluster generation's desired state is the union of every scope.
+- Publishing replaces that scope's VMs only. Other scopes are untouched, and the cluster's desired state is the union of every scope's current generation.
 - `vms: []` removes the scope. It is the only case where an empty list is valid.
 
-## Change detection: only what changed is touched
-`deployment::diff(old, new)` is a pure function that returns one action per VM and per service:
+## Publishing and generations
+1. The client (CI or devtools) runs `nix copy` on the file's closure to the cache.
+2. It calls the control plane's publish RPC with the file's **store path**, and nothing else.
+3. The control plane:
+   - realises the path from the cache;
+   - parses it and resolves its `Model`;
+   - checks the `Cluster` with the other scopes;
+   - sets the scope's Nix profile `/nix/var/nix/profiles/procurator/<project>/<environment>` to the path, which creates a numbered generation;
+   - registers the path as a GC root in the cache;
+   - reconciles.
 
-| Change | VM action | Service action |
+   Publishing the scope's current path again creates no new generation.
+- **Generations are per scope.** Their numbers come from the scope's profile. A cluster-wide change counter exists only internally (for watches and SSE).
+- **Rollback** switches the profile to an earlier generation, then reconciles.
+- **Retention:** the control plane keeps the newest N generations per scope (platform config). It deletes the older profile generations and unregisters their cache roots.
+- **Reads:** list the generations, read one generation's file, `diff` two generations, and preview the `Plan` of a store path without publishing it.
+- **Requirements:** the control plane host has a Nix store with room for every retained closure (base images included), and read access to the cache.
+
+## The `deployment` crate pipeline
+```
+file.json ─parse→ Source<'a>   syntax only, borrowed from the file's bytes
+          ─resolve→ Model<'a>  the IR: a graph with typed IDs; only constructible by resolving, so valid by construction
+Model × scopes + placement ─→ Cluster<'a>   union of scopes, cross-scope checks
+diff(Model, Model) ─→ Changes<'a>   per entity ID and field: old → new, with a change class
+plan(Cluster, Observed, ceilings) ─→ Plan<'a>   ordered steps per worker, each naming the change it comes from
+encode(step) ─→ worker command (Cap'n Proto)
+```
+- **`Model`:**
+  - **Nodes:** scope, VM, service, port, route, secret name.
+  - **Edges:** service→VM, route→port, health and metrics→port.
+  - Each node has a typed ID, such as `VmId` (`<id>.<environment>.<project>`) or `ServiceId`.
+  - Diffs, plan steps, observations and atlas nodes all key on these IDs.
+  - Service-to-service `calls` arrive later as one more edge type, through an optional file field.
+- **Change classes:** code (`package`, `command`), config, secrets, meta (`routes`, `health`, `metrics`, `ports`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement. Facts and calls come later and only reach the control plane.
+- **`Observed`:** what a worker reports it runs. It uses the same IDs and the projection of the `Model` that workers see.
+- **`Plan`:** one value, both shown (devtools `cp plan`, atlas preview) and executed by the control plane.
+
+## Change detection: only what changed is touched
+`plan` turns the difference between desired and observed into steps. The worker's hotplug ceilings come from its registration.
+
+| Change | VM step | Service step |
 |---|---|---|
 | nothing | none | none |
 | `routes`, `health`, `metrics`, `ports` | none | update in place (ingress, prober), no restart |
@@ -93,13 +134,27 @@ Unknown fields are rejected everywhere.
 | service added or removed | none | start or stop |
 | `cpus`, `memoryMiB` | resize live, growing or shrinking (proven in T02); replace only past the worker's hotplug ceiling | none |
 | `kernel`, `initramfs`, `cmdline`, `volumes` | replace | (services start in the new VM) |
-| `placement` changes worker | replace on the new worker | — |
+| `placement` changes worker | create on the new worker, then delete on the old one | — |
+
+A worker that misses a command, restarts, or drifts (a unit stopped by hand) shows up as a difference in its next report, so the same `plan` repairs it.
 
 ## Who derives what
 - **The Nix lib** (`procurator.lib.<system>.deployment`) writes every value: route hosts, the config files from `settings`, and the base image's boot files. Store paths keep their string context, so the file's closure holds everything a worker needs, and `nix copy` of the file carries it to the cache.
 - **Consumers** only read the file and never derive anything from it. The one exception is the parser, which checks that each route host matches its derivation.
 
-## Mapping to `VmSpec` (`commands/schema/common.capnp`)
+## Worker commands and `VmSpec` (`commands/schema/common.capnp`)
+Workers compute nothing. They execute self-contained, idempotent commands, each carrying its target state:
+- `createVm(VmSpec)`, `deleteVm(id)`, `resizeVm(id, cpus, memoryMiB)`;
+- `startService`, `restartService`, `reloadService(config, signal)`, `updateService(routes, health, metrics)`, `stopService`, keyed by VM and service.
+
+Before executing a command, the worker downloads the store paths it needs. It persists its last applied specs and restores them on boot, even when the control plane is unreachable.
+
+**Reports:**
+- **Heartbeat:** state, `Observed` (VMs with size and boot paths, services with unit state and store paths), metrics and counters.
+- **Inventory report:** sent on change and at a slow interval. It holds each VM's network identity (tap, MAC, IP, bridge) and the host's hardware.
+- **Registration:** carries the hotplug ceilings.
+
+`VmSpec`:
 
 ```capnp
 struct VmSpec(BackendConfig) {
@@ -108,13 +163,13 @@ struct VmSpec(BackendConfig) {
   placement @2 :Placement;       # replaces targetWorker
   routes @3 :List(Route);        # every service's routes, port resolved to its number
   services @4 :List(Service);
-  labels @5 :Labels;             # attached to every metric, event and log line
+  labels @5 :Labels;             # identity, attached to every metric, event and log line
 }
 
 enum PlacementStrategy { static @0; }
 struct Placement { strategy @0 :PlacementStrategy; worker @1 :Text; }
 
-struct Labels { project @0 :Text; environment @1 :Text; vm @2 :Text; generation @3 :UInt64; commit @4 :Text; }
+struct Labels { project @0 :Text; environment @1 :Text; vm @2 :Text; }   # no generation or commit
 
 struct Route { host @0 :Text; service @1 :Text; port @2 :UInt16; }
 
@@ -133,7 +188,14 @@ struct Port { name @0 :Text; number @1 :UInt16; }
 struct Endpoint { port @0 :UInt16; path @1 :Text; }   # port resolved to its number
 ```
 
-The control plane resolves `placement` to a worker. The worker runs `deployment::diff` between what it runs and the new spec.
+The control plane resolves `placement` to a worker.
+
+## Labels: identity plus store paths
+- **On the worker:** metrics, events and log batches carry the identity (project, environment, VM, service) and the service's store paths (`package`, `config`). Nothing else.
+- **On the control plane:** it keeps an index from store paths to the generation that introduced them. With it, the control plane resolves:
+  - "introduced in generation N, revision X";
+  - the scope's current generation.
+- A VM that a publish doesn't change keeps its labels and receives nothing.
 
 ## Who uses health and metrics
 - **Worker:** probes `http://<vm ip>:<health.port><health.path>` and scrapes `metrics` from the host. It reports the status, the time to the first pass and the samples in its heartbeat.
