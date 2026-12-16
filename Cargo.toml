@@ -57,7 +57,7 @@ serde_json.workspace = true
 workspace = true
 
 [workspace]
-members = ["cli", "commands", "control_plane", "worker", "console", "ui", "ci_service", "cache", "repo_outils", "repohub", "autonix", "devtools"]
+members = ["cli", "commands", "deployment", "control_plane", "worker", "console", "ui", "ci_service", "cache", "repo_outils", "repohub", "autonix", "devtools"]
 
 [workspace.lints.clippy]
 all = { level = "deny" }

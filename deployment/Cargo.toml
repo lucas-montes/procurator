@@ -1,0 +1,12 @@
+[package]
+name = "deployment"
+version = "0.1.0"
+edition = "2024"
+description = "Procurator's deployment file (schema 3): parsing, the validated graph model, and the cluster of scopes"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

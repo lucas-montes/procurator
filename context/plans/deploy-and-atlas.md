@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T03 done. Next: T04. T17 (directory) can run at any time.
+Status: T01–T04 done. Next: T05. T17 (directory) can run at any time.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -55,11 +55,14 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - only constructible by resolving, so every rule in the spec is checked there;
     - it includes `revision`.
   - **`Cluster`:** the union of scopes, with cross-scope checks: VM keys, route hosts and placement against a worker inventory.
-  - **ci_service:** `domain/deploy.rs` keeps the deploy settings, uses the crate for the file, and its v1/v2 code is deleted;
   - **Nix:** the crate is added to `nix/packages.nix`.
+  - **Not here:** ci_service is untouched. It switches in T08 (the user, 2026-12-16).
 - **Done:** every validation rule is tested, and the example file parses and resolves. A `Model` can't be built from invalid input.
-- **Verify:** `cargo test -p deployment -p ci_service`, `cargo clippy` on both, `nix build .#ci_service`.
-- Status: todo
+- **Verify:** `cargo test -p deployment`, `cargo clippy -p deployment -- -D warnings`, `nix build .#deployment`.
+- Status: done (2026-12-16).
+  - **Checks:** `cargo test -p deployment`: 15 passed (every rule with its path, shape errors, borrowing, edges, counts, cluster). `cargo clippy -p deployment --all-targets -- -D warnings`: clean. `nix build .#deployment`: ok.
+  - **Built:** only `ScopeId` and `VmId` as public IDs; `ServiceId`, `PortId` and `RouteId` come with T05.
+  - **Removed in T05:** fields that nothing reads outside tests carry `cfg_attr(not(test), expect(dead_code))`; T05 removes those attributes as `diff` and `plan` read the fields.
 
 ### T05: `diff` and `plan`
 - **Boundaries:**
@@ -111,7 +114,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Label index:** store paths → the scope, generation and revision that introduced them.
   - **Reads (`Master`):** `listGenerations(project, environment)`, `getDeployment(project, environment, generation)`, `getDiff(project, environment, from, to)`, `getPlan(storePath)` (preview, no publish).
   - **Rollback:** `rollback(project, environment, generation)` switches the profile.
-  - **CI:** the delivery publishes the store path after pushing the closure.
+  - **CI:**
+    - `ci_service/src/domain/deploy.rs` keeps the deploy settings, validates the file with `deployment`, and keeps only `{path, project, environment, revision}`; its v1/v2 code is deleted;
+    - the delivery (`src/deploy.rs`) publishes the store path after pushing the closure;
+    - a sqlite migration deletes old deployment records and undelivered deploy events (old formats nothing can deploy);
+    - repohub's deployment pages show the new fields.
 - **Done:**
   - publishing A, then B, keeps A, and an empty A removes only A;
   - three publishes give three generations, and any two diff correctly;
@@ -119,7 +126,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - rollback restores the earlier file;
   - retention prunes the profile and the roots;
   - the rejection tests are kept.
-- **Verify:** `cargo test -p control_plane`, a Cap'n Proto round trip for each read, and `context/control-plane/node-state.md` updated.
+- **Verify:** `cargo test -p control_plane -p ci_service -p repohub` and the root crate, a Cap'n Proto round trip for each read, `nix build .#ci_service`, and `context/control-plane/node-state.md` updated.
 - Status: todo
 
 ### T09: Control plane reconciler

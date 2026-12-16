@@ -58,7 +58,7 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 | `vms[].kernel`, `initramfs` | string | store paths of Procurator's base VM image |
 | `vms[].cmdline` | string | non-empty, at most 4096 bytes; the worker appends its network settings |
 | `vms[].volumes` | list | 0–16 persistent disks `{ serial, sizeMiB, mount }`: serial 1–20 of `A-Z a-z 0-9 _ -`, unique per VM; size 1–16777216; `mount` an absolute path |
-| `vms[].services` | list | 1–1024 in the file; names unique in the file |
+| `vms[].services` | list | at least 1 per VM, at most 1024 in the whole file; names unique in the file |
 | `services[].name` | string | `[a-z][a-z0-9-]*`; the systemd unit is `<name>.service` |
 | `services[].package` | string | store path: the app the service runs |
 | `services[].command` | list of strings | argv, non-empty; `command[0]` is inside `package`; the token `${config}` is replaced by the runtime with the service's stable config path |
@@ -114,7 +114,9 @@ encode(step) ─→ worker command (Cap'n Proto)
 - **`Model`:**
   - **Nodes:** scope, VM, service, port, route, secret name.
   - **Edges:** service→VM, route→port, health and metrics→port.
-  - Each node has a typed ID, such as `VmId` (`<id>.<environment>.<project>`) or `ServiceId`.
+  - Each node has a typed ID, such as `VmId` (`<id>.<environment>.<project>`) or `ServiceId`. Built so far: `ScopeId` and `VmId`; the rest arrive with `diff` (T05).
+  - Inside one `Model`, edges are typed indices into its tables.
+  - `Source` is internal: the public entry point is `Model::parse`.
   - Diffs, plan steps, observations and atlas nodes all key on these IDs.
   - Service-to-service `calls` arrive later as one more edge type, through an optional file field.
 - **Change classes:** code (`package`, `command`), config, secrets, meta (`routes`, `health`, `metrics`, `ports`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement. Facts and calls come later and only reach the control plane.
