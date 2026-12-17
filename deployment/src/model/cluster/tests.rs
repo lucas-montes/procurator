@@ -1,8 +1,14 @@
 use super::super::Model;
 use super::super::resolve::tests::PYTHON_SERVER;
-use super::{Cluster, ClusterError};
+use super::{Ceiling, Cluster, ClusterError, Worker};
 
-const WORKERS: &[&str] = &["worker-1", "worker-2"];
+pub fn workers() -> [Worker<'static>; 2] {
+    let ceiling = Ceiling::new(4, 4096);
+    [
+        Worker::new("worker-1", ceiling),
+        Worker::new("worker-2", ceiling),
+    ]
+}
 
 #[test]
 fn scopes_join_into_one_cluster() {
@@ -13,7 +19,8 @@ fn scopes_join_into_one_cluster() {
         Model::parse(PYTHON_SERVER).unwrap(),
         Model::parse(&other).unwrap(),
     ];
-    let cluster = Cluster::new(&models, WORKERS).unwrap();
+    let workers = workers();
+    let cluster = Cluster::new(&models, &workers).unwrap();
     assert_eq!(cluster.models.len(), 2);
 }
 
@@ -23,7 +30,8 @@ fn a_scope_appears_once() {
         Model::parse(PYTHON_SERVER).unwrap(),
         Model::parse(PYTHON_SERVER).unwrap(),
     ];
-    let err = Cluster::new(&models, WORKERS).unwrap_err();
+    let workers = workers();
+    let err = Cluster::new(&models, &workers).unwrap_err();
     assert!(matches!(err, ClusterError::RepeatedScope(_)));
     assert_eq!(err.to_string(), "scope python-server/dev appears twice");
 }
@@ -31,7 +39,8 @@ fn a_scope_appears_once() {
 #[test]
 fn workers_must_be_in_the_inventory() {
     let models = [Model::parse(PYTHON_SERVER).unwrap()];
-    let err = Cluster::new(&models, &["worker-2"]).unwrap_err();
+    let workers = [Worker::new("worker-2", Ceiling::new(4, 4096))];
+    let err = Cluster::new(&models, &workers).unwrap_err();
     assert_eq!(
         err.to_string(),
         "vm hello.dev.python-server: worker worker-1 is not in the inventory"

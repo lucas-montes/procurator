@@ -53,18 +53,24 @@ Quick navigation for AI sessions working on Procurator.
 - `control_plane/` - Coordination service
 - `worker/` - Background job execution
 - `ci_service/` - CI service, hexagonal like `cache` (spec: `specs/ci-service.md`)
-- `deployment/` - The deployment file (schema 3, `specs/deployment-schema.md`). Not used by any service yet.
-  - **API:** `Model::parse(&json)` (strings borrowed from the input) → `Model`; `Cluster::new(&models, &workers)`; errors `ParseError` (`Invalid` = `Path` + `Rule`, allocation-free) and `ClusterError`; IDs `ScopeId`, `VmId`.
-  - **Files:**
-    - `src/model.rs`: the graph tables (VMs, volumes, services, secrets, ports, routes) and the typed indices for edges;
-    - `src/model/resolve.rs`: the `*Source` serde types and every rule (check on borrowed data, then move into the graph);
-    - `src/model/cluster.rs`: the union of scopes.
-  - **Tests:** `resolve/tests.rs` and `cluster/tests.rs`.
   - `ci_service/src/domain/` - `run.rs` (run identity, lifecycle), `check.rs` (check statuses, cached/buildable/skipped rule, run outcome), `log.rs` (numbered lines tagged by run/check/derivation), `repo_config.rs` (per-run settings, service caps, log retention), `event.rs` (events of a finished run, webhook fan-out, deploy delivery), `deploy.rs` (deploy branch, `procuratorDeployment` file validation), `access.rs` (credential, principal)
   - `ci_service/src/application/` - `Service` use cases, `service/pipeline.rs` (worker), `service/logs.rs` (stored/followed logs, dependency logs per check), `service/live.rs` (per-run broadcast), `service/outbox.rs` (dispatcher), `service/retention.rs`, `ports.rs` (`RunStore`, `Builder`, `ConfigSource`, `Notifier`, `SecretStore`, `Access`, `Clock`)
   - `ci_service/src/adapters/` - `sqlite.rs`, `memory.rs` (held to `store_contract.rs`), `nix/` (`NixBuilder`: nix-eval-jobs, nix build, internal-json, systems, requisites; `GitConfigSource`: procurator.nix), `webhook.rs` (`WebhookNotifier`, `HttpDeploy`), `notify.rs` (`Routed`), `secrets.rs`, `access.rs` (`OpenAccess`), `system.rs`, `http/` (incl. SSE)
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
   - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
+- `deployment/` - The deployment file (schema 3, `specs/deployment-schema.md`). Not used by any service yet.
+  - **API:**
+    - `Model::parse(&json)` (strings borrowed from the input) → `Model`; `Model::diff(&new)` → `Changes`;
+    - `Cluster::new(&models, &workers)` (`Worker` + `Ceiling`); `Cluster::plan(&Applied, &Status)` → `Plan`;
+    - errors `ParseError` (`Invalid` = `Path` + `Rule`, allocation-free), `ClusterError`, `LedgerError`;
+    - IDs `ScopeId`, `VmId`, `ServiceId`.
+  - **Files:**
+    - `src/model.rs`: the graph tables (VMs, volumes, services, secrets, ports, routes), typed indices for edges, lookups;
+    - `src/model/resolve.rs`: the `*Source` serde types and every rule (check on borrowed data, then move into the graph);
+    - `src/model/diff.rs`: the one field comparison with change classes, used by `diff` and `plan`;
+    - `src/model/cluster.rs`: the union of scopes and the workers;
+    - `src/model/cluster/plan.rs`: `Applied` (ledger), `Status` (runtime status), `Plan` and its steps.
+  - **Tests:** a `tests.rs` beside each module.
 - `nix/` - Procurator's own Nix (examples live in `examples/`); being rebuilt by `plans/platform-local.md`
   - `flake.nix`: `packages.x86_64-linux` (the crane packages of `nix/packages.nix`; [decisions/nix-crane.md](decisions/nix-crane.md)), `nixosModules.default` (imports `nix/modules` and sets each service's `package` with `mkDefault` to those builds; the modules have no package default and no extra module argument) and the dev shell. No checks or apps yet
   - `nix/modules/`: `worker/`, `control-plane.nix`, `console.nix`, `cache.nix`. Each is a default config attrset (worker: `worker/config.nix`), the options `enable`/`package`/`settings` (the TOML itself, merged over the defaults), and the systemd unit. Defaults live only there, never in Rust ([decisions/dev-configs.md](decisions/dev-configs.md)). `worker/vmm.nix`: bridge, NAT, `netdev`. `ci.nix` and `repohub/` are on disk, not imported
@@ -99,7 +105,7 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
 - **Plan:** `plans/platform-local.md` (the user, 2026-12-04): rebuild the platform's Nix. Control plane, cache and console on the host (`~/.dotfiles/services/procurator.nix`), worker-1 on the host (NixOS unit `procurator-worker`), worker-2 in QEMU with its own store (`nix run .#worker`); then deploy `examples/python-server` through the control plane with `pcr-test cp` and test workers directly with `pcr-test worker` (`devtools/`). Tool reference: [devtools/README.md](../devtools/README.md). No end-to-end scenario is kept there yet (see the plan). Decision: `decisions/cp-worker-separate.md`.
   - **The CI still deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), but the Nix that produced one (mkVm, mkSystem, format 1/2 releases) was deleted on 2026-12-04, and so were the plans that built it (system-model, ci-service, observability-ui, manual-flow-test and others). CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
-- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3, publish by store path, control-plane reconciler, dumb workers, python-server example), then the console atlas. T01–T04 done, next T05
+- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3, publish by store path, control-plane reconciler, dumb workers, python-server example), then the console atlas. T01–T05 done, next T06
 - **Pending plan:** `plans/rust-log-env-var.md` (T01 done, T02 pending)
 - **Completed plan:** `plans/healthcheck.md` (T01–T05 done)
 - **Completed plan:** `plans/orchestrator-lifecycle.md` (T01–T04 done)

@@ -38,13 +38,13 @@ pub const PYTHON_SERVER: &str = r#"{
   ]
 }"#;
 
-fn example() -> Value {
+pub fn example() -> Value {
     serde_json::from_str(PYTHON_SERVER).unwrap()
 }
 
 /// The example with the value at JSON pointer `at` set: replaced, added
 /// to its object, or pushed onto its array.
-fn with(at: &str, value: Value) -> String {
+pub fn with(at: &str, value: Value) -> String {
     let mut file = example();
     if let Some(slot) = file.pointer_mut(at) {
         *slot = value;
@@ -258,6 +258,10 @@ fn shape_mistakes_are_json_errors() {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one row per rule reads best as a table"
+)]
 fn every_rule_is_named_with_its_path() {
     let long = "a".repeat(64);
     let cases = [

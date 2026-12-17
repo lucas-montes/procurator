@@ -12,11 +12,11 @@ use std::fmt;
 use serde::Deserialize;
 
 pub mod cluster;
+pub mod diff;
 pub mod resolve;
 
 /// One scope's desired state: a deployment file, resolved.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 pub struct Model<'a> {
     project: Cow<'a, str>,
     environment: Cow<'a, str>,
@@ -45,11 +45,71 @@ impl<'a> Model<'a> {
             id: &vm.id,
         }
     }
+
+    /// The cluster-wide ID of `service`, one of this model's services.
+    fn service_id(&self, service: ServiceIx) -> ServiceId<'_> {
+        let service = &self.services[service.0];
+        ServiceId {
+            vm: self.vm_id(&self.vms[service.vm.0]),
+            name: &service.name,
+        }
+    }
+
+    fn vm_by_id(&self, id: &str) -> Option<VmIx> {
+        self.vms.iter().position(|vm| vm.id == id).map(VmIx)
+    }
+
+    fn service_by_name(&self, vm: VmIx, name: &str) -> Option<ServiceIx> {
+        self.services_of(vm)
+            .find(|(_, service)| service.name == name)
+            .map(|(ix, _)| ix)
+    }
+
+    fn volumes_of(&self, vm: VmIx) -> impl Iterator<Item = &Volume<'a>> {
+        self.volumes.iter().filter(move |volume| volume.vm == vm)
+    }
+
+    fn services_of(&self, vm: VmIx) -> impl Iterator<Item = (ServiceIx, &Service<'a>)> {
+        self.services
+            .iter()
+            .enumerate()
+            .filter(move |(_, service)| service.vm == vm)
+            .map(|(ix, service)| (ServiceIx(ix), service))
+    }
+
+    fn secrets_of(&self, service: ServiceIx) -> impl Iterator<Item = &Secret<'a>> {
+        self.secrets
+            .iter()
+            .filter(move |secret| secret.service == service)
+    }
+
+    fn ports_of(&self, service: ServiceIx) -> impl Iterator<Item = &Port<'a>> {
+        self.ports
+            .iter()
+            .filter(move |port| port.service == service)
+    }
+
+    fn routes_of(&self, service: ServiceIx) -> impl Iterator<Item = &Route<'a>> {
+        self.routes
+            .iter()
+            .filter(move |route| self.ports[route.port.0].service == service)
+    }
+
+    fn port_name(&self, port: PortIx) -> &str {
+        &self.ports[port.0].name
+    }
+}
+
+impl Vm<'_> {
+    /// The worker a static placement names.
+    fn worker(&self) -> &str {
+        let Placement::Static { worker } = &self.placement;
+        worker
+    }
 }
 
 /// A VM: the placement unit.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Vm<'a> {
     id: Cow<'a, str>,
     placement: Placement<'a>,
@@ -68,7 +128,6 @@ enum Placement<'a> {
 
 /// A persistent disk of a VM.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Volume<'a> {
     vm: VmIx,
     serial: Cow<'a, str>,
@@ -78,7 +137,6 @@ struct Volume<'a> {
 
 /// A service: one process, run as the systemd unit `<name>.service`.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Service<'a> {
     vm: VmIx,
     name: Cow<'a, str>,
@@ -92,14 +150,23 @@ struct Service<'a> {
 
 /// What a config change does to a service.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reload {
+pub enum Reload {
     Restart,
     Signal(Signal),
 }
 
+impl fmt::Display for Reload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart => f.write_str("restart"),
+            Self::Signal(signal) => signal.fmt(f),
+        }
+    }
+}
+
 /// The signals a service may reload on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-enum Signal {
+pub enum Signal {
     #[serde(rename = "SIGHUP")]
     Hup,
     #[serde(rename = "SIGUSR1")]
@@ -108,9 +175,18 @@ enum Signal {
     Usr2,
 }
 
+impl fmt::Display for Signal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Hup => "SIGHUP",
+            Self::Usr1 => "SIGUSR1",
+            Self::Usr2 => "SIGUSR2",
+        })
+    }
+}
+
 /// A secret's name; the worker sets its value as a systemd credential.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Secret<'a> {
     service: ServiceIx,
     name: Cow<'a, str>,
@@ -118,7 +194,6 @@ struct Secret<'a> {
 
 /// A named port of a service.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Port<'a> {
     service: ServiceIx,
     name: Cow<'a, str>,
@@ -127,7 +202,6 @@ struct Port<'a> {
 
 /// An ingress route to a port, by host.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Route<'a> {
     port: PortIx,
     host: Cow<'a, str>,
@@ -135,7 +209,6 @@ struct Route<'a> {
 
 /// An HTTP endpoint on a port: health or metrics.
 #[derive(Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "read by diff and plan (T05)"))]
 struct Endpoint<'a> {
     port: PortIx,
     path: Cow<'a, str>,
@@ -143,11 +216,11 @@ struct Endpoint<'a> {
 
 /// A VM's position in [`Model::vms`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct VmIx(usize);
+pub struct VmIx(usize);
 
 /// A service's position in [`Model::services`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ServiceIx(usize);
+pub struct ServiceIx(usize);
 
 /// A port's position in [`Model::ports`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +246,20 @@ pub struct VmId<'m> {
     id: &'m str,
 }
 
+impl<'m> VmId<'m> {
+    /// Name a VM by its parts, as workers report it.
+    #[must_use]
+    pub fn new(project: &'m str, environment: &'m str, id: &'m str) -> Self {
+        Self {
+            scope: ScopeId {
+                project,
+                environment,
+            },
+            id,
+        }
+    }
+}
+
 impl fmt::Display for VmId<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -180,5 +267,18 @@ impl fmt::Display for VmId<'_> {
             "{}.{}.{}",
             self.id, self.scope.environment, self.scope.project
         )
+    }
+}
+
+/// A service across the cluster; displayed as `<vm key>/<name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ServiceId<'m> {
+    vm: VmId<'m>,
+    name: &'m str,
+}
+
+impl fmt::Display for ServiceId<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.vm, self.name)
     }
 }

@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T04 done. Next: T05. T17 (directory) can run at any time.
+Status: T01–T05 done. Next: T06. T17 (directory) can run at any time.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -66,22 +66,34 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
 ### T05: `diff` and `plan`
 - **Boundaries:**
-  - **`diff(&Model, &Model) → Changes`:** per entity ID and field, old → new, with the spec's change classes.
-  - **`Observed`:** what a worker reports, keyed by the same IDs.
-  - **`plan(&Cluster, &Observed, ceilings) → Plan`:**
-    - ordered steps per worker, each naming the change it comes from;
+  - **`Model::diff(&new) → Changes`:** per entity and field, old → new, with the spec's change classes. One comparison, also used by `plan`.
+  - **Inputs to the plan (command-log model, P2):**
+    - `Cluster` gains the workers with their hotplug ceilings;
+    - `Applied`: the ledger of acknowledged commands, per (worker, VM) and per service, pointing into stored `Model`s;
+    - `Status`: the runtime status from heartbeats.
+  - **`Cluster::plan(&Applied, &Status) → Plan`:**
+    - ordered steps per worker, each naming its reason (a change class, added, removed, moved, missing, failed, drift, orphan);
     - follows the spec's change table: resize vs replace against the ceilings; a placement move is create on the new worker, then delete on the old one;
-    - covers orphans (observed but not desired) and missing VMs (desired but not observed).
+    - covers orphans, missing and failed VMs, and units that aren't active.
   - **`Plan`:** displayable (stable text rendering).
-- **Done:** one test per row of the change table, plus mixed changes, a placement move, an orphan, a missing VM, a stopped unit (drift), and the empty plan for an unchanged cluster.
+  - **Cleanup:** the T04 `expect(dead_code)` attributes go wherever the fields are now read.
+- **Done:** one test per row of the change table, plus mixed changes, a partly applied VM, a placement move, an orphan, a missing and a failed VM, a stopped unit (drift), a worker without status, and the empty plan for an unchanged cluster.
 - **Verify:** `cargo test -p deployment`.
-- Status: todo
+- Status: done (2026-12-16).
+  - **Checks:** `cargo test -p deployment`: 33 passed (18 new: diff per class and presence, plan per change-table row, move, partly applied VM, drift, missing, failed, orphan, no status). `cargo clippy -p deployment --all-targets -- -D warnings`: 0 warnings, rerun after `cargo fmt`. `nix build .#deployment`: ok.
+  - **Correction to T04:** its clippy run came before `cargo fmt` lengthened `every_rule_is_named_with_its_path` past `too_many_lines`. It is now allowed with a reason.
+  - **API:**
+    - `Cluster::new` takes `Worker`s with a `Ceiling`;
+    - `Cluster::plan(&Applied, &Status) → Plan`;
+    - `Model::diff(&new) → Changes`.
+  - **For T06:** the plan's steps and actions are private to `model::cluster::plan`. The encoder goes there as a child module, so they stay private.
 
 ### T06: Worker command protocol and reports
 - **Boundaries:**
   - **Commands:** `commands/schema/`: the spec's `VmSpec` with identity-only `Labels`, plus the self-contained idempotent commands (`createVm`, `deleteVm`, `resizeVm`, `startService`, `restartService`, `reloadService`, `updateService`, `stopService`).
+  - **Command log:** `Master` gains `pullCommands(worker, after)` and `ackCommands(worker, [seq, result])`; this replaces `getAssignment`.
   - **Reports:**
-    - the heartbeat carries `Observed`, metrics and counters;
+    - the heartbeat carries the last applied command, the runtime status (VM running/failed, unit active/inactive/failed), metrics and counters;
     - a separate inventory report carries each VM's network identity (tap, MAC, IP, bridge), with room for T25's hardware;
     - registration carries the hotplug ceilings.
   - **Encoding:** `deployment::encode` from `Plan` steps, plus a decoder.
@@ -131,9 +143,10 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
 ### T09: Control plane reconciler
 - **Boundaries:**
-  - **Trigger:** after each publish, rollback, worker registration and heartbeat, run `plan(Cluster, Observed, ceilings)`.
-  - **Execution:** send each step's command and track commands in flight with timeouts. Retry until the report matches; a timed-out command reappears in the next plan.
-  - **Ordering:** steps across workers are ordered (a placement move).
+  - **Trigger:** after each publish, rollback, worker registration, acknowledgement and heartbeat, run `Cluster::plan(Applied, Status)`.
+  - **Command log:** append each step's command to its worker's log (persisted); skip steps already pending in the log; truncate the log at the last acknowledged command.
+  - **Ledger:** each acknowledgement moves `Applied` to the command's generation (persisted). A failed acknowledgement leaves it, so the next plan retries, with a backoff per entity; crash loops already handled by systemd are not fought.
+  - **Ordering:** steps across workers are ordered (a placement move deletes on the old worker only after the create is acknowledged).
   - **Events:** `vm_missing`, `vm_orphan`, `plan_applied`, `command_failed`.
 - **Done:**
   - a lost command is retried;
@@ -173,7 +186,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
 ### T12: `service_runtime` crate
 - **Boundaries:** `trait ServiceRuntime` (async):
-  - `apply(service, command)`, `stop`, `status`, `units()` (what runs, for `Observed`);
+  - `apply(service, command)`, `stop`, `status`, `units()` (what runs, for the runtime status);
   - `metrics(service)`: systemd's per-unit accounting;
   - `subscribe()`: unit-change signals.
 
@@ -199,10 +212,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - resize through cloud-hypervisor's `vm.resize`.
   - **Services:** through `ServiceRuntime`.
   - **Secrets:** read from the local secrets file named in the worker config.
-  - **Reports:** `Observed` in the heartbeat, built from cloud-hypervisor and `units()`; the inventory report with each VM's network identity.
+  - **Commands:** pulled from its log after the last applied one, run in order, each acknowledged (applied or failed).
+  - **Reports:** the last applied command and the runtime status in the heartbeat, built from cloud-hypervisor and `units()`; the inventory report with each VM's network identity.
   - **Persistence:** the last applied specs are stored locally and restored on boot, without the control plane.
   - **Drift fields:** `contentHash` and `drifted` are filled.
-- **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and `Observed` after a unit is stopped by hand.
+- **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and the runtime status after a unit is stopped by hand.
 - **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
 - Status: todo
 

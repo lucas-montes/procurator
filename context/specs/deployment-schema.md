@@ -106,25 +106,28 @@ Unknown fields are rejected everywhere.
 ```
 file.json ─parse→ Source<'a>   syntax only, borrowed from the file's bytes
           ─resolve→ Model<'a>  the IR: a graph with typed IDs; only constructible by resolving, so valid by construction
-Model × scopes + placement ─→ Cluster<'a>   union of scopes, cross-scope checks
-diff(Model, Model) ─→ Changes<'a>   per entity ID and field: old → new, with a change class
-plan(Cluster, Observed, ceilings) ─→ Plan<'a>   ordered steps per worker, each naming the change it comes from
+Model × scopes + workers ─→ Cluster   union of scopes, cross-scope checks, each worker's hotplug ceilings
+Model::diff(new) ─→ Changes   per entity and field: old → new, with a change class
+Cluster::plan(Applied, Status) ─→ Plan   ordered steps per worker, each naming its reason
 encode(step) ─→ worker command (Cap'n Proto)
 ```
 - **`Model`:**
   - **Nodes:** scope, VM, service, port, route, secret name.
   - **Edges:** service→VM, route→port, health and metrics→port.
-  - Each node has a typed ID, such as `VmId` (`<id>.<environment>.<project>`) or `ServiceId`. Built so far: `ScopeId` and `VmId`; the rest arrive with `diff` (T05).
+  - Typed IDs: `ScopeId` (`<project>/<environment>`), `VmId` (`<id>.<environment>.<project>`), `ServiceId` (`<vm key>/<name>`). Volumes, secrets, ports and routes are named within their VM or service (serial, name, host).
   - Inside one `Model`, edges are typed indices into its tables.
   - `Source` is internal: the public entry point is `Model::parse`.
   - Diffs, plan steps, observations and atlas nodes all key on these IDs.
   - Service-to-service `calls` arrive later as one more edge type, through an optional file field.
-- **Change classes:** code (`package`, `command`), config, secrets, meta (`routes`, `health`, `metrics`, `ports`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement. Facts and calls come later and only reach the control plane.
-- **`Observed`:** what a worker reports it runs. It uses the same IDs and the projection of the `Model` that workers see.
+- **Change classes:** code (`package`, `command`), config, secrets, meta (`reload`, `routes`, `health`, `metrics`, `ports`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement, presence (a VM or service added or removed), revision. Facts and calls come later and only reach the control plane.
+- **`Changes` text:** one line per change, `<target>: <field> <old> → <new> [<class>]`, or `<target>: added` / `removed`.
+- **`Plan` text:** one line per step, `<worker>: <action> (<reason>)`, e.g. `worker-1: reload hello.dev.python-server/hello with SIGHUP (config changed)`.
+- **`Applied`:** the control plane's ledger of what each worker acknowledged: per VM (on a worker) and per service, the stored `Model` whose command was applied. `plan` compares it with the desired `Model` through the same comparison as `diff`.
+- **`Status`:** the runtime status from heartbeats: per VM running or failed (absent when not listed), per unit active, inactive or failed. A worker that hasn't reported gets no drift steps.
 - **`Plan`:** one value, both shown (devtools `cp plan`, atlas preview) and executed by the control plane.
 
 ## Change detection: only what changed is touched
-`plan` turns the difference between desired and observed into steps. The worker's hotplug ceilings come from its registration.
+`plan` turns the difference between desired and applied into steps, plus drift from the runtime status. The worker's hotplug ceilings come from its registration.
 
 | Change | VM step | Service step |
 |---|---|---|
@@ -138,21 +141,27 @@ encode(step) ─→ worker command (Cap'n Proto)
 | `kernel`, `initramfs`, `cmdline`, `volumes` | replace | (services start in the new VM) |
 | `placement` changes worker | create on the new worker, then delete on the old one | — |
 
-A worker that misses a command, restarts, or drifts (a unit stopped by hand) shows up as a difference in its next report, so the same `plan` repairs it.
+**Drift and recovery**, from the runtime status:
+- a VM applied but absent: create it again;
+- a VM failed: replace it (delete, then create);
+- a unit applied but inactive, failed or absent: start it;
+- a VM reported but neither applied nor desired on that worker (an orphan): delete it.
+
+A failed command leaves the ledger unchanged, so the next plan retries it. Backoff (crash loops, repeated failures) is the reconciler's job, not `plan`'s.
 
 ## Who derives what
 - **The Nix lib** (`procurator.lib.<system>.deployment`) writes every value: route hosts, the config files from `settings`, and the base image's boot files. Store paths keep their string context, so the file's closure holds everything a worker needs, and `nix copy` of the file carries it to the cache.
 - **Consumers** only read the file and never derive anything from it. The one exception is the parser, which checks that each route host matches its derivation.
 
 ## Worker commands and `VmSpec` (`commands/schema/common.capnp`)
-Workers compute nothing. They execute self-contained, idempotent commands, each carrying its target state:
+Workers compute nothing. Each worker has a numbered command log on the control plane: it pulls the commands after its last applied one, runs them in order, and acknowledges each (applied, or failed with the error). Commands are self-contained and idempotent, each carrying its target state:
 - `createVm(VmSpec)`, `deleteVm(id)`, `resizeVm(id, cpus, memoryMiB)`;
 - `startService`, `restartService`, `reloadService(config, signal)`, `updateService(routes, health, metrics)`, `stopService`, keyed by VM and service.
 
 Before executing a command, the worker downloads the store paths it needs. It persists its last applied specs and restores them on boot, even when the control plane is unreachable.
 
 **Reports:**
-- **Heartbeat:** state, `Observed` (VMs with size and boot paths, services with unit state and store paths), metrics and counters.
+- **Heartbeat:** the last applied command, the runtime status (VM running/failed, unit active/inactive/failed), metrics and counters.
 - **Inventory report:** sent on change and at a slow interval. It holds each VM's network identity (tap, MAC, IP, bridge) and the host's hardware.
 - **Registration:** carries the hotplug ceilings.
 
