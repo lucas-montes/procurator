@@ -278,7 +278,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - `cp publish <store path or flake ref> --netrc <file>`: builds if needed, runs `nix copy` on the closure to the cache, then publishes the store path;
   - `cp plan <store path>` prints the `Plan`;
   - `cp generations <project> <environment>`, `cp diff … <from> <to>`, `cp rollback … <generation>`;
-  - `worker …` commands reach workers through the control plane (`Master.getWorker`, the registered capability), never by dialing a worker; `worker create` is removed.
+  - `worker …` commands keep dialing a worker directly, for testing one worker on its own (`worker create` sends a schema 3 `VmSpec`); `cp …` commands reach workers through the control plane.
 
   `devtools/examples/spec.json` and `devtools/src/spec.rs` are deleted. `devtools/README.md` is updated and links to `examples/python-server`.
 - **Done:** only schema 3 is accepted, and every command works against the dev cluster.

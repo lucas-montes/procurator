@@ -164,7 +164,7 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 - **Commands**, self-contained and idempotent, each carrying its target state: `createVm(VmSpec)`, `deleteVm(id)`, `resizeVm(id, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, routes, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`.
 - `inventory()`: each VM's network identity (tap, MAC, IP, bridge), with room for the host's hardware. Pulled after `register` and whenever `inventoryVersion` changes.
 - `metrics(since)`: the samples taken after `since`: host, VM, unit accounting, app `/metrics`, health, request counters. Pulled every `metrics.pull_interval`. The worker samples every `metrics.collect_interval` and keeps a bounded buffer, so samples survive a disconnect; counters are cumulative.
-- **Operator calls** (`readLogs`, `pauseVm`, `resumeVm`, `snapshotVm`): forwarded by the control plane from operators (devtools, the console).
+- **Operator calls** (`readLogs`, `pauseVm`, `resumeVm`, `snapshotVm`, and the commands): through the control plane on the registered capability (the console, `pcr-test cp`), or directly on the worker's own `Worker` RPC listener for testing a worker on its own (`pcr-test worker`). The listener has no auth, so it stays on trusted networks.
 
 **The caller keeps track:**
 - The control plane moves its applied ledger only on an `applied` reply.
