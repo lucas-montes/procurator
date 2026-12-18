@@ -122,7 +122,7 @@ encode(step) ─→ worker command (Cap'n Proto)
 - **Change classes:** code (`package`, `command`), config, secrets, meta (`reload`, `routes`, `health`, `metrics`, `ports`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement, presence (a VM or service added or removed), revision. Facts and calls come later and only reach the control plane.
 - **`Changes` text:** one line per change, `<target>: <field> <old> → <new> [<class>]`, or `<target>: added` / `removed`.
 - **`Plan` text:** one line per step, `<worker>: <action> (<reason>)`, e.g. `worker-1: reload hello.dev.python-server/hello with SIGHUP (config changed)`.
-- **`Applied`:** the control plane's ledger of what each worker acknowledged: per VM (on a worker) and per service, the stored `Model` whose command was applied. `plan` compares it with the desired `Model` through the same comparison as `diff`.
+- **`Applied`:** the control plane's ledger of what each worker replied as applied: per VM (on a worker) and per service, the stored `Model` whose command was applied. `plan` compares it with the desired `Model` through the same comparison as `diff`.
 - **`Status`:** the runtime status from heartbeats: per VM running or failed (absent when not listed), per unit active, inactive or failed. A worker that hasn't reported gets no drift steps.
 - **`Plan`:** one value, both shown (devtools `cp plan`, atlas preview) and executed by the control plane.
 
@@ -154,16 +154,24 @@ A failed command leaves the ledger unchanged, so the next plan retries it. Backo
 - **Consumers** only read the file and never derive anything from it. The one exception is the parser, which checks that each route host matches its derivation.
 
 ## Worker commands and `VmSpec` (`commands/schema/common.capnp`)
-Workers compute nothing. Each worker has a numbered command log on the control plane: it pulls the commands after its last applied one, runs them in order, and acknowledges each (applied, or failed with the error). Commands are self-contained and idempotent, each carrying its target state:
-- `createVm(VmSpec)`, `deleteVm(id)`, `resizeVm(id, cpus, memoryMiB)`;
-- `startService`, `restartService`, `reloadService(config, signal)`, `updateService(routes, health, metrics)`, `stopService`, keyed by VM and service.
+Workers compute nothing, and they only ever dial out ([../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) P2).
 
-Before executing a command, the worker downloads the store paths it needs. It persists its last applied specs and restores them on boot, even when the control plane is unreachable.
+**Worker → control plane (`Master`):**
+- `register(workerId, capacity, ceilings, worker :Worker)`: on every connect. Capacity (CPUs, memory), the hotplug ceilings, and the worker's `Worker` capability, which the control plane keeps as the worker's session until it disconnects or registers again.
+- `heartbeat(workerId, status, inventoryVersion)`: every `heartbeat_interval` (5 s). The runtime status (VM running/failed; unit active/inactive/failed) and a counter that changes whenever the inventory does. Its reply is liveness both ways: a failed reply makes the worker reconnect and register again.
 
-**Reports:**
-- **Heartbeat:** the last applied command, the runtime status (VM running/failed, unit active/inactive/failed), metrics and counters.
-- **Inventory report:** sent on change and at a slow interval. It holds each VM's network identity (tap, MAC, IP, bridge) and the host's hardware.
-- **Registration:** carries the hotplug ceilings.
+**Control plane → worker (calls on the registered `Worker` capability, over the worker's connection):**
+- **Commands**, self-contained and idempotent, each carrying its target state: `createVm(VmSpec)`, `deleteVm(id)`, `resizeVm(id, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, routes, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`.
+- `inventory()`: each VM's network identity (tap, MAC, IP, bridge), with room for the host's hardware. Pulled after `register` and whenever `inventoryVersion` changes.
+- `metrics(since)`: the samples taken after `since`: host, VM, unit accounting, app `/metrics`, health, request counters. Pulled every `metrics.pull_interval`. The worker samples every `metrics.collect_interval` and keeps a bounded buffer, so samples survive a disconnect; counters are cumulative.
+- **Operator calls** (`readLogs`, `pauseVm`, `resumeVm`, `snapshotVm`): forwarded by the control plane from operators (devtools, the console).
+
+**The caller keeps track:**
+- The control plane moves its applied ledger only on an `applied` reply.
+- A call lost with its connection leaves the ledger, and the next plan resends it (harmless, since commands are idempotent).
+- It bounds the commands in flight per worker (default 1). `busy` means retry later.
+
+**The worker:** before executing a command, it downloads the store paths it needs. It persists its last applied specs and restores them on boot, before registering and even when the control plane is unreachable. Crashed units are restarted locally by systemd.
 
 `VmSpec`:
 
@@ -209,6 +217,6 @@ The control plane resolves `placement` to a worker.
 - A VM that a publish doesn't change keeps its labels and receives nothing.
 
 ## Who uses health and metrics
-- **Worker:** probes `http://<vm ip>:<health.port><health.path>` and scrapes `metrics` from the host. It reports the status, the time to the first pass and the samples in its heartbeat.
-- **Control plane:** aggregates the heartbeats, keeps the history, and emits `service_healthy` / `service_unhealthy`.
+- **Worker:** probes `http://<vm ip>:<health.port><health.path>` and scrapes `metrics` from the host. The control plane pulls the status, the time to the first pass and the samples with `metrics(since)`.
+- **Control plane:** aggregates the pulled samples, keeps the history, and emits `service_healthy` / `service_unhealthy`.
 - **External checker (later crate):** probes `https://<route host>.<ingress domain><health.path>` from outside.

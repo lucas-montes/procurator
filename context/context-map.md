@@ -19,6 +19,7 @@ Quick navigation for AI sessions working on Procurator.
 - [dev/local-dev.md](dev/local-dev.md) - Running things by hand (stub: the old `dev/` setup was deleted; rewritten by `plans/platform-local.md` T14)
 - [decisions/](decisions/README.md) - Durable decisions, indexed in `decisions/README.md`; open design: repohub's own view of running services
 - [plans/](plans/) - Implementation plans and task tracking
+- [research/orchestrators.md](research/orchestrators.md) - How Kubernetes, Nomad, Borg, Omega, Mesos, Sparrow, xDS and others deliver work to nodes and place it; papers. Input to the delivery choice in `decisions/deployment-pipeline.md` P2 (option D taken)
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
   - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security
   - [specs/deployment-schema.md](specs/deployment-schema.md) — Deployment file schema 3 (`procuratorDeployment`): VMs, placement, services, routes, health, `revision`; publish by store path, per-scope generations (Nix profiles), the `deployment` crate pipeline (Model graph IR, diff, Plan), worker commands and reports, labels. Decisions: `decisions/deployment-schema-v3.md`, `decisions/deployment-pipeline.md`. Plan: `plans/deploy-and-atlas.md`

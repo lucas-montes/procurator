@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T05 done. Next: T06. T17 (directory) can run at any time.
+Status: T01–T05 done. Next: T06 (rescoped 2026-12-18 for P2: workers register a capability; the control plane calls commands on it). T17 (directory) can run at any time.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -67,9 +67,9 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 ### T05: `diff` and `plan`
 - **Boundaries:**
   - **`Model::diff(&new) → Changes`:** per entity and field, old → new, with the spec's change classes. One comparison, also used by `plan`.
-  - **Inputs to the plan (command-log model, P2):**
+  - **Inputs to the plan (P2):**
     - `Cluster` gains the workers with their hotplug ceilings;
-    - `Applied`: the ledger of acknowledged commands, per (worker, VM) and per service, pointing into stored `Model`s;
+    - `Applied`: the ledger of commands the worker replied as applied, per (worker, VM) and per service, pointing into stored `Model`s;
     - `Status`: the runtime status from heartbeats.
   - **`Cluster::plan(&Applied, &Status) → Plan`:**
     - ordered steps per worker, each naming its reason (a change class, added, removed, moved, missing, failed, drift, orphan);
@@ -90,15 +90,28 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
 ### T06: Worker command protocol and reports
 - **Boundaries:**
-  - **Commands:** `commands/schema/`: the spec's `VmSpec` with identity-only `Labels`, plus the self-contained idempotent commands (`createVm`, `deleteVm`, `resizeVm`, `startService`, `restartService`, `reloadService`, `updateService`, `stopService`).
-  - **Command log:** `Master` gains `pullCommands(worker, after)` and `ackCommands(worker, [seq, result])`; this replaces `getAssignment`.
-  - **Reports:**
-    - the heartbeat carries the last applied command, the runtime status (VM running/failed, unit active/inactive/failed), metrics and counters;
-    - a separate inventory report carries each VM's network identity (tap, MAC, IP, bridge), with room for T25's hardware;
-    - registration carries the hotplug ceilings.
-  - **Encoding:** `deployment::encode` from `Plan` steps, plus a decoder.
-  - **Readers:** `control_plane/src/embedded.rs`, `src/deploy.rs` and every reader of `targetWorker` switch over.
-- **Done:** one encoder, used only by the control plane. Round trips for each command and report.
+  - **Protocol (P2, spec "Worker commands"):** workers only dial out.
+  - **Schema (`commands/schema/`):**
+    - `VmSpec` gains `placement`, `services` and identity-only `labels`, with `Service`, `Port`, `Endpoint`, `Placement` and `Labels` (additive; `targetWorker` stays until T13);
+    - `Worker` gains the eight commands (`createVm(VmSpec)`, `deleteVm`, `resizeVm`, `startService`, `restartService`, `reloadService`, `updateService`, `stopService`), each replying `CommandResult` (`applied`, `failed(error)`, `busy`), plus `inventory()` and `metrics(since)`. The existing `createVm`/`deleteVm` are reshaped to that reply;
+    - `Master` gains `register(workerId, capacity, ceilings, worker :Worker)` and `heartbeat(workerId, status, inventoryVersion)`;
+    - types for the runtime status, the inventory (each VM's tap, MAC, IP, bridge; room for T25) and metric batches.
+  - **Encoding (`deployment`):**
+    - one encoder, a child module of `model::cluster::plan`, turns each step into its request on a `Worker` client;
+    - decoders turn `register` into a `Worker` with its `Ceiling`, and `heartbeat` into `Status`.
+  - **Control plane:**
+    - `register` stores the capability as the worker's session in the `WorkerDirectory` (replacing `NoWorkerDirectory`), dropped on disconnect;
+    - `heartbeat` records the runtime status;
+    - no commands are sent yet (T09).
+  - **Worker:**
+    - registers with its capability and ceilings on every connect, and heartbeats the runtime status it has today (VMs only);
+    - the new commands answer `failed("not implemented")` until T13.
+  - **Old path:** `publishState`, `getAssignment`, `pushData` and `targetWorker` keep deploying until their replacements land. T08 deletes `publishState`. T13 deletes `getAssignment`, `pushData`, `targetWorker` and the worker's pull loop.
+- **Done:**
+  - one encoder, used only by the control plane;
+  - a loopback round trip for each command, `register`, `heartbeat`, `inventory()` and `metrics(since)`;
+  - a worker that reconnects replaces its session;
+  - the existing deploy tests still pass.
 - **Verify:** `cargo test` for `commands`, `deployment`, `control_plane`, `worker` and the root crate.
 - Status: todo
 
@@ -143,17 +156,26 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
 ### T09: Control plane reconciler
 - **Boundaries:**
-  - **Trigger:** after each publish, rollback, worker registration, acknowledgement and heartbeat, run `Cluster::plan(Applied, Status)`.
-  - **Command log:** append each step's command to its worker's log (persisted); skip steps already pending in the log; truncate the log at the last acknowledged command.
-  - **Ledger:** each acknowledgement moves `Applied` to the command's generation (persisted). A failed acknowledgement leaves it, so the next plan retries, with a backoff per entity; crash loops already handled by systemd are not fought.
-  - **Ordering:** steps across workers are ordered (a placement move deletes on the old worker only after the create is acknowledged).
+  - **Trigger:** after each publish, rollback, `register`, command reply and heartbeat, run `Cluster::plan(Applied, Status)`.
+  - **Calls:**
+    - each step is called on its worker's registered capability, in plan order;
+    - at most `commands_in_flight` per worker (control-plane config, default 1);
+    - a step already in flight is not called again;
+    - a worker without a session gets nothing until it registers.
+  - **Ledger:**
+    - an `applied` reply moves `Applied` to the step's generation (persisted);
+    - `failed` leaves it, so the next plan retries with a backoff per entity; crash loops already handled by systemd are not fought;
+    - `busy`, or a call lost with its connection, leaves it with no backoff.
+  - **Ordering:** steps across workers are ordered (a placement move deletes on the old worker only after the create replied `applied`).
   - **Events:** `vm_missing`, `vm_orphan`, `plan_applied`, `command_failed`.
 - **Done:**
-  - a lost command is retried;
+  - a call lost with its connection is resent after the worker registers again;
   - a worker that restarts empty is refilled;
   - a unit stopped by hand is restarted;
-  - an unchanged cluster sends nothing;
-  - all of the above with a fake worker.
+  - `busy` is retried;
+  - the in-flight bound holds;
+  - an unchanged cluster calls nothing;
+  - all of the above with a fake `Worker` capability.
 - **Verify:** `cargo test -p control_plane`.
 - Status: todo
 
@@ -212,9 +234,12 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - resize through cloud-hypervisor's `vm.resize`.
   - **Services:** through `ServiceRuntime`.
   - **Secrets:** read from the local secrets file named in the worker config.
-  - **Commands:** pulled from its log after the last applied one, run in order, each acknowledged (applied or failed).
-  - **Reports:** the last applied command and the runtime status in the heartbeat, built from cloud-hypervisor and `units()`; the inventory report with each VM's network identity.
-  - **Persistence:** the last applied specs are stored locally and restored on boot, without the control plane.
+  - **Commands:** served on the registered `Worker` capability, each replying `applied`, `failed(error)` or `busy`. One implementation, shared with operator calls.
+  - **Reports:**
+    - the heartbeat carries the runtime status, built from cloud-hypervisor and `units()`, and the `inventoryVersion`;
+    - `inventory()` serves each VM's network identity.
+  - **Persistence:** the last applied specs are stored locally and restored on boot, before registering and without the control plane.
+  - **Old path deleted:** the pull loop (`worker/src/pull.rs`), `getAssignment`, `pushData` and `targetWorker`.
   - **Drift fields:** `contentHash` and `drifted` are filled.
 - **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and the runtime status after a unit is stopped by hand.
 - **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
@@ -233,7 +258,16 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - from commands: `service_reloaded`, `service_updated`, `vm_resized`, `vm_replaced`;
     - from the prober: `health_passing`, `health_failing`.
   - **Labels (P4):** identity plus the service's store paths. The control plane resolves generation and revision through T08's index.
-  - **Control plane:** stores the samples, events and inventory reports, and emits `service_healthy` / `service_unhealthy`.
+  - **Collection and transport (P8):**
+    - the worker samples every `metrics.collect_interval` (default 15 s) and scrapes app `/metrics` every `metrics.app_scrape_interval` (default 30 s);
+    - it keeps a bounded buffer (`metrics.buffer`, in bytes) that survives a disconnect, oldest dropped first;
+    - `metrics(since)` serves the buffer.
+
+    Defaults live in the Nix modules (`decisions/dev-configs.md`).
+  - **Control plane:**
+    - pulls `metrics(since)` every `metrics.pull_interval` (default 15 s), and `inventory()` after `register` and when `inventoryVersion` changes;
+    - warns at startup when its finest retention tier is finer than the collect interval;
+    - stores the samples, events and inventories, and emits `service_healthy` / `service_unhealthy`.
   - **devtools:** `worker list`, `cp status` and `cp events` show them.
 - **Done:** each metric and event is visible in devtools on the T16 run, with the resolved generation and revision.
 - **Verify:** `cargo test -p worker -p control_plane -p devtools`, plus a prober test (pass, fail, recover) against a local HTTP server.
@@ -244,7 +278,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - `cp publish <store path or flake ref> --netrc <file>`: builds if needed, runs `nix copy` on the closure to the cache, then publishes the store path;
   - `cp plan <store path>` prints the `Plan`;
   - `cp generations <project> <environment>`, `cp diff … <from> <to>`, `cp rollback … <generation>`;
-  - `worker create` is removed or sends `createVm` through the shared encoder.
+  - `worker …` commands reach workers through the control plane (`Master.getWorker`, the registered capability), never by dialing a worker; `worker create` is removed.
 
   `devtools/examples/spec.json` and `devtools/src/spec.rs` are deleted. `devtools/README.md` is updated and links to `examples/python-server`.
 - **Done:** only schema 3 is accepted, and every command works against the dev cluster.
@@ -420,7 +454,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - CPU model and cores;
     - disks with size, plus SMART health when `smartctl` exists;
     - the LLDP neighbour per NIC when `lldpd` exists (`lldpcli -f json`);
-    - power from RAPL energy counters (`/sys/class/powercap`) or IPMI DCMI power readings when available (D8), sent as a series in the heartbeat.
+    - power from RAPL energy counters (`/sys/class/powercap`) or IPMI DCMI power readings when available (D8), served as a series in `metrics(since)`.
   - **Missing tools or sensors** give "unknown", not errors.
   - **Nix:** optional `lldpd` and `smartmontools` in the worker module.
 - **Done:** worker-1 and the QEMU worker-2 report their inventory, and power shows on worker-1 (unknown on QEMU).
