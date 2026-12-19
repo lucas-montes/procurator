@@ -75,6 +75,9 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
     let declared = config
         .declared_workers()
         .map_err(|e| PublishError(format!("worker inventory: {e}")))?;
+    let directory = config
+        .load_directory()
+        .map_err(|e| PublishError(e.to_string()))?;
     let addr = config.addr();
     let listener = std::net::TcpListener::bind(addr)
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
@@ -143,6 +146,7 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
                     )
                     .with_history(store)
                     .with_deployments(for_server)
+                    .with_directory(directory)
                     .with_executor(dispatched);
                 let outcome = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => server.serve_on(listener).await,

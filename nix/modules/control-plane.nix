@@ -6,6 +6,11 @@
 }:
 let
   cfg = config.services.procurator.control-plane;
+  # The directory (context/specs/directory.md): users, groups, on-call,
+  # runbooks. Platform-wide, so it sits beside the services, not in one.
+  people = config.services.procurator.directory;
+  json = pkgs.formats.json { };
+  directoryFile = json.generate "procurator-directory.json" people;
   toml = pkgs.formats.toml { };
   configFile = toml.generate "procurator-control-plane.toml" cfg.settings;
   configPath = "/etc/procurator/control-plane.toml";
@@ -32,6 +37,33 @@ let
   cache = lib.attrByPath [ "deployments" "cache" ] null cfg.settings;
 in
 {
+  options.services.procurator.directory = lib.mkOption {
+    type = lib.types.nullOr json.type;
+    default = null;
+    example = {
+      users = [
+        { id = "ana"; name = "Ana"; contacts = [ { kind = "email"; value = "ana@example.org"; } ]; }
+        { id = "bo"; name = "Bo"; }
+      ];
+      groups = [
+        { id = "platform"; name = "Platform"; members = [ "bo" ]; }
+        {
+          id = "payments";
+          name = "Payments";
+          members = [ "ana" ];
+          groups = [ "platform" ];
+          on_call = { users = [ "ana" "bo" ]; rotation = { start = 1797638400; shift_hours = 168; }; };
+          runbooks = [ { title = "Payments down"; url = "https://runbooks.example.org/payments"; } ];
+        }
+      ];
+    };
+    description = ''
+      Users (id, name, contacts), groups (members, nested `groups`,
+      `on_call` with an optional rotation, runbooks). The control plane
+      loads it at start and refuses to start on an unknown reference.
+    '';
+  };
+
   options.services.procurator.control-plane = {
     enable = lib.mkEnableOption "the Procurator control plane";
     package = lib.mkOption { type = lib.types.package; };
@@ -42,7 +74,9 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    services.procurator.control-plane.settings = lib.mapAttrsRecursive (_: lib.mkDefault) defaults;
+    services.procurator.control-plane.settings =
+      lib.mapAttrsRecursive (_: lib.mkDefault) defaults
+      // lib.optionalAttrs (people != null) { directory = lib.mkDefault "${directoryFile}"; };
 
     # The config lives at a fixed path, so the unit below does not change when
     # the config does. A config change reloads (SIGHUP) instead of restarting.
@@ -67,6 +101,8 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       reloadTriggers = [ configFile ];
+      # Why a restart: the directory is read once, at start.
+      restartTriggers = lib.optional (people != null) directoryFile;
       # nix-store and nix-env: publishing realises files and sets profiles.
       path = [ config.nix.package ];
 

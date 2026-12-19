@@ -20,22 +20,26 @@ async fn main() {
         tracing::error!(%err, "Invalid worker inventory");
         std::process::exit(1);
     });
+    let directory = config.load_directory().unwrap_or_else(|err| {
+        tracing::error!(%err, "Invalid directory");
+        std::process::exit(1);
+    });
     tracing::info!(
         hostname = %config.hostname(),
         addr = %config.addr(),
         workers = config.workers().len(),
+        users = directory.users().len(),
+        groups = directory.groups().len(),
         path = ?config_path,
         "Loaded control plane configuration",
     );
 
     control_plane::main::<capnp::any_pointer::Owned>(
         config_path,
-        config.addr(),
+        &config,
         Vec::new(),
         declared,
-        config.intervals(),
-        config.metrics(),
-        config.deployments(),
+        directory,
     )
     .await;
 }

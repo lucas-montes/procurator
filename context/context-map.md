@@ -9,7 +9,7 @@ Quick navigation for AI sessions working on Procurator.
 - [patterns.md](patterns.md) - Coding patterns and conventions (TODO)
 
 ## Domain-Specific Context
-- [control-plane/](control-plane/) - Control plane pull-assignment node state
+- [control-plane/](control-plane/) - Control plane node state: sessions, reports, reconciler, history pull
 - [worker/](worker/) - Worker runtime: register, heartbeat, what it serves back, the command executor and applied specs, observation (metrics sampling and buffer, health prober, events), VM creation, guest channel (logs) in `runtime.md`, app ingress (`ingress.md`), public proxy
 - [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/deploy-and-atlas.md`)
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
@@ -23,6 +23,7 @@ Quick navigation for AI sessions working on Procurator.
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
   - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security
   - [specs/deployment-schema.md](specs/deployment-schema.md) — Deployment file schema 3 (`procuratorDeployment`): VMs, placement, services, routes, health, `revision`; publish by store path, per-scope generations (Nix profiles), the `deployment` crate pipeline (Model graph IR, diff, Plan), worker commands and reports, labels. Decisions: `decisions/deployment-schema-v3.md`, `decisions/deployment-pipeline.md`. Plan: `plans/deploy-and-atlas.md`
+  - [specs/directory.md](specs/directory.md) — Directory: users, groups (nested), on-call (list or rotation), runbooks; declared in Nix (`services.procurator.directory`), loaded and validated at control-plane start (`control_plane/src/people/`), read by `Master.getDirectory` / `pcr-test cp directory`.
   - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (its Nix and plan were deleted 2026-12-04; ideas kept for the project-infra plan)
   - [specs/log-events.md](specs/log-events.md) — Log convention (`log.schema = 1`): message, state and change lines the console parses
   - [specs/console-atlas.md](specs/console-atlas.md) — Console atlas target design: auto-laid-out map of every component and flow, levels to services+ports, grouping, stackable overlays, rich clickable links and groups, views and user views, commands, and the data each needs. Plan: `plans/deploy-and-atlas.md`; choices: `decisions/console-atlas.md` (accepted)
@@ -88,6 +89,7 @@ Quick navigation for AI sessions working on Procurator.
 - `control_plane/src/reconcile/` - the reconciler: `reconciler.rs` (plan, dispatch, in-flight bound, backoff, move order), `ledger.rs` (applied commands, persisted), `executor.rs` (calls `execute` on worker sessions)
 - `control_plane/src/deployments/` - publish by store path: `book.rs` (`Deployments`: publish, rollback, retention, reads), `profiles.rs` (a Nix profile per scope), `nix.rs` (realise, roots), `cache_roots.rs` (cache GC roots), `labels.rs` (store path → generation), `config.rs` (`[deployments]`)
 - `control_plane/src/directory.rs` - `Sessions`: each registered worker's `Worker` capability, kept per connection (schema 3); `worker/src/session.rs` - the worker's `register` and `heartbeat` calls
+- `control_plane/src/people/` - the directory (`specs/directory.md`): `directory.rs` (load, validate, nested members, on-call at a time), `wire.rs` (`getDirectory` encoding), `error.rs`
 
 ### Design system (`ui/`)
 One stylesheet, "Ledger", for the console and repohub ([decisions/ui-design-system.md](decisions/ui-design-system.md)).

@@ -31,6 +31,7 @@ use crate::{
         WorkerStatusView,
     },
     msglog::{Endpoint, Msg},
+    people::{Directory, write_directory},
     reconcile::{Dispatch, run_executor},
     registry::WorkerId,
     store::{StoreError, VmKey},
@@ -60,6 +61,8 @@ pub struct Server<T> {
     /// The history's finest tier, in seconds, checked against each
     /// worker's collect interval.
     finest_tier: Option<u64>,
+    /// Users, groups and on-call from platform config; read only.
+    people: Rc<Directory>,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -77,6 +80,7 @@ impl<T> Clone for Server<T> {
             dispatched: None,
             pull_every: None,
             finest_tier: self.finest_tier,
+            people: Rc::clone(&self.people),
             _phantom: std::marker::PhantomData,
         }
     }
@@ -94,6 +98,7 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
             dispatched: None,
             pull_every: None,
             finest_tier: None,
+            people: Rc::new(Directory::default()),
             _phantom: std::marker::PhantomData,
         }
     }
@@ -128,6 +133,13 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
         deployments: Option<Arc<tokio::sync::Mutex<Deployments>>>,
     ) -> Self {
         self.deployments = deployments;
+        self
+    }
+
+    /// Answers `getDirectory` from `directory`.
+    #[must_use]
+    pub fn with_directory(mut self, directory: Directory) -> Self {
+        self.people = Rc::new(directory);
         self
     }
 
@@ -713,6 +725,21 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
             }
             Ok(())
         })
+    }
+
+    fn get_directory(
+        &mut self,
+        _: commands::master_capnp::master::GetDirectoryParams<T>,
+        mut results: commands::master_capnp::master::GetDirectoryResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        match write_directory(
+            &self.people,
+            u64::try_from(now()).unwrap_or(0),
+            results.get().init_directory(),
+        ) {
+            Ok(()) => ::capnp::capability::Promise::ok(()),
+            Err(error) => ::capnp::capability::Promise::err(error),
+        }
     }
 
     fn get_label(

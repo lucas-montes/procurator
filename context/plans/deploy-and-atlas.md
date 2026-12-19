@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 done. Next: T16. T17 (directory) can run at any time. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17 done; T16 waits on its manual run. Next: T18. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -419,7 +419,10 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Later, not here:** syncing from an external identity provider.
 - **Done:** a directory with nested groups and an on-call rotation loads, `getDirectory` returns it, and invalid references fail control-plane startup with a clear error.
 - **Verify:** control-plane tests on loading and validation; Nix module evaluation of an example directory.
-- Status: todo
+- Status: done (2026-12-19).
+  - **Built:** `control_plane/src/people/` (load, validation, nested members, on-call at a time, encoding); config `directory = <path>` loaded at start by `main.rs` and `embedded::start` (invalid: exit 1, `Invalid directory`); `Master.getDirectory @16`; Nix option `services.procurator.directory` (JSON, `restartTriggers`); `pcr-test cp directory`; `specs/directory.md`. `control_plane::main` now takes `&Config` (clippy too_many_arguments).
+  - **Checked** (2026-12-19, scratch control planes on 127.0.0.1:17002–17004): three users, three groups nested two deep: `everyone` resolves through both levels; a fixed on-call list answers whole; a 24 h rotation answers its first user 11 h in and its third 48 h in. Each refused at startup with its own message and exit 1: unknown member, unknown on-call user, unknown nested group, a nesting cycle, duplicate user, zero-hour shift, non-http runbook, unknown field, missing file. The module evaluated with the option's `example` renders `directory = "/nix/store/…-procurator-directory.json"` and a restart trigger, and that rendered file loads and reads back. Clippy clean on the workspace.
+  - **No tests written** (rule). Proposed: unit tests on `Directory` for each refusal above, `everyone` on a diamond (two paths to one group), and `on_call_at` before the start, inside the first shift and after a full turn.
 
 ### T18: Topology read
 - **Boundaries:**

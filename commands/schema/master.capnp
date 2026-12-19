@@ -56,6 +56,10 @@ interface Master(BackendConfig) {
   # The scope, generation and revision that first deployed a store path
   # (the path a deployment file names, or the store path that holds it).
   getLabel @15 (storePath :Text) -> (result :Common.Result(Label, Text));
+
+  # The directory (context/specs/directory.md): users, groups, on-call and
+  # runbooks, as platform config declares them. Empty when none is set.
+  getDirectory @16 () -> (directory :Directory);
 }
 
 # What a publish or rollback made current.
@@ -87,4 +91,40 @@ struct Label {
   environment @1 :Text;
   generation @2 :UInt64;
   revision @3 :Text;
+}
+
+# Users and groups, from platform config.
+struct Directory {
+  users @0 :List(User);
+  groups @1 :List(Group);
+}
+
+struct User {
+  id @0 :Text;
+  name @1 :Text;
+  contacts @2 :List(Contact);
+}
+
+# One way to reach a user: `kind` is email, phone, chat, …
+struct Contact {
+  kind @0 :Text;
+  value @1 :Text;
+}
+
+struct Group {
+  id @0 :Text;
+  name @1 :Text;
+  members @2 :List(Text);     # user ids declared on the group
+  groups @3 :List(Text);      # ids of the groups nested in it
+  everyone @4 :List(Text);    # members, nested groups' members included
+  onCall @5 :List(Text);      # the on-call list as declared; empty: none
+  rotationStart @6 :UInt64;   # Unix seconds; with shiftHours 0, unused
+  shiftHours @7 :UInt64;      # 0: no rotation, everyone in onCall answers
+  onCallNow @8 :List(Text);   # who answers at the time of the call
+  runbooks @9 :List(Runbook);
+}
+
+struct Runbook {
+  title @0 :Text;
+  url @1 :Text;
 }

@@ -54,6 +54,8 @@ pub enum CpCommand {
     },
     /// The scope, generation and revision that first deployed a store path.
     Label { path: String },
+    /// Users and groups from platform config, with who is on call now.
+    Directory,
     /// Cluster events since a unix time, oldest first (needs `[metrics]`).
     Events {
         #[arg(long, default_value_t = 0)]
@@ -134,6 +136,7 @@ pub async fn run(
             generation,
         } => deployment(client, &project, &environment, generation).await,
         CpCommand::Label { path } => label(client, &path, json).await,
+        CpCommand::Directory => directory(client, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
         CpCommand::CacheToken(args) => cache_token(&args),
     }
@@ -512,4 +515,72 @@ async fn label(
         rpc::text(label.get_revision()?)?,
     ]);
     table.print(json)
+}
+
+async fn directory(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.get_directory_request().send().promise.await?;
+    let directory = response.get()?.get_directory()?;
+    let mut users = Table::new(&["user", "name", "contacts"]);
+    for user in directory.get_users()? {
+        let mut contacts = Vec::new();
+        for contact in user.get_contacts()? {
+            contacts.push(format!(
+                "{}:{}",
+                rpc::text(contact.get_kind()?)?,
+                rpc::text(contact.get_value()?)?
+            ));
+        }
+        users.row(vec![
+            rpc::text(user.get_id()?)?,
+            rpc::text(user.get_name()?)?,
+            contacts.join(" "),
+        ]);
+    }
+    users.print(json)?;
+    let mut groups = Table::new(&[
+        "group",
+        "name",
+        "members",
+        "groups",
+        "everyone",
+        "on_call",
+        "rotation",
+        "on_call_now",
+        "runbooks",
+    ]);
+    for group in directory.get_groups()? {
+        let rotation = match group.get_shift_hours() {
+            0 => String::from("-"),
+            hours => format!("{hours}h from {}", group.get_rotation_start()),
+        };
+        let mut runbooks = Vec::new();
+        for runbook in group.get_runbooks()? {
+            runbooks.push(format!(
+                "{} <{}>",
+                rpc::text(runbook.get_title()?)?,
+                rpc::text(runbook.get_url()?)?
+            ));
+        }
+        groups.row(vec![
+            rpc::text(group.get_id()?)?,
+            rpc::text(group.get_name()?)?,
+            joined(group.get_members()?)?,
+            joined(group.get_groups()?)?,
+            joined(group.get_everyone()?)?,
+            joined(group.get_on_call()?)?,
+            rotation,
+            joined(group.get_on_call_now()?)?,
+            runbooks.join(", "),
+        ]);
+    }
+    groups.print(json)
+}
+
+/// A text list as one comma-separated cell.
+fn joined(list: capnp::text_list::Reader<'_>) -> Result<String, Error> {
+    let mut items = Vec::with_capacity(list.len() as usize);
+    for item in list {
+        items.push(rpc::text(item?)?);
+    }
+    Ok(items.join(","))
 }

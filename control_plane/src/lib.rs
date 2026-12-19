@@ -13,6 +13,7 @@ pub mod logging;
 pub mod metrics;
 mod msglog;
 mod node;
+pub mod people;
 mod pull;
 mod reconcile;
 mod registry;
@@ -24,13 +25,13 @@ pub use embedded::{PublishError, Publisher, start};
 
 pub async fn main<T: capnp::traits::Owned + 'static>(
     config_path: std::path::PathBuf,
-    addr: SocketAddr,
+    config: &config::Config,
     peers_addr: Vec<SocketAddr>,
     declared: Vec<DeclaredWorker>,
-    intervals: config::Intervals,
-    metrics: Option<&metrics::MetricsConfig>,
-    deployments: Option<&deployments::DeploymentsConfig>,
+    directory: people::Directory,
 ) {
+    let (addr, intervals) = (config.addr(), config.intervals());
+    let (metrics, deployments) = (config.metrics(), config.deployments());
     let (tx, rx) = channel(100);
     let reload_task = task::spawn(reload::watch(config_path, tx.clone(), addr));
 
@@ -85,6 +86,7 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
         )
         .with_history(store)
         .with_deployments(deployments)
+        .with_directory(directory)
         .with_executor(dispatched);
 
     task::LocalSet::new()

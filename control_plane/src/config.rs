@@ -16,6 +16,7 @@ use serde::Deserialize;
 
 use super::deployments::DeploymentsConfig;
 use super::metrics::MetricsConfig;
+use super::people::{Directory, DirectoryError};
 use super::registry::{DeclaredWorker, RegistryError, WorkerId};
 
 /// One Nix-declared worker.
@@ -72,6 +73,9 @@ pub struct Config {
     /// Profiles and the cache (`src/deployments/`); none: publishing is
     /// refused.
     deployments: Option<DeploymentsConfig>,
+    /// The directory file (`src/people/`, JSON from the Nix module); none:
+    /// an empty directory.
+    directory: Option<std::path::PathBuf>,
 }
 
 impl Config {
@@ -101,6 +105,22 @@ impl Config {
     #[must_use]
     pub fn deployments(&self) -> Option<&DeploymentsConfig> {
         self.deployments.as_ref()
+    }
+    #[must_use]
+    pub fn directory(&self) -> Option<&Path> {
+        self.directory.as_deref()
+    }
+
+    /// The directory the config names, loaded and validated; empty when it
+    /// names none.
+    ///
+    /// # Errors
+    ///
+    /// When the file is unreadable or invalid (`DirectoryError`).
+    pub fn load_directory(&self) -> Result<Directory, DirectoryError> {
+        self.directory
+            .as_deref()
+            .map_or_else(|| Ok(Directory::default()), Directory::load)
     }
 }
 
