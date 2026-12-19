@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T06 done. Next: T07. T17 (directory) can run at any time.
+Status: T01–T06 done. Next: T07. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -106,7 +106,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Worker:**
     - registers with its capability and ceilings on every connect, and heartbeats the runtime status it has today (VMs only);
     - the new commands answer `failed("not implemented")` until T13.
-  - **Old path:** `publishState`, `getAssignment`, `pushData` and `targetWorker` keep deploying until their replacements land. T08 deletes `publishState`. T13 deletes `getAssignment`, `pushData`, `targetWorker` and the worker's pull loop.
+  - **Old path:** `publishState` and `targetWorker` stay until T08 and T13. `getAssignment`, `pushData` and the worker's pull loop were removed after T06 (2026-12-19, the user), so nothing deploys until T09 and T13.
 - **Done:**
   - one encoder, used only by the control plane;
   - a loopback round trip for each command, `register`, `heartbeat`, `inventory()` and `metrics(since)`;
@@ -122,10 +122,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - commands name their VM by `Labels`;
     - `DiskConfig` (`ch.capnp`) gained `mount` for volumes.
   - **Transition state, for T09 and T13:**
-    - the worker sends `heartbeat` right after each `pushData`, with its VMs by id and without labels (they come from older specs), so `Status::read` skips them;
+    - the worker sends `heartbeat` every interval with its VMs by id and without labels (they come from older specs), so `Status::read` skips them;
     - the worker registers a hotplug ceiling of 0 (any resize is a replace) until T13 reads it from config;
-    - `inventory()` has only id and IP; `metrics(since)` is empty until T14;
-    - the node keeps each worker's last registration and heartbeat as message bytes (`NodeState.runtime`) for T09; liveness still comes from `pushData`.
+    - `inventory()` has only id and IP; `metrics(since)` answers one sample taken now, with no buffer, until T14;
+    - the node keeps each worker's last registration and heartbeat as message bytes (`NodeState.runtime`) for T09;
+    - after `pushData` was removed (2026-12-19), the control plane pulls `metrics(0)` on every heartbeat, and `inventory()` when the version changed, and maps them into the report that feeds liveness, `getClusterStatus` and history (`server.rs` `observe`). The worker state line and `WorkerStatus` lost their generation; the console's "up to date" is every desired VM running and nothing else.
 
 ### T07: Cache GC roots
 - **Boundaries:**
@@ -251,7 +252,8 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - the heartbeat carries the runtime status, built from cloud-hypervisor and `units()`, and the `inventoryVersion`;
     - `inventory()` serves each VM's network identity.
   - **Persistence:** the last applied specs are stored locally and restored on boot, before registering and without the control plane.
-  - **Old path deleted:** the pull loop (`worker/src/pull.rs`), `getAssignment`, `pushData` and `targetWorker`.
+  - **Old path deleted:** `targetWorker`, and `createVm`/`deleteVm` once `execute` replaces them in devtools. (The pull loop, `getAssignment` and `pushData` are already gone.)
+  - **Failed VMs:** the supervisor drops a VM that fails its health check; the reconciler (T09) recreates it.
   - **Drift fields:** `contentHash` and `drifted` are filled.
 - **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and the runtime status after a unit is stopped by hand.
 - **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
@@ -277,7 +279,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
     Defaults live in the Nix modules (`decisions/dev-configs.md`).
   - **Control plane:**
-    - pulls `metrics(since)` every `metrics.pull_interval` (default 15 s), and `inventory()` after `register` and when `inventoryVersion` changes;
+    - pulls `metrics(since)` every `metrics.pull_interval` (default 15 s) instead of on each heartbeat as today, and `inventory()` after `register` and when `inventoryVersion` changes (done);
     - warns at startup when its finest retention tier is finer than the collect interval;
     - stores the samples, events and inventories, and emits `service_healthy` / `service_unhealthy`.
   - **devtools:** `worker list`, `cp status` and `cp events` show them.

@@ -4,6 +4,8 @@
 //!
 //! A session lives as long as its connection: a worker that registers again
 //! replaces it, and a closed connection drops the sessions it registered.
+//! It also keeps the worker's last pulled `inventory`, pulled again only
+//! when a heartbeat shows another inventory version.
 //!
 //! The capability type is fixed to `any_pointer::Owned`: the generated
 //! `get_worker_results` setter is branded that way regardless of the
@@ -38,6 +40,21 @@ struct Session {
     worker: WorkerId,
     connection: Connection,
     client: WorkerClient<capnp::any_pointer::Owned>,
+    /// The last inventory pulled; none until the first pull.
+    inventory: Option<Inventory>,
+}
+
+/// What a worker's `inventory` answered, kept for its IPs.
+pub struct Inventory {
+    version: u64,
+    /// Each VM by id, with its IP.
+    ips: Vec<(String, String)>,
+}
+
+impl Inventory {
+    pub fn new(version: u64, ips: Vec<(String, String)>) -> Self {
+        Self { version, ips }
+    }
 }
 
 impl Sessions {
@@ -55,6 +72,7 @@ impl Sessions {
             worker,
             connection,
             client,
+            inventory: None,
         });
     }
 
@@ -79,6 +97,39 @@ impl Sessions {
             .find(|session| &session.worker == worker)
             .map(|session| session.client.clone())
             .ok_or_else(|| DirectoryError::Unavailable(worker.clone()))
+    }
+
+    /// The version of the inventory last pulled from `worker`, if any.
+    pub fn inventory_version(&self, worker: &WorkerId) -> Option<u64> {
+        self.sessions
+            .borrow()
+            .iter()
+            .find(|session| &session.worker == worker)
+            .and_then(|session| session.inventory.as_ref())
+            .map(|inventory| inventory.version)
+    }
+
+    /// Keeps `inventory` as the one last pulled from `worker`.
+    pub fn remember(&self, worker: &WorkerId, inventory: Inventory) {
+        if let Some(session) = self
+            .sessions
+            .borrow_mut()
+            .iter_mut()
+            .find(|session| &session.worker == worker)
+        {
+            session.inventory = Some(inventory);
+        }
+    }
+
+    /// The IP of `vm` on `worker`, as its last inventory gave it.
+    pub fn ip(&self, worker: &WorkerId, vm: &str) -> Option<String> {
+        self.sessions
+            .borrow()
+            .iter()
+            .find(|session| &session.worker == worker)
+            .and_then(|session| session.inventory.as_ref())
+            .and_then(|inventory| inventory.ips.iter().find(|(id, _)| id == vm))
+            .map(|(_, ip)| ip.clone())
     }
 }
 

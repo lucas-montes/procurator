@@ -81,7 +81,6 @@ struct VmObserved {
 
 #[derive(Default)]
 struct WorkerState {
-    generation: u64,
     count: u64,
     last_seen: Option<DateTime<Utc>>,
     host: Host,
@@ -306,7 +305,6 @@ impl Model {
             Some("worker") => {
                 let Some(id) = line.worker() else { return };
                 let worker = worker_mut(&mut self.workers, id);
-                worker.generation = line.generation().unwrap_or(0);
                 worker.count = line.count().unwrap_or(0);
                 worker.host = Host {
                     mem_total: line.mem_total().unwrap_or(0),
@@ -442,14 +440,12 @@ impl Model {
                     }
                 }
                 vms.sort_by(|left, right| left.key.cmp(right.key));
-                let up_to_date = cluster_known
-                    && worker.generation == self.cluster.generation
-                    && vms.iter().all(|vm| vm.state == "running");
+                // Every desired VM runs and nothing else does.
+                let up_to_date = cluster_known && vms.iter().all(|vm| vm.state == "running");
                 WorkerView {
                     id,
                     healthy,
                     age_s,
-                    generation: worker.generation,
                     count: worker.count,
                     up_to_date,
                     host: &worker.host,
@@ -506,7 +502,6 @@ struct WorkerView<'a> {
     id: &'a str,
     healthy: bool,
     age_s: Option<f64>,
-    generation: u64,
     count: u64,
     up_to_date: bool,
     host: &'a Host,
@@ -549,7 +544,6 @@ struct MessageView<'a> {
     vm: Option<&'a str>,
     generation: Option<u64>,
     count: Option<u64>,
-    unchanged: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -584,7 +578,6 @@ fn message_view<'a>(line: &'a Line<'a>, origin: &'a str) -> MessageView<'a> {
         vm: line.vm(),
         generation: line.generation(),
         count: line.count(),
-        unchanged: line.unchanged(),
     }
 }
 
@@ -702,7 +695,7 @@ mod tests {
             model.handle_line(0, &line(now, body), now);
         }
         let worker = [
-            r#""log.event":"state","scope":"worker","worker":"w1","generation":3,"count":2"#,
+            r#""log.event":"state","scope":"worker","worker":"w1","count":2"#,
             r#""log.event":"state","scope":"vm","worker":"w1","vm":"web","status":"running","ip":"10.0.0.2","cpu_ms":1000"#,
             r#""log.event":"state","scope":"vm","worker":"w1","vm":"stray","status":"running","cpu_ms":0"#,
         ];
@@ -737,7 +730,7 @@ mod tests {
         let start = Utc::now();
         let later = start + Duration::seconds(5);
         let tick = |model: &mut Model, at, vms: &[(&str, u64)]| {
-            let worker = r#""log.event":"state","scope":"worker","worker":"w1","generation":1"#;
+            let worker = r#""log.event":"state","scope":"worker","worker":"w1""#;
             model.handle_line(1, &line(at, worker), at);
             for (vm, cpu) in vms {
                 let body = format!(
@@ -793,7 +786,10 @@ mod tests {
         for (at, status) in [(start, "running"), (later, "failed")] {
             model.handle_line(
                 1,
-                &line(at, r#""log.event":"state","scope":"worker","worker":"w1","generation":2,"count":1"#),
+                &line(
+                    at,
+                    r#""log.event":"state","scope":"worker","worker":"w1","count":1"#,
+                ),
                 at,
             );
             let vm = format!(

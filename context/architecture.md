@@ -1,33 +1,40 @@
 # Architecture
 
-## Control plane pull loop (current state)
+## Control plane and workers (current state)
 - Control plane owns desired state in memory (`control_plane/src/node.rs`
-  `NodeState` over `registry.rs` + `store.rs`): generations with commit,
-  intent hash, and explicit per-worker assignments carrying opaque spec bytes.
+  `NodeState` over `registry.rs` + `store.rs`): generations with commit and
+  intent hash, and the desired VM keys per worker (`DesiredState`).
 - `Master` RPC (`control_plane/src/server.rs`) is thin translation onto the
-  node channel: `publishState` maps `id`/`targetWorker`/bytes,
-  `getAssignment` rebuilds spec lists, `pushData` merges heartbeats,
-  `getClusterStatus`/`getWorker` serve read views.
-- Worker polls `getAssignment` (`worker/src/pull.rs`), reconciles desired
-  keys against its registry into supervisor `Create`/`Delete`, and pushes
-  `pushData` heartbeats (`worker/src/heartbeat.rs`) tracking the last applied
-  generation in a shared cell.
+  node channel: `publishState` maps `id`/`targetWorker`, `register` keeps
+  the worker's capability as its session (`directory.rs`), `heartbeat`
+  reports what runs, `getClusterStatus`/`getWorker` and the history calls
+  serve read views.
+- Workers only dial out (P2): `worker/src/heartbeat.rs` connects, calls
+  `register` with the worker's own `Worker` capability, then `heartbeat`
+  every interval. On each heartbeat the control plane calls back on that
+  capability: `metrics` (counters, health, proxy counters) and, when the
+  heartbeat's inventory version changed, `inventory` (IPs).
+- **Nothing delivers the desired state yet:** the worker pull loop is gone,
+  and the reconciler that calls `execute` on sessions is T09; the worker
+  runs `execute` from T13. VMs come only from `pcr-test worker create`.
 - Inventory is Nix-declared on both sides (CP `settings.workers` list,
   worker `worker_id`); heartbeats add dynamic liveness. No persistence, no
   worker↔master auth (private net assumption).
 
 ```mermaid
-flowchart LR
-  Pub[publishState commit,generation,specs+ids] --> Store[NodeState publish + explicit_map]
-  Store --> Poll[getAssignment workerId,lastSeen]
-  Poll --> Diff[Reconciler diff vs Registry]
-  Diff -->|missing| Create[supervisor Create]
-  Diff -->|extra| Delete[supervisor Delete]
-  Diff -->|same generation| Noop[no-op]
-  Create --> HB[pushData running,metrics]
-  Delete --> HB
-  Noop --> HB
-  HB --> Status[getClusterStatus convergence]
+sequenceDiagram
+  participant W as Worker
+  participant C as Control plane
+  W->>C: register(registration, Worker capability)
+  loop every heartbeat interval
+    W->>C: heartbeat(VMs by id and state, inventory version)
+    C->>W: metrics(since)
+    opt inventory version changed
+      C->>W: inventory()
+    end
+    C-->>W: ok
+  end
+  Note over C: liveness, getClusterStatus, history
 ```
 
 ## Worker process boundaries (current state)
@@ -66,6 +73,6 @@ flowchart LR
 ## Notes
 - `worker/src/proxy/interfaces.rs` was removed — contracts are now expressed directly in `worker/src/proxy/core.rs`.
 - Proxy auth supports two entry points: `Authorization: Bearer` (for SDKs/curl) and cookie-based (for browser after `/__pcr/auth` bootstrap). `auth_result` log field distinguishes `"bearer"` vs `"cookie"`.
-- Worker runtime starts RPC listener (`worker/src/server.rs`), proxy HTTPS listener (`worker/src/proxy/tls.rs`), supervisor loop, assignment poll loop (`worker/src/pull.rs`), and heartbeat reporter (`worker/src/heartbeat.rs`) concurrently on the same process-local Tokio runtime.
+- Worker runtime starts RPC listener (`worker/src/server.rs`), proxy HTTPS listener (`worker/src/proxy/tls.rs`), supervisor loop, heartbeat loop and state lines (`worker/src/heartbeat.rs`) concurrently on the same process-local Tokio runtime.
 - Dev tooling (`nix run .#worker-curl`) uses `--resolve` to map subdomains to localhost; dev TLS cert is `*.worker.local` with SAN.
 - Upstream port is hardcoded to 4096 (OpenCode `serve` default), matching the VM image configuration.

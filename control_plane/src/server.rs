@@ -19,18 +19,18 @@ use std::{net::SocketAddr, rc::Rc};
 use capnp::message::ReaderOptions;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use futures::AsyncReadExt;
-use tracing::{debug, info, instrument};
+use tracing::{debug, info, instrument, warn};
 
 use crate::metrics::{EndpointSample, HealthSample, HostSample, Store, VmSample};
 use crate::{
-    directory::{Connection, Sessions},
+    directory::{Connection, Inventory, Sessions},
     dto::{
         ClusterSnapshot, NodeEvent, NodeMessenger, NodeReply, ObservedReport, RequestError,
         WorkerStatusView,
     },
     msglog::{Endpoint, Msg},
     registry::WorkerId,
-    store::{DesiredEntry, Generation, VmKey},
+    store::{DesiredEntry, Generation, StoreError, VmKey},
 };
 
 pub struct Server<T> {
@@ -186,7 +186,6 @@ fn write_worker(
     out.set_up_to_date(view.is_up_to_date());
     let reported = view.reported();
     out.set_healthy(reported.is_some_and(ObservedReport::is_healthy));
-    out.set_generation(reported.map_or(0, ObservedReport::observed_generation));
     out.set_running_vms(reported.map_or(0, |report| count(report.running().len())));
     if let Some(report) = reported {
         let host = report.host();
@@ -266,30 +265,130 @@ fn text(reader: capnp::text::Reader<'_>) -> Result<&str, capnp::Error> {
         .map_err(|err| capnp::Error::failed(format!("invalid utf-8 text field: {err}")))
 }
 
-/// One VM of a heartbeat, keyed `id`.
-fn read_sample(
-    id: String,
-    vm: commands::common_capnp::running_vm::Reader<'_>,
-) -> Result<VmSample, capnp::Error> {
-    let counters = vm.get_metrics()?;
-    Ok(
-        VmSample::new(id, read_text(vm.get_status()?)?, read_text(vm.get_ip()?)?)
-            .with_counters(
-                vm.get_uptime(),
-                counters.get_cpu_ms(),
-                counters.get_memory_usage(),
-                counters.get_network_rx_bytes(),
-                counters.get_network_tx_bytes(),
-                counters.get_disk_read_bytes(),
-                counters.get_disk_write_bytes(),
+/// What `heartbeat` says runs on `worker`, with the counters, health and IPs
+/// pulled back over its session (`metrics`, and `inventory` when its version
+/// changed). Without a session, or when a pull fails, the report carries
+/// what runs and nothing measured. The inner error is a blank VM id.
+async fn observe(
+    worker: WorkerId,
+    heartbeat: commands::common_capnp::heartbeat::Reader<'_>,
+    sessions: &Sessions,
+) -> Result<Result<ObservedReport, StoreError>, capnp::Error> {
+    let client = sessions.lookup(&worker).ok();
+    if let Some(client) = &client
+        && sessions.inventory_version(&worker) != Some(heartbeat.get_inventory_version())
+    {
+        match pull_inventory(client).await {
+            Ok(inventory) => sessions.remember(&worker, inventory),
+            Err(error) => warn!(%worker, %error, "inventory pull failed"),
+        }
+    }
+    let pulled = match &client {
+        Some(client) => {
+            let mut request = client.metrics_request();
+            request.get().set_since(0);
+            request
+                .send()
+                .promise
+                .await
+                .inspect_err(|error| warn!(%worker, %error, "metrics pull failed"))
+                .ok()
+        }
+        None => None,
+    };
+    let sample = match &pulled {
+        Some(response) => latest(response)?,
+        None => None,
+    };
+
+    let vms = heartbeat.get_vms()?;
+    let mut running = Vec::with_capacity(vms.len() as usize);
+    let mut samples = Vec::with_capacity(vms.len() as usize);
+    for vm in vms {
+        let id = read_text(vm.get_id()?)?;
+        let status = match vm.get_state() {
+            Ok(commands::common_capnp::VmState::Running) => "running",
+            Ok(commands::common_capnp::VmState::Failed) | Err(_) => "failed",
+        };
+        let ip = sessions.ip(&worker, &id).unwrap_or_default();
+        let mut observed = VmSample::new(id.clone(), String::from(status), ip);
+        if let Some(sample) = sample {
+            for measured in sample.get_vms()? {
+                if measured.get_id()? == id.as_str() {
+                    observed = with_measured(observed, measured)?;
+                    break;
+                }
+            }
+        }
+        samples.push(observed);
+        match VmKey::new(id) {
+            Ok(key) => running.push(key),
+            Err(error) => return Ok(Err(error)),
+        }
+    }
+    let host = match sample {
+        Some(sample) => {
+            let host = sample.get_host()?;
+            HostSample::new(
+                host.get_mem_total(),
+                host.get_mem_available(),
+                host.get_load1(),
+                host.get_cpus(),
             )
-            .with_guest(
-                read_health(vm.get_health()?)?,
-                read_requests(vm.get_requests()?)?,
-            ),
-    )
+        }
+        None => HostSample::default(),
+    };
+    // `healthy` means "sent a heartbeat": liveness only.
+    Ok(Ok(
+        ObservedReport::new(worker, running, true).with_samples(samples, host)
+    ))
 }
 
+/// The newest sample of a pulled batch, if any.
+fn latest(
+    response: &capnp::capability::Response<
+        commands::worker_capnp::worker::metrics_results::Owned<capnp::any_pointer::Owned>,
+    >,
+) -> Result<Option<commands::common_capnp::metrics_sample::Reader<'_>>, capnp::Error> {
+    let samples = response.get()?.get_batch()?.get_samples()?;
+    Ok(samples.len().checked_sub(1).map(|last| samples.get(last)))
+}
+
+/// The worker's inventory: each VM's IP, at its version.
+async fn pull_inventory(
+    client: &commands::worker_capnp::worker::Client<capnp::any_pointer::Owned>,
+) -> Result<Inventory, capnp::Error> {
+    let response = client.inventory_request().send().promise.await?;
+    let inventory = response.get()?.get_inventory()?;
+    let vms = inventory.get_vms()?;
+    let mut ips = Vec::with_capacity(vms.len() as usize);
+    for vm in vms {
+        ips.push((read_text(vm.get_id()?)?, read_text(vm.get_ip()?)?));
+    }
+    Ok(Inventory::new(inventory.get_version(), ips))
+}
+
+/// `observed` with what the worker measured for it.
+fn with_measured(
+    observed: VmSample,
+    measured: commands::common_capnp::vm_sample::Reader<'_>,
+) -> Result<VmSample, capnp::Error> {
+    let counters = measured.get_metrics()?;
+    Ok(observed
+        .with_counters(
+            measured.get_uptime(),
+            counters.get_cpu_ms(),
+            counters.get_memory_usage(),
+            counters.get_network_rx_bytes(),
+            counters.get_network_tx_bytes(),
+            counters.get_disk_read_bytes(),
+            counters.get_disk_write_bytes(),
+        )
+        .with_guest(
+            read_health(measured.get_health()?)?,
+            read_requests(measured.get_requests()?)?,
+        ))
+}
 /// The health results a worker reported for one VM.
 fn read_health(
     list: capnp::struct_list::Reader<'_, commands::common_capnp::service_health::Owned>,
@@ -504,194 +603,6 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
-    fn get_assignment(
-        &mut self,
-        params: commands::master_capnp::master::GetAssignmentParams<T>,
-        mut results: commands::master_capnp::master::GetAssignmentResults<T>,
-    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
-        let messenger = self.messenger.clone();
-        let mut msg = Msg::start("poll", "getAssignment", self.caller(), Endpoint::Myself);
-        ::capnp::capability::Promise::from_future(async move {
-            let params = params.get()?;
-            let raw_id = read_text(params.get_worker_id()?)?;
-            let last_seen_generation = params.get_last_seen_generation();
-
-            debug!(worker = %raw_id, last_seen_generation, "Getting assignment");
-
-            let worker_id = match WorkerId::new(raw_id) {
-                Ok(id) => id,
-                Err(err) => {
-                    results
-                        .get()
-                        .get_result()?
-                        .set_err(format!("{err}").as_str())?;
-                    msg.rejected(&err);
-                    return Ok(());
-                }
-            };
-            msg.set_caller_worker(worker_id.as_str());
-
-            let reply = messenger
-                .request(NodeEvent::GetAssignment {
-                    worker_id: worker_id.clone(),
-                    last_seen_generation,
-                })
-                .await
-                .map_err(transport_error)?;
-            let assignment = match reply {
-                Err(node_err) => {
-                    results
-                        .get()
-                        .get_result()?
-                        .set_err(format!("{node_err}").as_str())?;
-                    msg.rejected(&node_err);
-                    return Ok(());
-                }
-                Ok(NodeReply::Assignment(assignment)) => assignment,
-                Ok(unexpected) => {
-                    return Err(capnp::Error::failed(format!(
-                        "node returned unexpected reply for getAssignment: {unexpected:?}"
-                    )));
-                }
-            };
-
-            let served = assignment.generation().map_or(0, Generation::value);
-            msg.set_generation(served);
-            msg.set_count(assignment.vms().len());
-            msg.set_unchanged(assignment.vms().is_empty() && served == last_seen_generation);
-            msg.ok();
-
-            let mut ok = results.get().get_result()?.init_ok();
-            ok.set_generation(assignment.generation().map_or(0, Generation::value));
-            // Rebuild each desiredVm from its retained payload: validated key
-            // and requesting worker for identity (they equal the stored
-            // texts by construction), opaque backend bytes for the spec.
-            // Note the response list is branded any_pointer (generated
-            // code), so the backend crosses via set_as.
-            let vms = assignment.vms();
-            let mut desired = ok.init_desired_vms(u32::try_from(vms.len()).unwrap_or(u32::MAX));
-            for (index, vm) in vms.iter().enumerate() {
-                let message =
-                    capnp::serialize::read_message(&mut &vm.spec()[..], ReaderOptions::default())
-                        .map_err(|err| {
-                        capnp::Error::failed(format!("stored spec for {}: {err}", vm.key()))
-                    })?;
-                let stored = message
-                    .get_root::<commands::common_capnp::vm_spec::Reader<T>>()
-                    .map_err(|err| {
-                        capnp::Error::failed(format!("stored spec for {}: {err}", vm.key()))
-                    })?;
-                let mut slot = desired
-                    .reborrow()
-                    .get(u32::try_from(index).expect("assignment index fits in u32"));
-                slot.set_id(vm.key().as_str());
-                slot.set_target_worker(worker_id.as_str());
-                // The ingress routes travel with the spec (format 2).
-                slot.set_routes(stored.get_routes()?)?;
-                slot.init_spec()
-                    .set_as::<T>(stored.get_spec()?)
-                    .map_err(|err| {
-                        capnp::Error::failed(format!("stored spec for {}: {err}", vm.key()))
-                    })?;
-            }
-            Ok(())
-        })
-    }
-
-    fn push_data(
-        &mut self,
-        params: commands::master_capnp::master::PushDataParams<T>,
-        mut results: commands::master_capnp::master::PushDataResults<T>,
-    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
-        let messenger = self.messenger.clone();
-        let mut msg = Msg::start("heartbeat", "pushData", self.caller(), Endpoint::Myself);
-        ::capnp::capability::Promise::from_future(async move {
-            let params = params.get()?;
-            let raw_id = read_text(params.get_worker_id()?)?;
-            let observed_generation = params.get_observed_generation();
-
-            let worker_id = match WorkerId::new(raw_id) {
-                Ok(id) => id,
-                Err(err) => {
-                    results
-                        .get()
-                        .get_result()?
-                        .set_err(format!("{err}").as_str())?;
-                    msg.rejected(&err);
-                    return Ok(());
-                }
-            };
-            msg.set_caller_worker(worker_id.as_str());
-
-            let wire_vms = params.get_running_vms()?;
-            let mut running = Vec::new();
-            let mut samples = Vec::with_capacity(wire_vms.len() as usize);
-            for vm in wire_vms {
-                let id = read_text(vm.get_id()?)?;
-                samples.push(read_sample(id.clone(), vm)?);
-                match VmKey::new(id) {
-                    Ok(key) => running.push(key),
-                    Err(err) => {
-                        results
-                            .get()
-                            .get_result()?
-                            .set_err(format!("{err}").as_str())?;
-                        msg.rejected(&err);
-                        return Ok(());
-                    }
-                }
-            }
-            msg.set_generation(observed_generation);
-            msg.set_count(running.len());
-            let metrics = params.get_metrics()?;
-            debug!(
-                worker = %worker_id,
-                observed_generation,
-                running = running.len(),
-                cpu = metrics.get_available_cpu(),
-                memory = metrics.get_available_memory(),
-                disk = metrics.get_disk_usage(),
-                uptime = metrics.get_uptime(),
-                "Worker pushing data"
-            );
-
-            // Narrowed T04: Node keeps keys plus liveness only; `healthy`
-            // here means "sent a heartbeat". Metrics gain stored fields in
-            // the spec follow-up.
-            let host = HostSample::new(
-                metrics.get_mem_total(),
-                metrics.get_mem_available(),
-                metrics.get_load1(),
-                metrics.get_cpus(),
-            );
-            let report = ObservedReport::new(worker_id, observed_generation, running, true)
-                .with_samples(samples, host);
-            let reply = messenger
-                .request(NodeEvent::PushData { report })
-                .await
-                .map_err(transport_error)?;
-            match reply {
-                Err(node_err) => {
-                    results
-                        .get()
-                        .get_result()?
-                        .set_err(format!("{node_err}").as_str())?;
-                    msg.rejected(&node_err);
-                }
-                Ok(NodeReply::Observed) => {
-                    msg.ok();
-                    let _ = results.get().get_result()?.init_ok();
-                }
-                Ok(unexpected) => {
-                    return Err(capnp::Error::failed(format!(
-                        "node returned unexpected reply for pushData: {unexpected:?}"
-                    )));
-                }
-            }
-            Ok(())
-        })
-    }
-
     fn get_cluster_status(
         &mut self,
         params: commands::master_capnp::master::GetClusterStatusParams<T>,
@@ -828,6 +739,7 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         mut results: commands::master_capnp::master::HeartbeatResults<T>,
     ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
         let messenger = self.messenger.clone();
+        let sessions = Rc::clone(&self.directory);
         let mut msg = Msg::start("heartbeat", "heartbeat", self.caller(), Endpoint::Myself);
         ::capnp::capability::Promise::from_future(async move {
             let heartbeat = params.get()?.get_heartbeat()?;
@@ -846,9 +758,21 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
             };
             msg.set_caller_worker(worker_id.as_str());
             msg.set_count(heartbeat.get_vms()?.len() as usize);
+            let report = match observe(worker_id.clone(), heartbeat, &sessions).await? {
+                Ok(report) => report,
+                Err(error) => {
+                    results
+                        .get()
+                        .get_result()?
+                        .set_err(error.to_string().as_str())?;
+                    msg.rejected(&error);
+                    return Ok(());
+                }
+            };
             let event = NodeEvent::Heartbeat {
                 worker_id,
                 heartbeat: serialize::<commands::common_capnp::heartbeat::Owned>(heartbeat)?,
+                report,
             };
             reported(messenger, event, results.get().get_result()?, &mut msg).await?;
             Ok(())
@@ -1131,102 +1055,45 @@ mod tests {
         )
     }
 
-    async fn assignment_ch(
-        client: &master::Client<vm_config::Owned>,
-        worker: &str,
-        last_seen: u64,
-    ) -> Result<(u64, Vec<(String, String, String)>), String> {
-        fn text(reader: capnp::text::Reader<'_>) -> Result<String, String> {
-            reader.to_str().map(str::to_owned).map_err(rpc_text)
-        }
-
-        let mut request = client.get_assignment_request();
-        {
-            let mut params = request.get();
-            params.set_worker_id(worker);
-            params.set_last_seen_generation(last_seen);
-        }
-        let response = request.send().promise.await.map_err(rpc_text)?;
-        match response
-            .get()
-            .map_err(rpc_text)?
-            .get_result()
-            .map_err(rpc_text)?
-            .which()
-            .map_err(|_| "schema discriminant".to_string())?
-        {
-            commands::common_capnp::result::Which::Ok(assignment) => {
-                let assignment = assignment.map_err(rpc_text)?;
-                let generation = assignment.get_generation();
-                let wire = assignment.get_desired_vms().map_err(rpc_text)?;
-                let mut specs = Vec::new();
-                for spec in wire {
-                    let id = text(spec.get_id().map_err(rpc_text)?)?;
-                    let target = text(spec.get_target_worker().map_err(rpc_text)?)?;
-                    // Response specs are branded any_pointer (generated
-                    // code); convert back to the backend struct for reads.
-                    let backend: commands::ch_capnp::vm_config::Reader<'_> = spec
-                        .get_spec()
-                        .map_err(rpc_text)?
-                        .get_as()
-                        .map_err(rpc_text)?;
-                    let kernel = text(
-                        backend
-                            .get_payload()
-                            .map_err(rpc_text)?
-                            .get_kernel()
-                            .map_err(rpc_text)?,
-                    )?;
-                    specs.push((id, target, kernel));
-                }
-                Ok((generation, specs))
-            }
-            commands::common_capnp::result::Which::Err(text) => Err(text
-                .map_err(rpc_text)?
-                .to_str()
-                .map_err(rpc_text)?
-                .to_owned()),
-        }
-    }
-
-    async fn push_heartbeat<T>(
-        client: &commands::master_capnp::master::Client<T>,
-        worker: &str,
-        observed_generation: u64,
-        vm_ids: &[&str],
-    ) -> Result<(), String>
+    /// Each VM of the cluster status as (id, worker, status).
+    async fn cluster_vms<T>(client: &master::Client<T>) -> Vec<(String, String, String)>
     where
         T: capnp::traits::Owned + Unpin + 'static,
     {
-        let mut request = client.push_data_request();
-        {
-            let mut params = request.get();
-            params.set_worker_id(worker);
-            params.set_observed_generation(observed_generation);
-            {
-                let count = u32::try_from(vm_ids.len()).unwrap_or(u32::MAX);
-                let mut vms = params.reborrow().init_running_vms(count);
-                for (index, id) in vm_ids.iter().enumerate() {
-                    let index = u32::try_from(index).unwrap_or(u32::MAX);
-                    let mut vm = vms.reborrow().get(index);
-                    vm.set_id(id);
-                    vm.set_content_hash("hash-a");
-                    vm.set_status("running");
-                    vm.set_uptime(7);
-                    let mut vm_metrics = vm.reborrow().init_metrics();
-                    vm_metrics.set_cpu_usage(0.5);
-                    vm_metrics.set_memory_usage(8);
-                    vm_metrics.set_network_rx_bytes(1);
-                    vm_metrics.set_network_tx_bytes(2);
-                }
-            }
-            {
-                let mut metrics = params.reborrow().init_metrics();
-                metrics.set_available_cpu(0.5);
-                metrics.set_available_memory(1024);
-                metrics.set_disk_usage(2048);
-                metrics.set_uptime(9);
-            }
+        let response = client
+            .get_cluster_status_request()
+            .send()
+            .promise
+            .await
+            .expect("status rpc");
+        let status = response.get().unwrap().get_status().unwrap();
+        status
+            .get_vms()
+            .unwrap()
+            .iter()
+            .map(|vm| {
+                (
+                    vm.get_id().unwrap().to_string().unwrap(),
+                    vm.get_worker_id().unwrap().to_string().unwrap(),
+                    vm.get_status().unwrap().to_string().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// A heartbeat from `worker` running `ids`, unlabelled.
+    async fn beat<T>(client: &master::Client<T>, worker: &str, ids: &[&str]) -> Result<(), String>
+    where
+        T: capnp::traits::Owned + Unpin + 'static,
+    {
+        let mut request = client.heartbeat_request();
+        let mut heartbeat = request.get().init_heartbeat();
+        heartbeat.set_worker_id(worker);
+        let mut vms = heartbeat.init_vms(u32::try_from(ids.len()).unwrap());
+        for (index, id) in (0..).zip(ids) {
+            let mut vm = vms.reborrow().get(index);
+            vm.set_id(id);
+            vm.set_state(commands::common_capnp::VmState::Running);
         }
         let response = request.send().promise.await.map_err(rpc_text)?;
         decode_empty(
@@ -1274,50 +1141,20 @@ mod tests {
                     .expect_err("unknown target must fail");
                 assert!(err.contains("undeclared worker"), "unexpected error: {err}");
 
-                // Polls return semantically equal specs per worker.
-                let (generation, specs) = assignment_ch(&client, "w1", 0).await.expect("w1 poll");
-                assert_eq!(generation, 1);
+                // Each VM is wanted on its target, pending until reported.
+                let pending = |id: &str, worker: &str| {
+                    (id.to_string(), worker.to_string(), "pending".to_string())
+                };
                 assert_eq!(
-                    specs,
-                    vec![(
-                        "vm-a".to_string(),
-                        "w1".to_string(),
-                        "vmlinux-a".to_string()
-                    )]
+                    cluster_vms(&client).await,
+                    vec![pending("vm-a", "w1"), pending("vm-b", "w2")]
                 );
-                let (generation, specs) = assignment_ch(&client, "w2", 0).await.expect("w2 poll");
-                assert_eq!(generation, 1);
-                assert_eq!(
-                    specs,
-                    vec![(
-                        "vm-b".to_string(),
-                        "w2".to_string(),
-                        "vmlinux-b".to_string()
-                    )]
-                );
-                let (generation, specs) = assignment_ch(&client, "ghost", 0)
-                    .await
-                    .expect("ghost poll");
-                assert_eq!(generation, 1);
-                assert!(specs.is_empty(), "{specs:?}");
 
                 // Republishing replaces wholesale: vm-a moves to w2.
                 publish_ch(&client, "def", 2, &[("vm-a", "w2", "vmlinux-a")])
                     .await
                     .expect("republish");
-                let (generation, specs) = assignment_ch(&client, "w1", 1).await.expect("w1 repoll");
-                assert_eq!(generation, 2);
-                assert!(specs.is_empty(), "{specs:?}");
-                let (generation, specs) = assignment_ch(&client, "w2", 1).await.expect("w2 repoll");
-                assert_eq!(generation, 2);
-                assert_eq!(
-                    specs,
-                    vec![(
-                        "vm-a".to_string(),
-                        "w2".to_string(),
-                        "vmlinux-a".to_string()
-                    )]
-                );
+                assert_eq!(cluster_vms(&client).await, vec![pending("vm-a", "w2")]);
 
                 // Stale generations are rejected; the active one stands.
                 let err = publish_ch(&client, "abc", 1, &[])
@@ -1325,12 +1162,10 @@ mod tests {
                     .expect_err("stale publish must fail");
                 assert!(err.contains("stale"), "unexpected error: {err}");
 
-                push_heartbeat(&client, "w2", 2, &["vm-a"])
-                    .await
-                    .expect("push");
+                beat(&client, "w2", &["vm-a"]).await.expect("heartbeat");
 
                 // Blank running-vm ids fail loudly instead of poisoning keys.
-                let err = push_heartbeat(&client, "w2", 2, &[""])
+                let err = beat(&client, "w2", &[""])
                     .await
                     .expect_err("blank vm id must fail");
                 assert!(err.contains("vm key"), "unexpected error: {err}");

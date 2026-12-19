@@ -16,18 +16,18 @@ use super::{
     metrics::{HostSample, VmSample},
     registry::{DeclaredWorker, WorkerId},
     scheduler::ScheduleError,
-    store::{DesiredEntry, Generation, VmKey, WorkerAssignment},
+    store::{DesiredEntry, Generation, VmKey},
 };
 
-/// Heartbeat report from one worker, already mapped from the wire `pushData`
-/// payload by the server (T04).
+/// One heartbeat from a worker: what runs, from its `heartbeat`, with the
+/// counters, health and IPs the control plane pulled back (`metrics`,
+/// `inventory`), mapped by the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ObservedReport {
     worker_id: WorkerId,
-    observed_generation: u64,
     running: Vec<VmKey>,
     healthy: bool,
-    /// Each VM's status, IP and counters (empty from old workers).
+    /// Each VM's status, IP and counters (no counters when the pull failed).
     vms: Vec<VmSample>,
     /// The worker's host.
     host: HostSample,
@@ -36,15 +36,9 @@ pub struct ObservedReport {
 impl ObservedReport {
     /// Builds a heartbeat report for `worker_id`.
     #[must_use]
-    pub fn new(
-        worker_id: WorkerId,
-        observed_generation: u64,
-        running: Vec<VmKey>,
-        healthy: bool,
-    ) -> Self {
+    pub fn new(worker_id: WorkerId, running: Vec<VmKey>, healthy: bool) -> Self {
         Self {
             worker_id,
-            observed_generation,
             running,
             healthy,
             vms: Vec::new(),
@@ -76,12 +70,6 @@ impl ObservedReport {
     #[must_use]
     pub fn worker_id(&self) -> &WorkerId {
         &self.worker_id
-    }
-
-    /// Returns the generation the worker had applied at heartbeat time.
-    #[must_use]
-    pub fn observed_generation(&self) -> u64 {
-        self.observed_generation
     }
 
     /// Borrows the worker-reported running VM keys.
@@ -310,18 +298,6 @@ pub enum NodeEvent {
         /// Desired VMs pinned to explicit target workers.
         entries: Vec<DesiredEntry>,
     },
-    /// A worker polls for its assignment slice.
-    GetAssignment {
-        /// Polling worker id.
-        worker_id: WorkerId,
-        /// Last generation the worker applied.
-        last_seen_generation: u64,
-    },
-    /// A worker reports observed state.
-    PushData {
-        /// Mapped heartbeat report.
-        report: ObservedReport,
-    },
     /// A CLI client requests the cluster snapshot.
     GetClusterStatus,
     /// A CLI client requests one worker's snapshot.
@@ -337,13 +313,16 @@ pub enum NodeEvent {
         /// The registration message.
         registration: Vec<u8>,
     },
-    /// A worker's runtime status (schema 3): its `Common.Heartbeat`, already
-    /// read by `deployment::Status::read`, as one serialized message.
+    /// A worker's runtime status: its `Common.Heartbeat`, already read by
+    /// `deployment::Status::read`, as one serialized message, and the same
+    /// heartbeat mapped with what was pulled back, for liveness and history.
     Heartbeat {
         /// Reporting worker id.
         worker_id: WorkerId,
         /// The heartbeat message.
         heartbeat: Vec<u8>,
+        /// The mapped report.
+        report: ObservedReport,
     },
     /// A config reload replaces the declared worker inventory.
     Redeclare {
@@ -357,10 +336,6 @@ pub enum NodeEvent {
 pub enum NodeReply {
     /// New active generation after a publish.
     Published(Generation),
-    /// Assignment slice for the polling worker.
-    Assignment(WorkerAssignment),
-    /// Heartbeat merged (always succeeds; unknown workers are ignored).
-    Observed,
     /// Cluster-wide snapshot.
     Cluster(ClusterSnapshot),
     /// One worker's view, or `None` when undeclared.

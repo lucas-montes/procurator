@@ -37,18 +37,6 @@ struct Route {
   port @2 :UInt16;
 }
 
-# Running VM observed on a worker
-struct RunningVm {
-  id @0 :Text;
-  contentHash @1 :Text;             # Hash of running image
-  status @2 :Text;                  # "running", "stopping", "failed", "restarting"
-  uptime @3 :UInt64;                # Seconds
-  metrics @4 :VmMetrics;
-  ip @5 :Text;                      # Guest IP on the worker's bridge
-  health @6 :List(ServiceHealth);   # Each checked service, as last reported
-  requests @7 :List(EndpointStats); # Through the worker's proxy
-}
-
 struct VmMetrics {
   cpuUsage @0 :Float32;             # 0.0 - 1.0 (as fraction of available)
   memoryUsage @1 :UInt64;           # Bytes
@@ -74,11 +62,10 @@ struct WorkerMetrics {
 struct WorkerStatus {
   id @0 :Text;
   healthy @1 :Bool;                 # Last heartbeat within threshold?
-  generation @2 :UInt64;            # Highest generation worker has seen
-  runningVms @3 :UInt32;            # Count of running VMs
-  availableResources @4 :Resources;
-  metrics @5 :WorkerMetrics;
-  upToDate @6 :Bool;                # Runs exactly the active generation's VMs?
+  runningVms @2 :UInt32;            # Count of running VMs
+  availableResources @3 :Resources;
+  metrics @4 :WorkerMetrics;
+  upToDate @5 :Bool;                # Runs exactly the active generation's VMs?
 }
 
 struct VmStatus {
@@ -107,11 +94,6 @@ struct Generation {
 struct Resources {
   cpu @0 :Float32;
   memoryBytes @1 :UInt64;
-}
-
-struct Assignment(BackendConfig) {
-  generation @0 :UInt64;        # Current master generation
-  desiredVms @1 :List(VmSpec(BackendConfig));  # Full specs for this worker's VMs
 }
 
 struct ClusterStatus {
@@ -337,4 +319,5 @@ struct VmSample {
   metrics @2 :VmMetrics;
   health @3 :List(ServiceHealth);
   requests @4 :List(EndpointStats);
+  uptime @5 :UInt64;                # Seconds since the VM started
 }

@@ -1,4 +1,3 @@
-use crate::pull::AppliedGeneration;
 use crate::vmm::Handle;
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::num::NonZeroU64;
@@ -23,13 +22,6 @@ impl<F: Factory> CreateCommand<F> {
     pub fn id(&self) -> &str {
         &self.id
     }
-
-    /// Splits the command into its handle and id so pull reconciliation
-    /// (T05) can re-key factory-built commands to desired keys. The
-    /// supervisor path is unaffected.
-    pub fn into_parts(self) -> (F::VmHandle, String) {
-        (self.handle, self.id)
-    }
 }
 
 pub enum Command<F: Factory> {
@@ -41,18 +33,11 @@ pub enum Command<F: Factory> {
 pub struct Supervisor<F: Factory> {
     state: Registry<F, Writer>,
     rx: Receiver<Command<F>>,
-    /// Forgotten when a VM fails, so the next poll fetches the whole
-    /// assignment and the reconciler recreates the VM.
-    applied: AppliedGeneration,
 }
 
 impl<F: Factory> Supervisor<F> {
-    pub fn new(
-        state: Registry<F, Writer>,
-        rx: Receiver<Command<F>>,
-        applied: AppliedGeneration,
-    ) -> Self {
-        Self { state, rx, applied }
+    pub fn new(state: Registry<F, Writer>, rx: Receiver<Command<F>>) -> Self {
+        Self { state, rx }
     }
 
     pub async fn run(mut self, health_tick_millis: NonZeroU64) {
@@ -153,9 +138,6 @@ impl<F: Factory> Supervisor<F> {
         }
         drop(futs);
         drop(guard);
-        if failed.is_empty() {
-            return;
-        }
         for (id, err) in failed {
             tracing::warn!(
                 log.schema = 1_u64,
@@ -163,13 +145,10 @@ impl<F: Factory> Supervisor<F> {
                 change = "vm_failed",
                 vm = %id,
                 msg.reason = %err,
-                "VM failed; it will be recreated"
+                "VM failed; dropped until the control plane recreates it"
             );
             self.handle_delete(id).await;
         }
-        // Why: same-generation polls skip the reconciler; forgetting the
-        // generation makes the next poll recreate what is gone.
-        self.applied.forget();
     }
 }
 
@@ -178,12 +157,11 @@ mod tests {
     use tokio::sync::mpsc;
 
     use super::Supervisor;
-    use crate::pull::AppliedGeneration;
     use crate::test_support::{FakeFactory, FakeHandle, TempDb};
     use crate::vmm::registry::Registry;
 
     #[tokio::test]
-    async fn a_failed_vm_is_dropped_and_the_generation_forgotten() {
+    async fn a_failed_vm_is_dropped_and_a_healthy_one_stays() {
         let (db, _guard) = TempDb::create("supervisor").await;
         let (reader, mut writer) = Registry::<FakeFactory, _>::new(db).split();
         writer
@@ -192,10 +170,8 @@ mod tests {
         writer
             .insert(String::from("db"), FakeHandle::failing())
             .await;
-        let applied = AppliedGeneration::new();
-        applied.set(3);
         let (_tx, rx) = mpsc::channel(1);
-        let mut supervisor = Supervisor::new(writer, rx, applied.clone());
+        let mut supervisor = Supervisor::new(writer, rx);
 
         supervisor.check_health().await;
 
@@ -205,23 +181,5 @@ mod tests {
             ["web"],
             "the failed VM is gone, the healthy one stays"
         );
-        assert_eq!(applied.get(), None, "the next poll reconciles again");
-    }
-
-    #[tokio::test]
-    async fn healthy_vms_keep_the_generation() {
-        let (db, _guard) = TempDb::create("supervisor").await;
-        let (_reader, mut writer) = Registry::<FakeFactory, _>::new(db).split();
-        writer
-            .insert(String::from("web"), FakeHandle::healthy())
-            .await;
-        let applied = AppliedGeneration::new();
-        applied.set(3);
-        let (_tx, rx) = mpsc::channel(1);
-        let mut supervisor = Supervisor::new(writer, rx, applied.clone());
-
-        supervisor.check_health().await;
-
-        assert_eq!(applied.get(), Some(3));
     }
 }

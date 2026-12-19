@@ -4,10 +4,10 @@
 
 Shared Cap'n Proto schema definitions and generated Rust code for all inter-service communication. Four schema files define the protocol:
 
-- **`common.capnp`** — Shared data types: `VmSpec`, `WorkerStatus`, `VmMetrics`, `ClusterStatus`, `Assignment`; schema 3: `Command`, `CommandResult`, `Registration`, `Heartbeat`, `Inventory`, `MetricsBatch` (spec: `context/specs/deployment-schema.md`)
-- **`worker.capnp`** — Worker interface: `read`, `listVms`, `createVm`, `deleteVm`, `pauseVm`, `resumeVm`, `snapshotVm`, `backupDisk`, `readLogs`; schema 3: `execute(Command)`, `inventory`, `metrics`
-- **`master.capnp`** — Control plane interface: `publishState`, `getAssignment`, `pushData`, `getClusterStatus`, `getWorker`, history reads; schema 3: `register` (with the worker's capability), `heartbeat`
-- **`ch.capnp`** — Cloud Hypervisor `VmConfig` (`CpusConfig`, `MemoryConfig`, `PayloadConfig`, `DiskConfig`, `NetConfig`, `ConsoleConfig`); the concrete `BackendConfig` that parameterizes `VmSpec`/`Assignment`/`Worker` in the schemas above
+- **`common.capnp`** — Shared data types: `VmSpec`, `WorkerStatus`, `VmMetrics`, `WorkerMetrics`, `ClusterStatus`; schema 3: `Command`, `CommandResult`, `Registration`, `Heartbeat`, `Inventory`, `MetricsBatch` (spec: `context/specs/deployment-schema.md`)
+- **`worker.capnp`** — Worker interface: `read`, `listVms`, `createVm`, `deleteVm`, `pauseVm`, `resumeVm`, `readLogs`; called back by the control plane: `execute(Command)`, `inventory`, `metrics`
+- **`master.capnp`** — Control plane interface: `publishState`, `register` (with the worker's capability), `heartbeat`, `getClusterStatus`, `getWorker`, history reads
+- **`ch.capnp`** — Cloud Hypervisor `VmConfig` (`CpusConfig`, `MemoryConfig`, `PayloadConfig`, `DiskConfig`, `NetConfig`, `ConsoleConfig`); the concrete `BackendConfig` that parameterizes `VmSpec`/`Command`/`Worker` in the schemas above
 
 ## Why
 

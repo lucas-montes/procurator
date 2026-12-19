@@ -90,17 +90,10 @@ Log convention:
   separate plan.
 - CH `vmm` lines carry the factory-minted VM id, not the desired key: the map
   draws them on the machine's VMM anchor, the VM page doesn't list them.
-- Worker heartbeat wire metrics stay zero; real metrics only go to state
-  lines.
 - No auth/TLS on the console (loopback by default) or on journal-gatewayd.
-- **Unrelated bug found, not fixed:** after a control-plane restart a worker
-  can delete all its VMs. `InMemoryAssignmentStore::assignment_for`
-  (`control_plane/src/store.rs`) answers `last_seen >= active` with an empty
-  VM list, and the worker (`worker/src/pull.rs`) reconciles whenever the
-  generation differs. Needs its own fix plan.
 
 ## Overview, placement, VM origin (2026-12-01)
-- **Needs attention** (overview): machines silent or never seen, machines behind the generation, and every VM not `running` (`missing`, `failed`, `orphan`…), longest first, with time in state.
-- **Placement** (`/placement`, replaces Units): per machine, its generation and each VM with state, time in state, desired, IP, CPU, memory.
+- **Needs attention** (overview): machines silent or never seen, and every VM not `running` (`missing`, `failed`, `orphan`…), longest first, with time in state.
+- **Placement** (`/placement`, replaces Units): per machine, whether it is up to date (every desired VM running, nothing else) and each VM with state, time in state, desired, IP, CPU, memory.
 - **VM page:** "For" (time in state) and "Deployed by" (repo, run, commit), linked to repohub's `/-/repos/{owner}/{repo}/runs/{run}` when `repohub_url` is set (console TOML; NixOS `repohubUrl`).
 - **Model:** the `cluster` state line carries `repo` and `run` (`../specs/log-events.md`); each VM keeps when its status changed, each desired key when it became desired (`state_age_s` in the snapshot).

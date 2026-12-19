@@ -129,11 +129,10 @@ pub async fn run(
 async fn read(client: worker::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.read_request().send().promise.await?;
     let data = response.get()?.get_data()?;
-    let mut table = Table::new(&["id", "healthy", "generation", "running_vms", "up_to_date"]);
+    let mut table = Table::new(&["id", "healthy", "running_vms", "up_to_date"]);
     table.row(vec![
         rpc::text(data.get_id()?)?,
         data.get_healthy().to_string(),
-        data.get_generation().to_string(),
         data.get_running_vms().to_string(),
         data.get_up_to_date().to_string(),
     ]);

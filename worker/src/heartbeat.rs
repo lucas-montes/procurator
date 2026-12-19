@@ -1,46 +1,66 @@
-//! Worker heartbeat reporter: periodic `pushData` from registry contents.
+//! Worker heartbeat: every interval, the runtime status (`heartbeat`) on the
+//! connection the worker opens, after `register` handed over its capability.
+//! Each VM is `running` or `failed` from `health()`. Samples (host, VM
+//! counters, health results, proxy counters) are not sent here: the control
+//! plane pulls them with `metrics` (deployment pipeline P8).
 //!
-//! Mapping mirrors the `listVms`/`read` RPC shaping exactly: per-VM status is
-//! `running`/`failed` from `health()`, worker health is the conjunction, and
-//! everything the worker does not track is zero-filled like `read()` does:
-//! `contentHash` is `""`, uptimes are `0`, and all resource/metric fields are
-//! `0`. The observed generation comes from the poll loop's shared cell (0
-//! until the first poll lands — liveness first, the control plane correctly
-//! counts such workers as not-up-to-date).
-//!
-//! Like the poll loop this is thread-local (capability clients are not
-//! `Send`), so [`PushClient`] carries no `Send`/`Sync` bounds.
+//! Thread-local like the RPC server (capability clients are not `Send`), so
+//! [`PushClient`] carries no `Send`/`Sync` bounds.
 
-use std::time::Duration;
+use std::{net::SocketAddr, time::Duration};
 
 use tokio::time::sleep;
 
 use super::{
-    guest::{EndpointStats, ServiceHealth},
     metrics,
-    metrics::HostStats,
     msglog::{Endpoint, Msg},
-    pull::{AppliedGeneration, PollConfig, RpcPullClient, TransportLost, backoff_delay},
     server::Server,
     session,
-    vmm::{Factory, Handle, Reader, Registry, VmStats},
+    vmm::{Factory, Handle, Reader, Registry},
 };
 
-/// One running VM as observed locally.
+/// Upper bound for backoff between retries.
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Who this worker is, where the control plane is, and how often to beat.
+#[derive(Debug, Clone)]
+pub struct HeartbeatConfig {
+    /// This worker's id, as the control plane declares it.
+    worker_id: String,
+    /// Control-plane address the worker dials.
+    master_addr: SocketAddr,
+    /// Interval between heartbeats.
+    interval: Duration,
+}
+
+impl HeartbeatConfig {
+    #[must_use]
+    pub fn new(worker_id: String, master_addr: SocketAddr, interval: Duration) -> Self {
+        Self {
+            worker_id,
+            master_addr,
+            interval,
+        }
+    }
+    #[must_use]
+    pub fn worker_id(&self) -> &str {
+        &self.worker_id
+    }
+    #[must_use]
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+}
+
+/// One VM as observed locally.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunningVmView {
     /// Registry id.
     id: String,
     /// Whether its last health check passed.
     healthy: bool,
-    /// Guest IP on the bridge.
+    /// Guest IP on the bridge, for the inventory version.
     ip: String,
-    /// Uptime and cumulative counters.
-    stats: VmStats,
-    /// Each checked service's last result, from the guest.
-    health: Vec<ServiceHealth>,
-    /// The proxy's counters per path.
-    requests: Vec<(String, EndpointStats)>,
 }
 
 impl RunningVmView {
@@ -56,33 +76,15 @@ impl RunningVmView {
     pub fn ip(&self) -> &str {
         &self.ip
     }
-    #[must_use]
-    pub fn stats(&self) -> &VmStats {
-        &self.stats
-    }
-    #[must_use]
-    pub fn health(&self) -> &[ServiceHealth] {
-        &self.health
-    }
-    #[must_use]
-    pub fn requests(&self) -> &[(String, EndpointStats)] {
-        &self.requests
-    }
 }
 
-/// Heartbeat payload pushed to the control plane.
-#[derive(Debug, Clone, PartialEq)]
+/// One heartbeat: this worker and its VMs.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeartbeatReport {
     /// This worker's id.
     worker_id: String,
-    /// Last generation the poll loop applied (0 when none yet).
-    observed_generation: u64,
     /// Currently registered VMs, sorted by id for stable payloads.
     running: Vec<RunningVmView>,
-    /// Conjunction of all VM health checks.
-    healthy: bool,
-    /// The host's memory, load and CPUs.
-    host: HostStats,
 }
 
 impl HeartbeatReport {
@@ -94,23 +96,15 @@ impl HeartbeatReport {
     pub fn running(&self) -> &[RunningVmView] {
         &self.running
     }
-    #[must_use]
-    pub fn observed_generation(&self) -> u64 {
-        self.observed_generation
-    }
-    #[must_use]
-    pub fn host(&self) -> &HostStats {
-        &self.host
-    }
 }
 
-/// Push failures: broken transport (redial) vs server rejection (back off,
-/// keep the connection).
+/// Call failures: broken transport (redial) vs refusal (back off, keep the
+/// connection).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PushError {
     /// Dial, framing, or connection loss.
     Transport(String),
-    /// The node rejected the heartbeat (mapped from the `Result` union).
+    /// The control plane refused (mapped from the `Result` union).
     Rejected(String),
 }
 
@@ -125,56 +119,54 @@ impl std::fmt::Display for PushError {
 
 impl std::error::Error for PushError {}
 
-/// Heartbeat sink pushed by [`heartbeat_loop`]. Mocked in tests; the
-/// production impl is [`RpcPullClient`] (see `pull.rs`).
+/// Heartbeat sink of [`heartbeat_loop`]. Mocked in tests; the production
+/// impl is the `Master` client (`session.rs`).
 pub trait PushClient {
-    /// Pushes one heartbeat report.
+    /// Sends one heartbeat.
     ///
     /// # Errors
     ///
-    /// Returns [`PushError`] on transport loss or server rejection.
+    /// Returns [`PushError`] on transport loss or refusal.
     fn push(&self, report: &HeartbeatReport) -> impl Future<Output = Result<(), PushError>>;
 }
 
-/// Builds a heartbeat report from current registry contents.
+/// Signal returned when the connection is lost (the caller redials).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TransportLost;
+
+/// Exponential backoff from `base`, capped at [`MAX_BACKOFF`].
+fn backoff_delay(failures: u32, base: Duration) -> Duration {
+    base.saturating_mul(1_u32 << failures.min(5))
+        .min(MAX_BACKOFF)
+}
+
+/// Builds a heartbeat from current registry contents.
 async fn build_report<F: Factory>(
     worker_id: &str,
-    applied: Option<u64>,
     registry: &Registry<F, Reader>,
 ) -> HeartbeatReport {
     let guard = registry.get().await;
     let mut running = Vec::with_capacity(guard.len());
-    let mut healthy = true;
     for (id, handle) in guard.iter() {
-        let vm_healthy = handle.health().await.is_ok();
-        healthy = healthy && vm_healthy;
         running.push(RunningVmView {
             id: id.clone(),
-            healthy: vm_healthy,
+            healthy: handle.health().await.is_ok(),
             ip: handle.ip().to_owned(),
-            stats: handle.stats().await,
-            health: handle.service_health(),
-            requests: handle.requests(),
         });
     }
     running.sort_by(|left, right| left.id.cmp(&right.id));
     HeartbeatReport {
         worker_id: worker_id.to_owned(),
-        observed_generation: applied.unwrap_or(0),
         running,
-        healthy,
-        host: metrics::host().await,
     }
 }
 
-/// Pushes heartbeats until the connection breaks: builds from the registry,
-/// sends, and backs off on rejections. A missed control plane never crashes
-/// anything — errors stay inside this loop.
+/// Sends heartbeats until the connection breaks, backing off on refusals.
+/// A missed control plane never crashes anything: errors stay in this loop.
 async fn heartbeat_loop<S, F>(
     sink: &S,
     worker_id: &str,
     interval: Duration,
-    applied: &AppliedGeneration,
     registry: &Registry<F, Reader>,
 ) -> TransportLost
 where
@@ -183,12 +175,12 @@ where
 {
     let mut failures: u32 = 0;
     loop {
-        let report = build_report(worker_id, applied.get(), registry).await;
+        let report = build_report(worker_id, registry).await;
         // The control plane logs every heartbeat it receives; this side only
         // logs the ones lost in transport.
         let mut msg = Msg::start(
             "heartbeat",
-            "pushData",
+            "heartbeat",
             Endpoint::Myself,
             Endpoint::ControlPlane,
         )
@@ -199,9 +191,8 @@ where
                 failures = 0;
                 tracing::debug!(
                     worker = worker_id,
-                    generation = report.observed_generation,
                     vms = report.running.len(),
-                    "Heartbeat pushed"
+                    "Heartbeat sent"
                 );
             }
             Err(PushError::Rejected(message)) => {
@@ -228,16 +219,15 @@ where
 pub async fn run_state_log_loop<F: Factory>(
     worker_id: String,
     interval: Duration,
-    applied: AppliedGeneration,
     registry: Registry<F, Reader>,
 ) {
     loop {
-        log_state(&worker_id, applied.get().unwrap_or(0), &registry).await;
+        log_state(&worker_id, &registry).await;
         sleep(interval).await;
     }
 }
 
-async fn log_state<F: Factory>(worker_id: &str, generation: u64, registry: &Registry<F, Reader>) {
+async fn log_state<F: Factory>(worker_id: &str, registry: &Registry<F, Reader>) {
     let host = metrics::host().await;
     let guard = registry.get().await;
     tracing::info!(
@@ -245,7 +235,6 @@ async fn log_state<F: Factory>(worker_id: &str, generation: u64, registry: &Regi
         log.event = "state",
         scope = "worker",
         worker = worker_id,
-        generation,
         count = u64::try_from(guard.len()).unwrap_or(u64::MAX),
         host.mem_total = host.mem_total(),
         host.mem_available = host.mem_available(),
@@ -286,12 +275,10 @@ async fn log_state<F: Factory>(worker_id: &str, generation: u64, registry: &Regi
 /// after dial failures and pausing one interval after transport breaks.
 ///
 /// Each connection starts with `register`, which hands over `server` as this
-/// worker's capability (schema 3); a refusal is logged and the heartbeats
-/// go on.
+/// worker's capability; a refusal is logged and the heartbeats go on.
 pub async fn run_heartbeat_loop<F>(
-    config: PollConfig,
+    config: HeartbeatConfig,
     registry: Registry<F, Reader>,
-    applied: AppliedGeneration,
     server: Server<F>,
 ) where
     F: Factory,
@@ -299,25 +286,18 @@ pub async fn run_heartbeat_loop<F>(
 {
     let mut failures: u32 = 0;
     loop {
-        match RpcPullClient::<F::BackendConfig>::connect(config.master_addr()).await {
-            Ok(client) => {
+        match session::connect::<F::BackendConfig>(config.master_addr).await {
+            Ok(master) => {
                 failures = 0;
                 let capability = capnp_rpc::new_client(server.clone());
                 let host = metrics::host().await;
                 if let Err(error) =
-                    session::register(client.master(), config.worker_id(), capability, &host).await
+                    session::register(&master, config.worker_id(), capability, &host).await
                 {
                     tracing::warn!(worker = config.worker_id(), %error, "Registration failed");
                 }
-                heartbeat_loop(
-                    &client,
-                    config.worker_id(),
-                    config.heartbeat_interval(),
-                    &applied,
-                    &registry,
-                )
-                .await;
-                sleep(config.heartbeat_interval()).await;
+                heartbeat_loop(&master, config.worker_id(), config.interval(), &registry).await;
+                sleep(config.interval()).await;
             }
             Err(err) => {
                 Msg::start(
@@ -330,12 +310,12 @@ pub async fn run_heartbeat_loop<F>(
                 .error(&err);
                 failures += 1;
                 tracing::warn!(
-                    master = %config.master_addr(),
+                    master = %config.master_addr,
                     %err,
                     failures,
                     "Master unreachable"
                 );
-                sleep(backoff_delay(failures, config.heartbeat_interval())).await;
+                sleep(backoff_delay(failures, config.interval())).await;
             }
         }
     }
@@ -354,9 +334,11 @@ mod tests {
     use futures::AsyncReadExt;
     use tokio_util::compat::TokioAsyncReadCompatExt;
 
-    use super::{HeartbeatReport, PushClient, PushError, build_report, heartbeat_loop};
+    use super::{
+        HeartbeatConfig, HeartbeatReport, PushClient, PushError, TransportLost, build_report,
+        heartbeat_loop,
+    };
     use crate::{
-        pull::AppliedGeneration,
         test_support::{FakeFactory, FakeHandle, TempDb},
         vmm::{Reader, Registry, Writer},
     };
@@ -413,12 +395,8 @@ mod tests {
     async fn build_report_shapes_registry_contents() {
         let (reader, _db) = test_registry(&[("ok-vm", true), ("bad-vm", false)]).await;
 
-        let applied = AppliedGeneration::new();
-        applied.set(9);
-        let report = build_report::<FakeFactory>("w1", applied.get(), &reader).await;
+        let report = build_report::<FakeFactory>("w1", &reader).await;
         assert_eq!(report.worker_id, "w1");
-        assert_eq!(report.observed_generation, 9);
-        assert!(!report.healthy);
         assert_eq!(
             report
                 .running
@@ -427,17 +405,11 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("bad-vm", false), ("ok-vm", true)]
         );
-
-        let fresh =
-            build_report::<FakeFactory>("w1", AppliedGeneration::new().get(), &reader).await;
-        assert_eq!(fresh.observed_generation, 0);
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn heartbeat_loop_retries_then_succeeds() {
         let (reader, _db) = test_registry(&[("vm-a", true)]).await;
-        let applied = AppliedGeneration::new();
-        applied.set(3);
         let sink = MockSink::scripted(vec![
             Err(PushError::Rejected("busy-1".to_string())),
             Err(PushError::Rejected("busy-2".to_string())),
@@ -447,7 +419,7 @@ mod tests {
         // Rejections back off and retry; the loop itself never returns.
         let outcome = tokio::time::timeout(
             Duration::from_millis(300),
-            heartbeat_loop(&sink, "w1", Duration::from_millis(5), &applied, &reader),
+            heartbeat_loop(&sink, "w1", Duration::from_millis(5), &reader),
         )
         .await;
         assert!(outcome.is_err(), "loop must not return on its own");
@@ -455,125 +427,44 @@ mod tests {
         let pushes = sink.pushes();
         assert!(pushes.len() >= 3, "unexpected pushes: {pushes:?}");
         assert!(
-            pushes
-                .iter()
-                .all(|push| push.observed_generation == 3 && push.running.len() == 1),
+            pushes.iter().all(|push| push.running.len() == 1),
             "unexpected pushes: {pushes:?}"
         );
-        let delivered = pushes.last().expect("at least one push");
-        assert_eq!(delivered.worker_id, "w1");
-        assert!(delivered.healthy);
+        assert_eq!(pushes.last().expect("a push").worker_id, "w1");
     }
 
     #[tokio::test(flavor = "current_thread")]
     async fn heartbeat_loop_returns_on_transport_loss() {
-        use crate::pull::TransportLost;
-
         let (reader, _db) = test_registry(&[("vm-a", true)]).await;
-        let applied = AppliedGeneration::new();
         let sink = MockSink::scripted(vec![Err(PushError::Transport("down".to_string()))]);
 
-        let result = heartbeat_loop(&sink, "w1", Duration::from_millis(5), &applied, &reader).await;
+        let result = heartbeat_loop(&sink, "w1", Duration::from_millis(5), &reader).await;
         assert_eq!(result, TransportLost);
         assert_eq!(sink.pushes().len(), 1);
     }
 
-    #[derive(Clone, Default)]
-    struct CapturedPush {
-        worker_id: String,
-        generation: u64,
-        vms: Vec<(String, String)>,
-    }
-
-    /// One schema 3 heartbeat: each VM by id, and whether it runs.
+    /// One heartbeat as the control plane received it: each VM by id, and
+    /// whether it runs.
     #[derive(Debug, PartialEq, Eq)]
     struct CapturedBeat {
+        worker_id: String,
         vms: Vec<(String, bool)>,
     }
 
+    /// Answers `heartbeat` only; every other call is unimplemented.
     #[derive(Clone)]
     struct StubMaster {
-        pushes: Arc<Mutex<Vec<CapturedPush>>>,
         reject: Arc<Mutex<Option<String>>>,
         beats: Arc<Mutex<Vec<CapturedBeat>>>,
     }
 
+    fn text(reader: capnp::Result<capnp::text::Reader<'_>>) -> capnp::Result<String> {
+        reader?
+            .to_string()
+            .map_err(|err| capnp::Error::failed(format!("utf-8: {err}")))
+    }
+
     impl commands::master_capnp::master::Server<capnp::any_pointer::Owned> for StubMaster {
-        fn publish_state(
-            &mut self,
-            _: commands::master_capnp::master::PublishStateParams<capnp::any_pointer::Owned>,
-            _: commands::master_capnp::master::PublishStateResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
-        fn get_assignment(
-            &mut self,
-            _: commands::master_capnp::master::GetAssignmentParams<capnp::any_pointer::Owned>,
-            _: commands::master_capnp::master::GetAssignmentResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
-        fn push_data(
-            &mut self,
-            params: commands::master_capnp::master::PushDataParams<capnp::any_pointer::Owned>,
-            mut results: commands::master_capnp::master::PushDataResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            let pushes = self.pushes.clone();
-            let reject = self.reject.clone();
-            capnp::capability::Promise::from_future(async move {
-                let params = params.get()?;
-                let worker_id = params
-                    .get_worker_id()?
-                    .to_str()
-                    .map_err(|err| capnp::Error::failed(format!("utf-8: {err}")))?
-                    .to_owned();
-                let generation = params.get_observed_generation();
-                let wire_vms = params.get_running_vms()?;
-                let mut vms = Vec::new();
-                for vm in wire_vms {
-                    vms.push((
-                        vm.get_id()?
-                            .to_str()
-                            .map_err(|err| capnp::Error::failed(format!("utf-8: {err}")))?
-                            .to_owned(),
-                        vm.get_status()?
-                            .to_str()
-                            .map_err(|err| capnp::Error::failed(format!("utf-8: {err}")))?
-                            .to_owned(),
-                    ));
-                }
-                pushes.lock().expect("pushes").push(CapturedPush {
-                    worker_id,
-                    generation,
-                    vms,
-                });
-                if let Some(message) = reject.lock().expect("reject").clone() {
-                    results.get().get_result()?.set_err(message.as_str())?;
-                } else {
-                    let _ = results.get().get_result()?.init_ok();
-                }
-                Ok(())
-            })
-        }
-
-        fn get_cluster_status(
-            &mut self,
-            _: commands::master_capnp::master::GetClusterStatusParams<capnp::any_pointer::Owned>,
-            _: commands::master_capnp::master::GetClusterStatusResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
-        fn get_worker(
-            &mut self,
-            _: commands::master_capnp::master::GetWorkerParams<capnp::any_pointer::Owned>,
-            _: commands::master_capnp::master::GetWorkerResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
         fn heartbeat(
             &mut self,
             params: commands::master_capnp::master::HeartbeatParams<capnp::any_pointer::Owned>,
@@ -582,30 +473,34 @@ mod tests {
             >,
         ) -> capnp::capability::Promise<(), capnp::Error> {
             let beats = self.beats.clone();
+            let reject = self.reject.clone();
             capnp::capability::Promise::from_future(async move {
                 let beat = params.get()?.get_heartbeat()?;
                 let mut vms = Vec::new();
                 for vm in beat.get_vms()? {
                     vms.push((
-                        vm.get_id()?
-                            .to_str()
-                            .map_err(|err| capnp::Error::failed(format!("utf-8: {err}")))?
-                            .to_owned(),
+                        text(vm.get_id())?,
                         vm.get_state()? == commands::common_capnp::VmState::Running,
                     ));
                 }
-                beats.lock().expect("beats").push(CapturedBeat { vms });
-                let _ = results.get().get_result()?.init_ok();
+                beats.lock().expect("beats").push(CapturedBeat {
+                    worker_id: text(beat.get_worker_id())?,
+                    vms,
+                });
+                if let Some(message) = reject.lock().expect("reject").as_deref() {
+                    results.get().get_result()?.set_err(message)?;
+                } else {
+                    let _ = results.get().get_result()?.init_ok();
+                }
                 Ok(())
             })
         }
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn rpc_push_roundtrip_maps_registry_shape() {
+    async fn a_heartbeat_reaches_the_control_plane_by_id_and_state() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let pushes = Arc::new(Mutex::new(Vec::new()));
                 let reject = Arc::new(Mutex::new(None));
                 let beats = Arc::new(Mutex::new(Vec::new()));
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -613,7 +508,6 @@ mod tests {
                     .expect("bind");
                 let addr = listener.local_addr().expect("addr");
                 let stub = StubMaster {
-                    pushes: pushes.clone(),
                     reject: reject.clone(),
                     beats: beats.clone(),
                 };
@@ -634,39 +528,27 @@ mod tests {
                         .expect("rpc system runs");
                 });
 
-                let client = crate::pull::RpcPullClient::<capnp::any_pointer::Owned>::connect(addr)
+                let master = crate::session::connect::<capnp::any_pointer::Owned>(addr)
                     .await
                     .expect("connect");
                 let (reader, _db) = test_registry(&[("ok-vm", true), ("bad-vm", false)]).await;
-                let report = build_report::<FakeFactory>("w1", Some(4), &reader).await;
-                PushClient::push(&client, &report)
+                let report = build_report::<FakeFactory>("w1", &reader).await;
+                PushClient::push(&master, &report)
                     .await
-                    .expect("push succeeds");
+                    .expect("heartbeat accepted");
 
-                let captured = pushes.lock().expect("pushes").clone();
-                assert_eq!(captured.len(), 1);
-                assert_eq!(captured[0].worker_id, "w1");
-                assert_eq!(captured[0].generation, 4);
-                assert_eq!(
-                    captured[0].vms,
-                    vec![
-                        ("bad-vm".to_string(), "failed".to_string()),
-                        ("ok-vm".to_string(), "running".to_string()),
-                    ]
-                );
-
-                // The schema 3 heartbeat follows the push, by id, unlabelled.
                 assert_eq!(
                     *beats.lock().expect("beats"),
                     vec![CapturedBeat {
-                        vms: vec![("bad-vm".to_string(), false), ("ok-vm".to_string(), true),]
+                        worker_id: "w1".to_string(),
+                        vms: vec![("bad-vm".to_string(), false), ("ok-vm".to_string(), true)],
                     }]
                 );
 
-                *reject.lock().expect("reject") = Some("node busy".to_string());
-                match PushClient::push(&client, &report).await {
+                *reject.lock().expect("reject") = Some("unknown worker".to_string());
+                match PushClient::push(&master, &report).await {
                     Err(PushError::Rejected(message)) => {
-                        assert!(message.contains("node busy"), "unexpected: {message}");
+                        assert!(message.contains("unknown worker"), "unexpected: {message}");
                     }
                     other => panic!("expected rejection, got {other:?}"),
                 }
@@ -675,9 +557,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn run_heartbeat_loop_pushes_without_a_master() {
+    async fn run_heartbeat_loop_backs_off_without_a_master() {
         // No control plane listens here: the loop must back off forever
-        // without crashing or pushing. A short timeout bounds the run.
+        // without crashing. A short timeout bounds the run.
         let (reader, _db) = test_registry(&[("vm-a", true)]).await;
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let server = crate::server::Server::new(
@@ -686,18 +568,15 @@ mod tests {
             tx,
             "127.0.0.1:0".parse().expect("addr"),
         );
-        let applied = AppliedGeneration::new();
         let outcome = tokio::time::timeout(
             Duration::from_millis(200),
             super::run_heartbeat_loop::<FakeFactory>(
-                crate::pull::PollConfig::new(
+                HeartbeatConfig::new(
                     "w1".to_string(),
                     "127.0.0.1:1".parse().expect("addr"),
                     Duration::from_millis(5),
-                    Duration::from_millis(5),
                 ),
                 reader,
-                applied,
                 server,
             ),
         )

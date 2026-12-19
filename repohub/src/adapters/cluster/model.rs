@@ -104,7 +104,6 @@ pub struct WorkerState {
     /// Whether it has sent a heartbeat.
     healthy: bool,
     up_to_date: bool,
-    generation: u64,
     running: u32,
     mem_total: u64,
     mem_available: u64,
@@ -119,7 +118,6 @@ impl WorkerState {
             id: text(reader.get_id())?,
             healthy: reader.get_healthy(),
             up_to_date: reader.get_up_to_date(),
-            generation: reader.get_generation(),
             running: reader.get_running_vms(),
             mem_total: metrics.get_mem_total(),
             mem_available: metrics.get_mem_available(),
@@ -141,11 +139,6 @@ impl WorkerState {
     #[must_use]
     pub fn up_to_date(&self) -> bool {
         self.up_to_date
-    }
-
-    #[must_use]
-    pub fn generation(&self) -> u64 {
-        self.generation
     }
 
     #[must_use]

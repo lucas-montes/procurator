@@ -1,21 +1,60 @@
-//! Schema 3 calls to the control plane (deployment pipeline P2): `register`,
-//! which hands over this worker's `Worker` capability on the connection the
-//! worker opened, and `heartbeat`, the runtime status. The control plane
-//! calls the capability back on that connection; the worker never listens
-//! for it.
+//! Calls on the control plane (deployment pipeline P2), over the connection
+//! the worker opens: `register`, which hands over this worker's `Worker`
+//! capability, and `heartbeat`, the runtime status. The control plane calls
+//! the capability back on that connection (`execute`, `inventory`,
+//! `metrics`); the worker never listens for it.
 //!
-//! Until T13 the worker still deploys through `getAssignment`, so its VMs
-//! come from older specs: they are reported by id, without labels or units.
+//! VMs are reported by id, without labels or units, until the worker runs
+//! schema 3 specs (T13).
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    net::SocketAddr,
+};
 
+use capnp::message::ReaderOptions;
+use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use commands::master_capnp::master;
 use commands::worker_capnp::worker;
+use futures::AsyncReadExt;
+use tokio_util::compat::TokioAsyncReadCompatExt;
 
 use super::{
-    heartbeat::{HeartbeatReport, PushError},
+    heartbeat::{HeartbeatReport, PushClient, PushError},
     metrics::HostStats,
 };
+
+/// Dials the control plane, spawning the RPC driver on the caller's
+/// `LocalSet` (the driver future is thread-local).
+///
+/// # Errors
+/// [`PushError::Transport`] when dialing fails.
+pub async fn connect<T: capnp::traits::Owned + 'static>(
+    addr: SocketAddr,
+) -> Result<master::Client<T>, PushError> {
+    let refused = |err: std::io::Error| PushError::Transport(format!("dial {addr}: {err}"));
+    let stream = tokio::net::TcpStream::connect(addr)
+        .await
+        .map_err(refused)?;
+    stream.set_nodelay(true).map_err(refused)?;
+    let (reader, writer) = TokioAsyncReadCompatExt::compat(stream).split();
+    let network = twoparty::VatNetwork::new(
+        futures::io::BufReader::new(reader),
+        futures::io::BufWriter::new(writer),
+        rpc_twoparty_capnp::Side::Client,
+        ReaderOptions::default(),
+    );
+    let mut rpc_system = RpcSystem::new(Box::new(network), None);
+    let client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
+    tokio::task::spawn_local(rpc_system);
+    Ok(client)
+}
+
+impl<T: capnp::traits::Owned + Unpin + 'static> PushClient for master::Client<T> {
+    async fn push(&self, report: &HeartbeatReport) -> Result<(), PushError> {
+        heartbeat(self, report).await
+    }
+}
 
 /// Bytes per MiB.
 const MIB: u64 = 1024 * 1024;
@@ -137,10 +176,9 @@ fn transport(error: &capnp::Error) -> PushError {
 mod tests {
     use commands::master_capnp::master;
 
-    use super::{inventory_version, register};
+    use super::{connect, inventory_version, register};
     use crate::{
         metrics,
-        pull::RpcPullClient,
         server::Server,
         test_support::{FakeFactory, FakeHandle, TempDb},
         vmm::{Reader, Registry, Writer},
@@ -197,11 +235,11 @@ mod tests {
                     "127.0.0.1:0".parse().expect("addr"),
                 );
 
-                let worker = RpcPullClient::<capnp::any_pointer::Owned>::connect(addr)
+                let worker = connect::<capnp::any_pointer::Owned>(addr)
                     .await
                     .expect("worker dials");
                 register(
-                    worker.master(),
+                    &worker,
                     "w1",
                     capnp_rpc::new_client(server),
                     &metrics::host().await,
@@ -209,10 +247,10 @@ mod tests {
                 .await
                 .expect("w1 registers");
 
-                let operator = RpcPullClient::<capnp::any_pointer::Owned>::connect(addr)
+                let operator = connect::<capnp::any_pointer::Owned>(addr)
                     .await
                     .expect("operator dials");
-                let capability = worker_through(operator.master()).await;
+                let capability = worker_through(&operator).await;
 
                 let response = capability
                     .inventory_request()
@@ -234,8 +272,13 @@ mod tests {
                 request.get().set_since(7);
                 let response = request.send().promise.await.expect("metrics");
                 let batch = response.get().unwrap().get_batch().unwrap();
-                assert_eq!(batch.get_next(), 7);
-                assert_eq!(batch.get_samples().unwrap().len(), 0);
+                assert_eq!(batch.get_next(), 8);
+                let samples = batch.get_samples().unwrap();
+                assert_eq!(samples.len(), 1, "one sample, taken now");
+                assert_eq!(samples.get(0).get_seq(), 8);
+                let vms = samples.get(0).get_vms().unwrap();
+                assert_eq!(vms.len(), 1);
+                assert_eq!(vms.get(0).get_id().unwrap(), "vm-a");
 
                 let mut request = capability.execute_request();
                 request.get().init_command().init_delete_vm().set_vm("vm-a");

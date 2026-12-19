@@ -33,7 +33,7 @@ svg.map .chip-text { font-size: 11px; font-family: var(--font-data); }
 svg.map .vmm { fill: var(--panel); stroke: var(--k-vmm); stroke-width: 1.5; }
 svg.map .pulse { stroke: none; }
 .k-publish { --c: var(--k-publish); fill: var(--k-publish); }
-.k-poll { --c: var(--k-poll); fill: var(--k-poll); }
+.k-register { --c: var(--k-register); fill: var(--k-register); }
 .k-heartbeat { --c: var(--k-heartbeat); fill: var(--k-heartbeat); }
 .k-status { --c: var(--k-status); fill: var(--k-status); }
 .k-rpc { --c: var(--k-rpc); fill: var(--k-rpc); }

@@ -1,19 +1,8 @@
-//! Assignment store boundary for pull-based task delivery.
-//!
-//! Explicit-target contract (v1, plan T09):
-//! - Every desired VM entry carries a stable [`VmKey`] (logical identity),
-//!   an explicit target [`WorkerId`], and opaque spec bytes retained for
-//!   `getAssignment` rebuilds.
-//! - [`AssignmentStore::assignment_for`] filters by target worker. Unknown
-//!   workers and up-to-date workers receive an empty slice — never an error —
-//!   so polling stays idempotent and cheap.
-//! - Wire bridge: Cap'n Proto `VmSpec` payloads map onto [`VmKey`] via the
-//!   additive `id` field, targets via `targetWorker`, and bytes roundtrip
-//!   opaquely (see `server.rs`, plan T09).
-//!
-//! Transport note: [`AssignmentSource`] is the direction-agnostic read path.
-//! Pull serves it from the poll handler; a future `PushRpc` transport
-//! implements the same trait by sending instead of waiting for polls.
+//! The desired state: each VM of the active generation, pinned to its
+//! worker. Every entry carries a stable [`VmKey`] and an explicit target
+//! [`WorkerId`]; the store orders and filters by key and never reads the VM
+//! payload. Publishing replaces the whole desired state; monotonicity is the
+//! node's to check. Delivering it to workers is the reconciler's (T09).
 //!
 //! [`WorkerId`]: super::registry::WorkerId
 
@@ -52,10 +41,7 @@ impl Display for Generation {
     }
 }
 
-/// Stable logical identity of one desired VM.
-///
-/// The wire-to-key mapping is defined in T03 (see module docs); the store
-/// only orders and filters by key, never interpreting the VM payload itself.
+/// Stable logical identity of one desired VM: the `VmSpec` id.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct VmKey(String);
 
@@ -86,8 +72,8 @@ impl Display for VmKey {
     }
 }
 
-/// One desired VM pinned to an explicit target worker, carrying its opaque
-/// spec bytes for `getAssignment` rebuilds.
+/// One desired VM pinned to an explicit target worker, with its encoded
+/// `VmSpec` (checked at publish; not stored).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DesiredEntry {
     vm_key: VmKey,
@@ -132,77 +118,6 @@ impl DesiredEntry {
     }
 }
 
-/// One assigned VM: stable key plus opaque spec bytes for the wire rebuild.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssignedVm {
-    key: VmKey,
-    spec: Vec<u8>,
-}
-
-impl AssignedVm {
-    /// Builds an assigned VM from its key and opaque spec bytes.
-    #[must_use]
-    // Covered by unit tests; reserved for future producers.
-    #[allow(dead_code)]
-    fn new(key: VmKey, spec: Vec<u8>) -> Self {
-        Self { key, spec }
-    }
-
-    /// Borrows the VM key.
-    #[must_use]
-    pub fn key(&self) -> &VmKey {
-        &self.key
-    }
-
-    /// Borrows the opaque spec bytes.
-    #[must_use]
-    pub fn spec(&self) -> &[u8] {
-        &self.spec
-    }
-}
-
-/// Per-worker assignment slice handed to one poll response.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WorkerAssignment {
-    generation: Option<Generation>,
-    vms: Vec<AssignedVm>,
-}
-
-impl WorkerAssignment {
-    /// Builds an assignment slice for `generation` (or `None` when nothing
-    /// was ever published).
-    #[must_use]
-    fn new(generation: Option<Generation>, vms: Vec<AssignedVm>) -> Self {
-        Self { generation, vms }
-    }
-
-    /// Returns the generation this slice belongs to, if any was published.
-    #[must_use]
-    pub fn generation(&self) -> Option<Generation> {
-        self.generation
-    }
-
-    /// Borrows the assigned VMs in stable key order.
-    #[must_use]
-    pub fn vms(&self) -> &[AssignedVm] {
-        &self.vms
-    }
-
-    /// The desired VM keys in stable order, moved out of the slice.
-    #[must_use]
-    pub fn into_keys(self) -> Vec<VmKey> {
-        self.vms.into_iter().map(|vm| vm.key).collect()
-    }
-
-    /// Returns whether the slice carries no desired VMs.
-    #[must_use]
-    // Covered by unit tests; reserved for future consumers.
-    #[allow(dead_code)]
-    pub fn is_empty(&self) -> bool {
-        self.vms.is_empty()
-    }
-}
-
 /// Store failures for key validation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoreError {
@@ -220,119 +135,38 @@ impl Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
-/// Stored desired state with explicit per-worker routing.
-///
-/// `publish` replaces the full desired state for a generation: the store is
-/// a ledger of explicit intent, and monotonicity validation belongs to `Node`
-/// (T03), not to this boundary.
-pub trait AssignmentStore {
-    /// Replaces the full desired state for `generation`.
-    fn publish(&mut self, generation: Generation, entries: Vec<DesiredEntry>);
-
-    /// Returns the active generation, if anything was published.
-    // Covered by unit tests; push transports read through this boundary.
-    #[allow(dead_code)]
-    fn active_generation(&self) -> Option<Generation>;
-
-    /// Returns the assignment slice for `worker` given its last applied
-    /// generation. Empty — never an error — when nothing was published, the
-    /// worker is unknown, or the worker is already up-to-date. The returned
-    /// generation echoes the active one whenever known.
-    fn assignment_for(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment;
-}
-
-/// Direction-agnostic assignment read path (pull now, push later).
-///
-/// Every [`AssignmentStore`] is an [`AssignmentSource`] via the blanket impl
-/// below; a future `PushRpc` transport implements this trait directly without
-/// owning a store.
-// Transport seam with no pull-mode users by design; a future push transport
-// implements this trait directly without owning a store.
-#[allow(dead_code)]
-trait AssignmentSource {
-    /// Returns the assignment slice for `worker` (see
-    /// [`AssignmentStore::assignment_for`]).
-    fn assignment_for(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment;
-
-    /// Returns the active generation (see
-    /// [`AssignmentStore::active_generation`]).
-    fn active_generation(&self) -> Option<Generation>;
-}
-
-impl<T: AssignmentStore> AssignmentSource for T {
-    fn assignment_for(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment {
-        AssignmentStore::assignment_for(self, worker, last_seen_generation)
-    }
-
-    fn active_generation(&self) -> Option<Generation> {
-        AssignmentStore::active_generation(self)
-    }
-}
-
-/// In-memory [`AssignmentStore`] owned by `Node` at runtime (see T03).
-///
-/// This is the fake implementation proving the trait shape for T01.
+/// The desired VMs of the active generation, by worker, in key order.
 #[derive(Debug, Default)]
-pub struct InMemoryAssignmentStore {
-    active: Option<Generation>,
-    per_worker: HashMap<WorkerId, Vec<AssignedVm>>,
+pub struct DesiredState {
+    per_worker: HashMap<WorkerId, Vec<VmKey>>,
 }
 
-impl InMemoryAssignmentStore {
-    /// Creates an empty store with no active generation.
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            active: None,
-            per_worker: HashMap::new(),
-        }
-    }
-}
-
-impl AssignmentStore for InMemoryAssignmentStore {
-    fn publish(&mut self, generation: Generation, entries: Vec<DesiredEntry>) {
-        let mut per_worker: HashMap<WorkerId, Vec<AssignedVm>> = HashMap::new();
+impl DesiredState {
+    /// Replaces the whole desired state with `entries`.
+    pub fn publish(&mut self, entries: Vec<DesiredEntry>) {
+        let mut per_worker: HashMap<WorkerId, Vec<VmKey>> = HashMap::new();
         for entry in entries {
             per_worker
                 .entry(entry.target)
                 .or_default()
-                .push(AssignedVm {
-                    key: entry.vm_key,
-                    spec: entry.spec,
-                });
+                .push(entry.vm_key);
         }
-        // Keep each worker slice in stable key order for deterministic polls.
         for vms in per_worker.values_mut() {
-            vms.sort_by(|left, right| left.key.as_str().cmp(right.key.as_str()));
+            vms.sort_by(|left, right| left.as_str().cmp(right.as_str()));
         }
         self.per_worker = per_worker;
-        self.active = Some(generation);
     }
 
-    fn active_generation(&self) -> Option<Generation> {
-        self.active
-    }
-
-    fn assignment_for(&self, worker: &WorkerId, last_seen_generation: u64) -> WorkerAssignment {
-        match self.active {
-            None => WorkerAssignment::new(None, Vec::new()),
-            Some(active) if !active.is_newer_than(last_seen_generation) => {
-                WorkerAssignment::new(Some(active), Vec::new())
-            }
-            Some(active) => WorkerAssignment::new(
-                Some(active),
-                self.per_worker.get(worker).cloned().unwrap_or_default(),
-            ),
-        }
+    /// The VMs `worker` should run; none when it has nothing or is unknown.
+    #[must_use]
+    pub fn desired_for(&self, worker: &WorkerId) -> &[VmKey] {
+        self.per_worker.get(worker).map_or(&[], Vec::as_slice)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        AssignmentStore as _, DesiredEntry, Generation, InMemoryAssignmentStore, StoreError, VmKey,
-        WorkerAssignment,
-    };
+    use super::{DesiredEntry, DesiredState, StoreError, VmKey};
     use crate::registry::WorkerId;
 
     fn worker_id(name: &str) -> WorkerId {
@@ -354,99 +188,33 @@ mod tests {
     }
 
     #[test]
-    fn returns_empty_assignment_before_any_publish() {
-        let store = InMemoryAssignmentStore::new();
-        assert_eq!(store.active_generation(), None);
-
-        let assignment = store.assignment_for(&worker_id("w1"), 0);
-        assert_eq!(assignment, WorkerAssignment::new(None, Vec::new()));
-        assert!(assignment.is_empty(), "{assignment:?}");
+    fn nothing_is_desired_before_any_publish() {
+        assert_eq!(DesiredState::default().desired_for(&worker_id("w1")), []);
     }
 
     #[test]
-    fn filters_assignments_by_explicit_target() {
-        let mut store = InMemoryAssignmentStore::new();
-        store.publish(
-            Generation::new(1),
-            vec![
-                entry("vm-a", "w1"),
-                entry("vm-b", "w1"),
-                entry("vm-c", "w2"),
-            ],
-        );
+    fn filters_by_explicit_target_in_key_order() {
+        let mut store = DesiredState::default();
+        store.publish(vec![
+            entry("vm-b", "w1"),
+            entry("vm-a", "w1"),
+            entry("vm-c", "w2"),
+        ]);
 
-        assert_eq!(store.active_generation(), Some(Generation::new(1)));
-
-        let w1 = store.assignment_for(&worker_id("w1"), 0);
-        assert_eq!(w1.generation(), Some(Generation::new(1)));
-        assert_eq!(w1.into_keys(), vec![vm_key("vm-a"), vm_key("vm-b")]);
-
-        let w2 = store.assignment_for(&worker_id("w2"), 0);
-        assert_eq!(w2.into_keys(), vec![vm_key("vm-c")]);
-
-        // Unknown workers get an empty slice with the active generation,
-        // never an error.
-        let ghost = store.assignment_for(&worker_id("ghost"), 0);
         assert_eq!(
-            ghost,
-            WorkerAssignment::new(Some(Generation::new(1)), Vec::new())
+            store.desired_for(&worker_id("w1")),
+            [vm_key("vm-a"), vm_key("vm-b")]
         );
-    }
-
-    #[test]
-    fn up_to_date_workers_get_an_empty_slice() {
-        let mut store = InMemoryAssignmentStore::new();
-        store.publish(Generation::new(3), vec![entry("vm-a", "w1")]);
-
-        let current = store.assignment_for(&worker_id("w1"), 3);
-        assert_eq!(
-            current,
-            WorkerAssignment::new(Some(Generation::new(3)), Vec::new())
-        );
-
-        let stale = store.assignment_for(&worker_id("w1"), 2);
-        assert_eq!(stale.into_keys(), vec![vm_key("vm-a")]);
+        assert_eq!(store.desired_for(&worker_id("w2")), [vm_key("vm-c")]);
+        assert_eq!(store.desired_for(&worker_id("ghost")), []);
     }
 
     #[test]
     fn republish_replaces_the_full_desired_state() {
-        let mut store = InMemoryAssignmentStore::new();
-        store.publish(
-            Generation::new(1),
-            vec![entry("vm-a", "w1"), entry("vm-b", "w1")],
-        );
-        store.publish(Generation::new(2), vec![entry("vm-b", "w1")]);
+        let mut store = DesiredState::default();
+        store.publish(vec![entry("vm-a", "w1"), entry("vm-b", "w1")]);
+        store.publish(vec![entry("vm-b", "w1")]);
 
-        let w1 = store.assignment_for(&worker_id("w1"), 1);
-        assert_eq!(w1.generation(), Some(Generation::new(2)));
-        assert_eq!(w1.into_keys(), vec![vm_key("vm-b")]);
-    }
-
-    #[test]
-    fn retains_spec_payloads_per_worker() {
-        use super::AssignedVm;
-
-        let mut store = InMemoryAssignmentStore::new();
-        store.publish(
-            Generation::new(1),
-            vec![
-                entry("vm-a", "w1").with_spec(vec![1, 2, 3]),
-                entry("vm-b", "w1").with_spec(vec![4]),
-            ],
-        );
-
-        let w1 = store.assignment_for(&worker_id("w1"), 0);
-        assert_eq!(
-            w1.vms(),
-            &[
-                AssignedVm::new(vm_key("vm-a"), vec![1, 2, 3]),
-                AssignedVm::new(vm_key("vm-b"), vec![4]),
-            ]
-        );
-
-        // Republishing without an entry prunes its payload with it.
-        store.publish(Generation::new(2), vec![entry("vm-b", "w1")]);
-        let w1 = store.assignment_for(&worker_id("w1"), 1);
-        assert_eq!(w1.vms(), &[AssignedVm::new(vm_key("vm-b"), vec![])]);
+        assert_eq!(store.desired_for(&worker_id("w1")), [vm_key("vm-b")]);
     }
 }

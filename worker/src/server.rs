@@ -314,7 +314,6 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
             }
 
             worker.set_healthy(healthy);
-            worker.set_generation(0);
             worker.set_running_vms(u32::try_from(data.len()).expect("len fits in u32"));
 
             let mut resources = worker.reborrow().init_available_resources();
@@ -370,17 +369,73 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         })
     }
 
-    /// Samples come with T14; until then the batch is empty.
+    /// One sample taken now. The worker keeps no buffer until T14, so
+    /// `since` only numbers it: `seq` and `next` are `since + 1`.
     fn metrics(
         &mut self,
         request: commands::worker_capnp::worker::MetricsParams<F::BackendConfig>,
         mut response: commands::worker_capnp::worker::MetricsResults<F::BackendConfig>,
     ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
         logged("metrics", self.peer, async move {
-            let since = request.get()?.get_since();
+            let seq = request.get()?.get_since().saturating_add(1);
+            let host = super::metrics::host().await;
+            let data = state.get().await;
             let mut batch = response.get().init_batch();
-            batch.set_next(since);
-            batch.init_samples(0);
+            batch.set_next(seq);
+            let mut sample = batch.init_samples(1).get(0);
+            sample.set_seq(seq);
+            sample.set_at(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(i64::MAX)),
+            );
+            let mut metrics = sample.reborrow().init_host();
+            metrics.set_available_memory(host.mem_available());
+            metrics.set_mem_total(host.mem_total());
+            metrics.set_mem_available(host.mem_available());
+            #[allow(clippy::cast_possible_truncation)] // a load average fits an f32
+            metrics.set_load1(host.load1() as f32);
+            metrics.set_cpus(u32::try_from(host.cpus()).unwrap_or(u32::MAX));
+            let mut vms = sample.init_vms(u32::try_from(data.len()).unwrap_or(u32::MAX));
+            for (index, (id, handle)) in (0..).zip(data.iter()) {
+                let mut vm = vms.reborrow().get(index);
+                vm.set_id(id.as_str());
+                let counters = handle.stats().await;
+                vm.set_uptime(counters.uptime_s());
+                // Cumulative counters; the control plane derives rates.
+                let mut metrics = vm.reborrow().init_metrics();
+                metrics.set_cpu_ms(counters.cpu_ms());
+                metrics.set_memory_usage(counters.rss_bytes());
+                metrics.set_network_rx_bytes(counters.net_rx());
+                metrics.set_network_tx_bytes(counters.net_tx());
+                metrics.set_disk_read_bytes(counters.disk_read());
+                metrics.set_disk_write_bytes(counters.disk_write());
+                let checked = handle.service_health();
+                let mut health = vm
+                    .reborrow()
+                    .init_health(u32::try_from(checked.len()).unwrap_or(u32::MAX));
+                for (index, service) in (0..).zip(&checked) {
+                    let mut out = health.reborrow().get(index);
+                    out.set_service(service.service());
+                    out.set_status(service.status());
+                    out.set_failures(service.failures());
+                    out.set_checked_at(service.checked_at());
+                    out.set_output(service.output());
+                }
+                let counted = handle.requests();
+                let mut requests =
+                    vm.init_requests(u32::try_from(counted.len()).unwrap_or(u32::MAX));
+                for (index, (path, stats)) in (0..).zip(&counted) {
+                    let mut out = requests.reborrow().get(index);
+                    out.set_path(path);
+                    out.set_requests(stats.requests());
+                    out.set_client_errors(stats.client_errors());
+                    out.set_server_errors(stats.server_errors());
+                    out.set_latency_ms_sum(stats.latency_ms_sum());
+                    out.set_latency_ms_max(stats.latency_ms_max());
+                }
+            }
             Ok(())
         })
     }

@@ -15,10 +15,8 @@ pub struct Config<F: Factory> {
     /// This worker's id, matching the control-plane declared inventory.
     /// Required: blank ids fail startup.
     worker_id: String,
-    /// Control-plane address polled for assignments and heartbeats.
+    /// Control-plane address the worker dials to register and heartbeat.
     master_addr: SocketAddr,
-    /// Interval between assignment polls.
-    poll_interval_millis: NonZeroU64,
     /// Interval between heartbeat pushes.
     heartbeat_interval_millis: NonZeroU64,
     proxy: ProxyConfig,
@@ -56,10 +54,6 @@ impl<F: Factory> Config<F> {
     #[must_use]
     pub fn rpc_listen_addr(&self) -> SocketAddr {
         self.rpc_listen_addr
-    }
-    #[must_use]
-    pub fn poll_interval_millis(&self) -> NonZeroU64 {
-        self.poll_interval_millis
     }
     #[must_use]
     pub fn master_addr(&self) -> SocketAddr {
@@ -215,7 +209,6 @@ mod tests {
             r#"
 rpc_listen_addr = "127.0.0.1:8080"
 health_tick_millis = 1000
-poll_interval_millis = 2500
 heartbeat_interval_millis = 7000
 {extra}
 
@@ -291,7 +284,6 @@ master_addr = "127.0.0.1:5000""#,
 
         assert_eq!(config.worker_id, "w1");
         assert_eq!(config.master_addr.to_string(), "127.0.0.1:5000");
-        assert_eq!(config.poll_interval_millis.get(), 2500);
         assert_eq!(config.heartbeat_interval_millis.get(), 7000);
     }
 
@@ -333,7 +325,6 @@ master_addr = "127.0.0.1:5000""#,
 health_tick_millis = 1000
 heartbeat_interval_millis = 5000
 master_addr = "192.168.1.10:7001"
-poll_interval_millis = 2000
 rpc_listen_addr = "0.0.0.0:7100"
 worker_id = "worker-1"
 
@@ -366,7 +357,6 @@ state_dir = "/var/lib/procurator-worker"
         config.validate().expect("nix-shaped config must validate");
         assert_eq!(config.worker_id, "worker-1");
         assert_eq!(config.master_addr.to_string(), "192.168.1.10:7001");
-        assert_eq!(config.poll_interval_millis.get(), 2000);
         assert_eq!(config.heartbeat_interval_millis.get(), 5000);
         let ingress = config.take_ingress().expect("ingress is set");
         assert_eq!(ingress.domain(), "apps.local");

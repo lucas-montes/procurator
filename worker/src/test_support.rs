@@ -163,33 +163,6 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, capnp::any_pointer:
     }
 }
 
-/// Failing factory: creation always errors (exercises reconcile error paths).
-#[derive(Debug, Clone, Default)]
-pub struct FailFactory;
-
-#[allow(
-    unknown_lints,
-    clippy::unused_async_trait_impl,
-    reason = "fakes keep the trait's async shape"
-)]
-impl Factory for FailFactory {
-    type VmHandle = FakeHandle;
-    type Config = FakeConfig;
-    type BackendConfig = capnp::any_pointer::Owned;
-    type CreateVmSpec<'a> = FakeSpec;
-
-    fn create_id() -> String {
-        "fake-id".to_string()
-    }
-
-    async fn create_vm(
-        &self,
-        _source: Self::CreateVmSpec<'_>,
-    ) -> Result<CreateCommand<Self>, VmmError> {
-        Err(VmmError::Internal("fake creation failure".to_string()))
-    }
-}
-
 /// Temp sqlite database file, removed on drop (with WAL sidecars).
 pub struct TempDb {
     path: PathBuf,

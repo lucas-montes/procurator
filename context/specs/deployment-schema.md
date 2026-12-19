@@ -179,7 +179,7 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 struct VmSpec(BackendConfig) {
   spec @0 :BackendConfig;        # ch.VmConfig: boot files, cpus (max = boot; the worker raises it to its ceiling), memory, volumes (role "volume", serial, sizeMiB, mount)
   id @1 :Text;                   # cluster key <id>.<environment>.<project>
-  targetWorker @2 :Text;         # older specs only; deleted with getAssignment (T13)
+  targetWorker @2 :Text;         # older specs only; deleted in T13
   routes @3 :List(Route);        # every service's routes, port resolved to its number
   placement @4 :Placement;
   services @5 :List(Service);

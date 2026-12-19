@@ -34,7 +34,7 @@
   --warn: var(--pend);
 
   /* Message kinds (the console's map and feeds) */
-  --k-poll: #2f6fd6;
+  --k-register: #2f6fd6;
   --k-heartbeat: #0f8f80;
   --k-publish: #7c4dcc;
   --k-status: #6b7686;
@@ -69,7 +69,7 @@
     --ok: #4cc07f; --ok-soft: #15301f; --pend: #e0a53a; --pend-soft: #33270f;
     --bad: #ef6f62; --bad-soft: #3a1b18; --cached: #8fb0d8; --cached-soft: #1c2938;
     --idle: #6c7a83; --idle-soft: #1d262a;
-    --k-poll: #6b9bf0; --k-heartbeat: #39c2b0; --k-publish: #a988ec;
+    --k-register: #6b9bf0; --k-heartbeat: #39c2b0; --k-publish: #a988ec;
     --k-status: #8d97a5; --k-rpc: #e39456; --k-vmm: #e07ab8;
     color-scheme: dark;
   }
@@ -80,7 +80,7 @@
   --ok: #4cc07f; --ok-soft: #15301f; --pend: #e0a53a; --pend-soft: #33270f;
   --bad: #ef6f62; --bad-soft: #3a1b18; --cached: #8fb0d8; --cached-soft: #1c2938;
   --idle: #6c7a83; --idle-soft: #1d262a;
-  --k-poll: #6b9bf0; --k-heartbeat: #39c2b0; --k-publish: #a988ec;
+  --k-register: #6b9bf0; --k-heartbeat: #39c2b0; --k-publish: #a988ec;
   --k-status: #8d97a5; --k-rpc: #e39456; --k-vmm: #e07ab8;
   color-scheme: dark;
 }

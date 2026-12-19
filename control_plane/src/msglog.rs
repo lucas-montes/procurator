@@ -49,7 +49,6 @@ pub struct Msg {
     worker: Option<String>,
     generation: Option<u64>,
     count: Option<u64>,
-    unchanged: Option<bool>,
 }
 
 impl Msg {
@@ -65,7 +64,6 @@ impl Msg {
             worker: None,
             generation: None,
             count: None,
-            unchanged: None,
         }
     }
 
@@ -87,10 +85,6 @@ impl Msg {
 
     pub fn set_count(&mut self, count: usize) {
         self.count = Some(u64::try_from(count).unwrap_or(u64::MAX));
-    }
-
-    pub fn set_unchanged(&mut self, unchanged: bool) {
-        self.unchanged = Some(unchanged);
     }
 
     pub fn ok(&mut self) {
@@ -123,7 +117,6 @@ impl Drop for Msg {
             worker = self.worker.as_deref(),
             generation = self.generation,
             count = self.count,
-            unchanged = self.unchanged,
             "msg"
         );
     }

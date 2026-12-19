@@ -38,45 +38,33 @@
   - **Open:** real access control (blocked on repohub credentials), VM
     isolation (`specs/ci-isolation.md`), the hook port and token, deploy
     ordering.
-- Control plane ↔ worker **pull-based assignment** over the Cap'n Proto
-  `Master` RPC surface is implemented end to end. The cross-crate e2e test
-  that once proved this (`worker/src/e2e.rs`) was deleted in commit
-  `26267fd` with no replacement; coverage is unit-level only, and the VM
-  lifecycle RPCs (`pause_vm`/`resume_vm`) have no
-  tests at all.
-- `publishState` stores explicit generations (`commit`, `generation`,
-  `intentHash`, `vmSpecs` with `id` + `targetWorker`); workers poll
-  `getAssignment`, reconcile locally, and report `pushData` heartbeats;
-  `getClusterStatus` serves generation/commit/convergence.
+- Control plane ↔ worker: workers only dial out. A worker `register`s with
+  its own `Worker` capability and sends a `heartbeat` every interval; on
+  each heartbeat the control plane pulls `metrics` back, and `inventory`
+  when its version changed (deployment pipeline P2, P8). Unit and loopback
+  RPC tests cover both sides; there is no cross-crate e2e test, and the VM
+  lifecycle RPCs (`pause_vm`/`resume_vm`) have no tests.
+- **No deploy path while T09 and T13 are pending:** `publishState` and the
+  CI's deploy still store the desired state (explicit `id` + `targetWorker`,
+  blank ids and unknown targets fail loudly) and `getClusterStatus` shows it
+  as `pending`, but nothing delivers it to workers. VMs are created by hand
+  with `pcr-test worker create`.
 - Worker inventory is deterministic + Nix-configured (the control plane's
   `workers` list) with dynamic liveness from heartbeats; both binaries fail
   fast on invalid config.
-- Worker runtime now supervises five concurrent tasks: RPC server, TLS proxy,
-  VM supervisor, assignment poll loop, and heartbeat reporter.
+- Worker runtime supervises its concurrent tasks: RPC server, TLS proxy,
+  ingress, VM supervisor (drops a VM that fails its health check),
+  heartbeat loop, and state lines.
 - `worker` keeps its **TLS-terminated subdomain-based reverse proxy** for VM routes (unchanged behavior, see below).
 - **Read-only `console`** (commit `6817a90`): live map, machine, unit, VM and
   sources pages built only from the services' JSON `tracing` logs (file,
   journal-gatewayd or journalctl). Control plane and worker now write
   message/state/change lines per `specs/log-events.md`. Inside-VM data is
   deferred. Details and gaps: `console/console.md`.
-- **Known bug (unfixed):** after a control-plane restart a worker can delete
-  all its VMs (empty assignment for `last_seen >= active` + reconcile on any
-  generation change). See `console/console.md`.
-
-## Pull assignment status
-- Explicit placement only: every desired VM pins `id` + `targetWorker`;
-  unknown targets and blank ids fail loudly, never silently.
-- Node keeps generations and opaque spec bytes in memory (restart loses
-  them); polls filter per worker; heartbeats merge observed state;
-  convergence = observed generation + running set match per worker.
-- Worker poll diffs desired keys vs registry into supervisor
-  `Create`/`Delete` (no-op on unchanged generations, backoff on errors);
-  heartbeat reports shape registry contents with `listVms`/`read` semantics.
-- Transport seams for a future push mode exist on both sides
-  (`AssignmentSource`, `WorkerDirectory`, `with_directory`) with no
-  pull-mode users by design.
+- Convergence per worker: its heartbeat's running VMs equal the active
+  generation's desired VMs for it.
 - Known limits: no CP persistence, no worker↔master auth (private net
-  assumption), per-VM status rows stay empty, proxy JWT untouched.
+  assumption), proxy JWT untouched.
 
 ## Worker proxy status
 - Subdomain routing: `Host: <vm_id>.<base_domain>` extraction, VM registry
@@ -107,5 +95,5 @@
 ## See also
 - [architecture.md](./architecture.md)
 - [control-plane/node-state.md](./control-plane/node-state.md)
-- [worker/pull-reconcile.md](./worker/pull-reconcile.md)
+- [worker/runtime.md](./worker/runtime.md)
 - [worker/public-proxy.md](./worker/public-proxy.md)

@@ -7,7 +7,7 @@ Every option keeps P2's reconciler: the control plane compares desired state wit
 
 | | A. Pull desired state | B. Pull a command log | B'. Pull next steps | C. Control plane dials the worker | D. Worker dials, control plane calls back |
 |---|---|---|---|---|---|
-| On the wire | Full spec per VM, versioned (today's `getAssignment`) | Numbered commands | The worker long-polls "my next steps"; the control plane computes them from `plan` at that moment | `createVm`, `reloadService`, … RPCs | The same RPCs on a capability the worker registers over its own connection |
+| On the wire | Full spec per VM, versioned (the removed `getAssignment`) | Numbered commands | The worker long-polls "my next steps"; the control plane computes them from `plan` at that moment | `createVm`, `reloadService`, … RPCs | The same RPCs on a capability the worker registers over its own connection |
 | Who decides steps | Worker (diff against its last applied spec) | Control plane | Control plane | Control plane | Control plane |
 | Who connects | Worker | Worker | Worker | Control plane | Worker |
 | Inbound worker port | No | No | No | Yes (worker RPC needs auth) | No |

@@ -10,7 +10,7 @@ Quick navigation for AI sessions working on Procurator.
 
 ## Domain-Specific Context
 - [control-plane/](control-plane/) - Control plane pull-assignment node state
-- [worker/](worker/) - Worker pull reconciliation, guest channel (logs, health checks) in `pull-reconcile.md`, app ingress (`ingress.md`), public proxy
+- [worker/](worker/) - Worker runtime: register, heartbeat, what it serves back, VM creation, guest channel (logs, health checks) in `runtime.md`, app ingress (`ingress.md`), public proxy
 - [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/deploy-and-atlas.md`)
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
 - [stack/](stack/) - Stack CLI module layout and behavior

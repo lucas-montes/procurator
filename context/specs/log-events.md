@@ -32,8 +32,8 @@ A message line is written once per message, when the message completes:
 
 | Field | Type | Notes |
 |---|---|---|
-| `msg.kind` | string | One of `publish`, `poll`, `heartbeat`, `status`, `rpc` or `vmm`. |
-| `msg.method` | string | The RPC or API method, e.g. `getAssignment` or `vm.boot`. |
+| `msg.kind` | string | One of `publish`, `register`, `heartbeat`, `status`, `rpc` or `vmm`. |
+| `msg.method` | string | The RPC or API method, e.g. `heartbeat` or `vm.boot`. |
 | `msg.from` / `msg.to` | endpoint | See above. |
 | `msg.outcome` | string | `ok`, `rejected` (the callee answered with an error) or `error` (failure or transport loss). |
 | `msg.reason` | string, optional | Set when the outcome is not `ok`. |
@@ -41,13 +41,12 @@ A message line is written once per message, when the message completes:
 | `worker` | string, optional | Worker involved, when known. |
 | `vm` | string, optional | VM involved, when known. |
 | `generation` | u64, optional | Generation carried or returned. |
-| `count` | u64, optional | Number of VMs carried (specs, running VMs, assignment slice). |
-| `unchanged` | bool, optional | `getAssignment` only: the worker was already up to date. |
+| `count` | u64, optional | Number of VMs carried (specs, running VMs). |
 
-Example: a worker poll, as written by the control plane:
+Example: a worker heartbeat, as written by the control plane:
 
 ```json
-{"timestamp":"2026-11-15T10:00:00.120Z","level":"INFO","target":"control_plane::msglog","message":"msg","log.schema":1,"log.event":"msg","msg.kind":"poll","msg.method":"getAssignment","msg.from":"worker:worker-1","msg.to":"self","msg.outcome":"ok","latency_ms":0.21,"worker":"worker-1","generation":3,"count":2,"unchanged":true}
+{"timestamp":"2026-11-15T10:00:00.120Z","level":"INFO","target":"control_plane::msglog","message":"msg","log.schema":1,"log.event":"msg","msg.kind":"heartbeat","msg.method":"heartbeat","msg.from":"worker:worker-1","msg.to":"self","msg.outcome":"ok","latency_ms":0.21,"worker":"worker-1","count":2}
 ```
 
 Example: a Cloud Hypervisor call, as written by the worker:
@@ -94,7 +93,6 @@ These lines are written after every publish and every `state_log_interval_millis
 | Field | Type | Notes |
 |---|---|---|
 | `worker` | string | Worker id. |
-| `generation` | u64 | Last applied generation (0 before the first poll). |
 | `count` | u64 | Number of VMs in the registry. |
 | `host.mem_total` / `host.mem_available` | u64 | Bytes, from `/proc/meminfo`. |
 | `host.load1` | float | One-minute load average. |
@@ -114,7 +112,7 @@ These lines are written after every publish and every `state_log_interval_millis
 | `disk_read` / `disk_write` | u64 | Cumulative guest disk bytes (Cloud Hypervisor counters). |
 
 ```json
-{"timestamp":"…","level":"INFO","target":"worker::heartbeat","message":"state","log.schema":1,"log.event":"state","scope":"worker","worker":"worker-1","generation":3,"count":1,"host.mem_total":16624349184,"host.mem_available":9123456000,"host.load1":0.42,"host.cpus":8}
+{"timestamp":"…","level":"INFO","target":"worker::heartbeat","message":"state","log.schema":1,"log.event":"state","scope":"worker","worker":"worker-1","count":1,"host.mem_total":16624349184,"host.mem_available":9123456000,"host.load1":0.42,"host.cpus":8}
 {"timestamp":"…","level":"INFO","target":"worker::heartbeat","message":"state","log.schema":1,"log.event":"state","scope":"vm","worker":"worker-1","vm":"web-1","status":"running","ip":"10.0.0.2","uptime_s":312,"cpu_ms":10450,"rss_bytes":523112448,"net_rx":120034,"net_tx":88012,"disk_read":51200000,"disk_write":2048000}
 ```
 
@@ -126,7 +124,6 @@ These lines are written after every publish and every `state_log_interval_millis
 | `vm_created` | worker supervisor, after the VM booted | `vm` |
 | `vm_start_failed` | worker supervisor | `vm`, `msg.reason` |
 | `vm_deleted` | worker supervisor | `vm` |
-| `reconciled` | worker poll loop, after applying a generation | `generation`, `created`, `deleted` |
 
 ```json
 {"timestamp":"…","level":"INFO","target":"control_plane::node","message":"change","log.schema":1,"log.event":"change","change":"generation","generation":4,"commit":"a1b2c3d","count":3}

@@ -118,12 +118,11 @@ async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<
         rpc::text(status.get_active_commit()?)?,
         status.get_convergence_percent(),
     );
-    let mut workers = Table::new(&["id", "healthy", "generation", "running_vms", "up_to_date"]);
+    let mut workers = Table::new(&["id", "healthy", "running_vms", "up_to_date"]);
     for worker in status.get_workers()? {
         workers.row(vec![
             rpc::text(worker.get_id()?)?,
             worker.get_healthy().to_string(),
-            worker.get_generation().to_string(),
             worker.get_running_vms().to_string(),
             worker.get_up_to_date().to_string(),
         ]);

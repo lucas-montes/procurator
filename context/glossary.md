@@ -13,7 +13,7 @@
 - **pcr**: Procurator CLI binary name
 - **VCS**: Version Control System - the git porcelain commands in `pcr vcs`
 - **Generation**: A monotonic number identifying one published desired state (commit + intent hash + VM specs); workers track the last generation they applied
-- **Heartbeat**: A worker's periodic `pushData` report (observed generation, running VMs, metrics) ingested by the control plane for liveness and convergence
+- **Heartbeat**: A worker's periodic `heartbeat` call (its VMs by id and state, inventory version); the control plane pulls metrics and, when the version changed, the inventory back over the worker's session, for liveness, convergence and history
 - **Convergence**: The state where every declared worker reports the active generation with a matching running set; reported as a percentage over declared workers
 - **Explicit placement**: v1 scheduling rule — every desired VM pins a target worker id; unknown targets are rejected, never silently dropped
 - **Desired state**: The control plane's per-generation VM assignments served to polling workers (vs observed state reported back via heartbeats)
@@ -45,5 +45,5 @@
 - **Log source**: Where the console reads one service's logs: `file`, `journal_gateway` (systemd-journal-gatewayd) or `journal_local` (`journalctl -f`)
 - **Message line**: A log line with `log.event = "msg"` describing one message between components (from, to, method, outcome, latency); written once, by the callee when it is ours, else by the caller
 - **State line**: A periodic `log.event = "state"` line (`cluster`/`desired` from the control plane, `worker`/`vm` from workers) from which the console rebuilds current state
-- **Change line**: A `log.event = "change"` line for a discrete event (new generation, VM created/deleted/failed, reconciled)
+- **Change line**: A `log.event = "change"` line for a discrete event (new generation, VM created/deleted/failed)
 - **Bootstrap window**: The recent lines each source reads back at console startup to rebuild state; never streamed to the UI (live-only view)

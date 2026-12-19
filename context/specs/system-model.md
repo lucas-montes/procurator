@@ -31,10 +31,11 @@ flake output procuratorDeployment (nix/lib/deployment.nix, JSON format 1:
   cache) and validates it (ci_service/src/domain/deploy.rs)
 → monolith: ControlPlaneDeploy (src/deploy.rs) → Publisher.deploy
   (control_plane/src/embedded.rs)
-→ control plane: NodeState::deploy → generation + 1, opaque CH VmSpec bytes
-  per (worker, key); placement = the worker named in the JSON
+→ control plane: NodeState::deploy → generation + 1, the VM keys per
+  worker (spec bytes are encoded, not kept); placement = the worker named in the JSON
   (scheduler.rs explicit_map)
-→ worker polls getAssignment, realises store paths, copies the disk, boots CH
+→ nothing delivers it to workers until the reconciler (T09) and the worker
+  executor (T13); `pcr-test worker create` boots a VM on a worker by hand
 ```
 
 The control plane knows only VMs pinned to workers: no services, relations,

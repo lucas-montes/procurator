@@ -1,12 +1,5 @@
-//! Worker registry boundary for pull-based assignment.
-//!
-//! The registry combines Nix-declared worker inventory (deterministic, see T02)
-//! with dynamic liveness observed from `pushData` heartbeats (see T03).
-//!
-//! Transport note: this boundary is direction-agnostic. Today's transport is
-//! pull (workers poll `getAssignment`, report `pushData`). A future `PushRpc`
-//! transport can reuse the same declared inventory and observed snapshots and
-//! only replace how assignments travel; see `crate::store::AssignmentSource`.
+//! Worker registry: the Nix-declared worker inventory (deterministic) with
+//! the liveness each worker's `heartbeat` shows.
 
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
@@ -101,7 +94,6 @@ impl DeclaredWorker {
 /// Dynamic liveness last reported by a worker heartbeat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObservedState {
-    last_seen_generation: u64,
     healthy: bool,
     running_vms: u32,
 }
@@ -109,9 +101,8 @@ pub struct ObservedState {
 impl ObservedState {
     /// Records one heartbeat observation.
     #[must_use]
-    pub fn new(last_seen_generation: u64, healthy: bool, running_vms: u32) -> Self {
+    pub fn new(healthy: bool, running_vms: u32) -> Self {
         Self {
-            last_seen_generation,
             healthy,
             running_vms,
         }
@@ -309,7 +300,7 @@ mod tests {
                 .declare(DeclaredWorker::new(worker_id(name)))
                 .expect("declaration must succeed");
         }
-        let observed = ObservedState::new(3, true, 1);
+        let observed = ObservedState::new(true, 1);
         registry.record_heartbeat(&worker_id("w1"), observed);
 
         let removed = registry.redeclare(vec![
@@ -344,7 +335,7 @@ mod tests {
             )
             .expect("declaration must succeed");
 
-        let observed = ObservedState::new(7, true, 2);
+        let observed = ObservedState::new(true, 2);
         registry.record_heartbeat(&worker_id("w1"), observed);
         // Heartbeats from undeclared workers are ignored (Nix-driven inventory).
         registry.record_heartbeat(&worker_id("ghost"), observed);

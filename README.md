@@ -13,7 +13,7 @@ flowchart LR
     repohub -- post-receive hook<br/>POST /api/runs --> ci[CI service<br/>flake checks]
     ci -- nix copy --> cache[(Cache<br/>Nix binary cache)]
     ci -- procuratorDeployment<br/>on deploy branch --> cp[Control plane<br/>desired state]
-    worker[Worker<br/>cloud-hypervisor VMs] -- poll assignments,<br/>heartbeat (Cap'n Proto) --> cp
+    worker[Worker<br/>cloud-hypervisor VMs] -- register, heartbeat<br/>(Cap'n Proto; the control plane<br/>calls back on that connection) --> cp
     worker -- substitute --> cache
     console[Console<br/>read-only UI] -. reads JSON logs .-> ci & cp & worker
 ```
@@ -23,7 +23,7 @@ flowchart LR
 1. `git push` to repohub; its post-receive hook queues a CI run.
 2. The CI evaluates the flake's `checks` (and `procuratorDeployment` on the deploy branch) with `nix-eval-jobs`, builds what is not cached, and pushes results to the cache. Per-repo settings come from the repo's `procurator.nix`.
 3. A passing run on the deploy branch hands the deployment (VMs pinned to workers) to the control plane.
-4. Workers poll the control plane for their assignments, substitute missing store paths from the cache, and boot cloud-hypervisor VMs.
+4. Workers register with the control plane and send heartbeats; the control plane calls back on that connection to pull metrics and will send commands (reconciler pending: nothing deploys to workers yet). Workers substitute missing store paths from the cache and boot cloud-hypervisor VMs.
 
 The CI, repohub, the cache and the control plane can run as separate services or in one process: the root `procurator` crate (`src/`), which runs CI, repohub and the cache, and the control plane when its config is given.
 
@@ -33,8 +33,8 @@ The CI, repohub, the cache and the control plane can run as separate services or
 
 | Crate | Role | Details |
 |-------|------|---------|
-| [`worker`](worker/README.md) | Runs cloud-hypervisor VMs on a host; pulls assignments; HTTPS proxy to VMs | [README](worker/README.md) |
-| [`control_plane`](control_plane/README.md) | Stores desired state; workers pull their assignments | [README](control_plane/README.md) |
+| [`worker`](worker/README.md) | Runs cloud-hypervisor VMs on a host; registers with the control plane and heartbeats; HTTPS proxy to VMs | [README](worker/README.md) |
+| [`control_plane`](control_plane/README.md) | Stores desired state; keeps each worker's session and pulls its metrics | [README](control_plane/README.md) |
 | [`ci_service`](ci_service/README.md) | Runs flake checks per push, stores logs, pushes to the cache, deploys | [README](ci_service/README.md) |
 | [`repohub`](repohub/README.md) | Git server, web UI, users, tokens, repo visibility | [README](repohub/README.md) |
 | [`cache`](cache/README.md) | Nix binary cache: named public/private caches, token auth | [README](cache/README.md) |
@@ -102,13 +102,13 @@ The cache's example config is [`cache/example.toml`](cache/example.toml); run it
 
 | Component | Status |
 |-----------|--------|
-| Worker | Working: VM lifecycle, pull reconcile + heartbeat, proxy, store-path substitution |
+| Worker | Working: VM lifecycle, register + heartbeat, proxy, store-path substitution; commands from the control plane pending |
 | Nix packages and modules | Working: crane builds per workspace member; `worker`, `control-plane`, `console`, `cache` modules. CI, repohub and the VM image builder are not imported yet |
 | Nix VM lib | Being rebuilt: the old `mkVm` was removed; VM image builder pending |
 | CI service | Working: checks, logs, cache reuse, remote builders, deploy; VM isolation pending |
 | Cache | Working: named public/private caches, token auth |
 | Repohub | Working: git server, UI, API tokens, visibility |
-| Control plane | Working for pinned VMs: generations, pull assignments; in-memory only, no placement |
+| Control plane | Partial: generations, worker sessions, metrics pulled on heartbeat; no delivery to workers yet (reconciler pending), in-memory only, no placement |
 | Console | Working: read-only, built from logs |
 | Monolith | Runs CI, repohub and cache from one config; end-to-end boot not yet verified |
 | System model | Spec only ([`context/specs/system-model.md`](context/specs/system-model.md)); no Nix library yet |

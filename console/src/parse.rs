@@ -46,8 +46,6 @@ pub struct Line<'a> {
     generation: Option<u64>,
     #[serde(default)]
     count: Option<u64>,
-    #[serde(default)]
-    unchanged: Option<bool>,
 
     #[serde(borrow, default)]
     scope: Option<Cow<'a, str>>,
@@ -255,9 +253,6 @@ impl Line<'_> {
     pub fn count(&self) -> Option<u64> {
         self.count
     }
-    pub fn unchanged(&self) -> Option<bool> {
-        self.unchanged
-    }
     pub fn scope(&self) -> Option<&str> {
         self.scope.as_deref()
     }
@@ -323,8 +318,8 @@ mod tests {
 
     #[test]
     fn classifies_lines() {
-        let msg = r#"{"timestamp":"2026-11-15T10:00:00Z","log.schema":1,"log.event":"msg","msg.kind":"poll","msg.method":"getAssignment","msg.from":"worker:w1","msg.to":"self","msg.outcome":"ok","latency_ms":0.2,"unchanged":true}"#;
-        assert!(matches!(parse(msg), Ok(Parsed::Message(line)) if line.unchanged() == Some(true)));
+        let msg = r#"{"timestamp":"2026-11-15T10:00:00Z","log.schema":1,"log.event":"msg","msg.kind":"heartbeat","msg.method":"heartbeat","msg.from":"worker:w1","msg.to":"self","msg.outcome":"ok","latency_ms":0.2,"count":2}"#;
+        assert!(matches!(parse(msg), Ok(Parsed::Message(line)) if line.count() == Some(2)));
 
         let vm = r#"{"log.schema":1,"log.event":"state","scope":"vm","worker":"w1","vm":"web","status":"running"}"#;
         assert!(matches!(parse(vm), Ok(Parsed::State(_))));

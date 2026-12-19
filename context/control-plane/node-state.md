@@ -1,86 +1,75 @@
 # Control Plane Node State
 
-In-memory desired-state store behind the `Master` RPC surface. Implemented
-slice: `NodeState` + channel loop in `control_plane/src/node.rs`, message
-types in `control_plane/src/dto.rs`, explicit placement in
-`control_plane/src/scheduler.rs`, storage in `control_plane/src/store.rs`,
-inventory in `control_plane/src/registry.rs`, file loading in
-`control_plane/src/config.rs`.
+In-memory desired state behind the `Master` RPC surface: `NodeState` +
+channel loop in `control_plane/src/node.rs`, message types in
+`control_plane/src/dto.rs`, explicit placement in
+`control_plane/src/scheduler.rs`, the desired VMs per worker in
+`control_plane/src/store.rs` (`DesiredState`), inventory in
+`control_plane/src/registry.rs`, worker sessions in
+`control_plane/src/directory.rs`, file loading in `control_plane/src/config.rs`.
+Not yet wired: persistence (restart loses all generations), and delivery of
+the desired state to workers (the reconciler, T09).
 
-Worker poll + heartbeat run against this surface (`worker/src/pull.rs`,
-`worker/src/heartbeat.rs`); cross-crate e2e lives in `worker/src/e2e.rs`.
-Not yet wired: persistence (restart loses all generations).
+## Spec identity
 
-## Spec identity + payloads (plan T09)
+`Common.VmSpec` carries `id` + `targetWorker`. Publish maps each spec to
+`DesiredEntry{key, target, spec bytes}`: blank ids and unparseable targets
+fail loudly through the `Result` union, undeclared targets fail in Node.
+The store keeps the keys per worker, replaced wholesale per publish; the
+spec bytes are checked at publish and not stored (nothing reads them until
+T08 replaces publishing).
 
-`Common.VmSpec` carries additive `id` + `targetWorker` (wire-compatible;
-absent reads as `""`). Publish maps each spec to `DesiredEntry{key, target,
-spec-bytes}`: blank ids and unparseable targets fail loudly through the
-`Result` union, undeclared targets fail in Node — then the store retains the
-opaque bytes per (worker, key), replaced wholesale per publish (automatic
-pruning). `getAssignment` rebuilds each `desiredVm` from retained bytes
-(validated key + requesting worker for identity, bytes for the backend spec;
-response lists are branded `any_pointer` by generated code, so the backend
-crosses via `set_as`). Same-key-different-target is last-write-wins,
-documented; no scheduler change.
-
-## RPC translation (`server.rs`, T04 narrowed, T09 payloads)
+## RPC translation (`server.rs`)
 
 Thin delegation from `Master` handlers to the node channel
 (`NodeMessenger::request`).
 
 | Method | Wire → Node | Reply mapping |
 |---|---|---|
-| `publishState` | commit/generation/intentHash + specs (id/target validated, bytes retained) | `Published` → `ok`; `NodeError` → `err` text |
-| `getAssignment` | `workerId` (validated) + `lastSeen` | `Assignment` → generation + rebuilt `desiredVms` |
-| `pushData` | `RunningVm.id` → keys (blank ids rejected); healthy = true-on-receipt (liveness only); metrics debug-logged, zero-filled downstream | `Observed` → `ok` |
-| `getClusterStatus` | — | snapshot → generation/commit/percent + worker rows (zeroed resources/metrics, empty `vms`) |
-| `getWorker` | validated id → node lookup → `WorkerDirectory` (see below) | unknown/unavailable → Cap'n Proto failure |
+| `publishState` | commit/generation/intentHash + specs (id/target validated) | `Published` → `ok`; `NodeError` → `err` text |
+| `register` | registration + the worker's capability (see "Worker sessions") | `Reported` → `ok`; `NodeError` → `err` |
+| `heartbeat` | VMs by id and state, plus what is pulled back (see "Worker sessions") | `Reported` → `ok`; blank VM id or `NodeError` → `err` |
+| `getClusterStatus` | — | snapshot → generation/commit/percent, worker rows, VM rows |
+| `getWorker` | validated id → node lookup → the worker's session | unknown/not connected → Cap'n Proto failure |
 
 Content rejections answer through the `Result` union; only broken framing
 or a lost node channel becomes a `Promise` failure.
-
-## Worker capability directory (`directory.rs`)
-
-`Sessions`: the capability each worker registered, per connection (see "Worker sessions and reports" below). Thread-local next to the RPC loop, since capability clients are not `Send`. The capability type is erased to `any_pointer`, as the generated `getWorker` setter requires.
 
 ## Event → reply
 
 | Event | Reply | Notes |
 |---|---|---|
-| `PublishState{commit, generation, intent_hash, entries}` | `Published(generation)` or `NodeError` | Full desired-state replace per generation; entries carry spec bytes |
+| `PublishState{commit, generation, intent_hash, entries}` | `Published(generation)` or `NodeError` | Full desired-state replace per generation |
 | `Deploy{commit, intent_hash, entries}` | `Published(generation)` or `NodeError` | In-process publisher (`control_plane::Publisher`, used by the CI in the monolith): the node picks active + 1; an intent equal to the active one returns the active generation unchanged |
-| `GetAssignment{worker_id, last_seen}` | `Assignment{generation, vms[key+spec]}` | Empty slice (never error) when unknown, unpublished, or up-to-date |
-| `PushData{report}` | `Observed` | Always succeeds; undeclared workers ignored |
+| `Register{worker_id, registration}` | `Reported` or `UnknownWorker` | Keeps the registration bytes |
+| `Heartbeat{worker_id, heartbeat, report}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes, merges the report (liveness, convergence), records it in history |
 | `GetClusterStatus` | `Cluster(ClusterSnapshot)` | Read-only snapshot |
 | `GetWorker{worker_id}` | `Worker(Option<View>)` | `None` when undeclared |
 
 Every loop iteration replies exactly once (`NodeMessenger::request`).
 Transport failures (`Send`, `ReplyClosed`) are distinct from node
-rejections (`NodeError`), so RPC mapping (T04) can tell them apart.
+rejections (`NodeError`).
 
 ## Validation rules (`NodeState::publish`)
 
 - Blank commit → `EmptyCommit`; nothing stored.
 - `generation <= active` → `StaleGeneration{proposed, active}`; nothing stored.
 - Entry target outside declared inventory → `Schedule(UnknownWorker)`; nothing stored.
-- Generations start at 1 (0 is never newer per store poll semantics).
 
 ## Explicit placement (`explicit_map`)
 
 Pure `desired × declared inventory → per-worker slices`. v1 pins every VM
 to a target worker; no bin-packing, labels, or resource fit. Unknown targets
-rejected (typos never silently drop VMs). Keys sorted per worker for
-deterministic polls.
+rejected (typos never silently drop VMs). Keys sorted per worker.
 
 ## Convergence (`ClusterSnapshot`)
 
-- Per worker `up_to_date`: observed generation == active generation **and**
-  reported running keys equal desired keys (order-insensitive).
+- Per worker `up_to_date`: a generation is active and the heartbeat's
+  running keys equal the desired keys (order-insensitive).
 - `convergence_percent`: up-to-date / declared workers, 0–100; 100 with no
   declared workers (vacuous). `is_converged` matches.
-- Heartbeats carry `ObservedReport{worker_id, observed_generation,
-  running: [VmKey], healthy}`; `running.len()` feeds `ObservedState`.
+- Each heartbeat becomes an `ObservedReport{worker_id, running: [VmKey],
+  healthy, vms: [VmSample], host}`; `healthy` means "sent a heartbeat".
 
 ## Inventory seeding
 
@@ -114,7 +103,7 @@ console and serial `Off`; the worker fills disk copy, serial, network).
 
 ## See also
 
-- [../worker/pull-reconcile.md](../worker/pull-reconcile.md) — worker pull + heartbeat
+- [../worker/runtime.md](../worker/runtime.md) — the worker's side: register, heartbeat, what it serves back
 - [../architecture.md](../architecture.md) — system architecture
 - [../context-map.md](../context-map.md) — navigation
 
@@ -134,17 +123,19 @@ console and serial `Off`; the worker fills disk copy, serial, network).
   - `Node::with_recorder` records each new generation and each heartbeat.
   - Events from VM status changes between heartbeats: `worker_seen`, `vm_started`, `vm_failed`, `vm_recovered`, `vm_gone`. Health transitions: `health_failing` (detail `<service>: <output>`), `health_recovered`.
 - **Guest data:** `VmSample` carries health (`HealthSample`) and proxy counters (`EndpointSample`); `getClusterStatus` returns both per VM; the store keeps request totals per VM in `requests` (per tier), read by `getRequestSeries`.
-- **Assignments carry routes:** `getAssignment` copies each stored spec's `routes` (the worker's ingress, `../worker/ingress.md`) with its id and config.
 - **State line:** `cluster` carries `repo` and `run` of the deploying CI run (the console's VM origin).
 - **Wiring:** `embedded::start` and the standalone `main` both open the store, spawn the recorder and give the store to the server. NixOS: `services.procurator.control-plane.metrics.*`.
 
-## Worker sessions and reports (schema 3, plan `deploy-and-atlas.md` T06)
+## Worker sessions
 
 Decision: `../decisions/deployment-pipeline.md` P2. Wire: `commands/schema/master.capnp` `register`, `heartbeat`.
 - **`register(registration, worker)`:** read with `deployment::Worker::read` (blank id refused). The node refuses workers outside the inventory (`NodeError::UnknownWorker`). On success, `Sessions` (`directory.rs`) keeps the capability for the connection it came on.
   - A worker that registers again replaces its session.
   - When a connection closes, `serve_on` drops the sessions it registered.
   - `getWorker` answers with the session; a worker without one answers "not connected".
-- **`heartbeat(heartbeat)`:** read with `deployment::Status::read` (blank id or partial labels refused). The node keeps the message.
-- **Storage:** `NodeState.runtime` keeps each worker's last registration and heartbeat as serialized messages, read again by the reconciler (T09). Liveness and the cluster snapshot still come from `pushData` until T13.
-- **Not yet:** nothing calls commands on a session (T09).
+- **`heartbeat(heartbeat)`:** read with `deployment::Status::read` (blank id or partial labels refused). Then `server.rs` `observe` calls back on the worker's session, when it has one:
+  - `inventory()` when the heartbeat's `inventoryVersion` differs from the one kept on the session (`Sessions::remember`); the session keeps each VM's IP;
+  - `metrics(0)`, every heartbeat (its own interval is T14); the newest sample gives the host and each VM's counters, health and proxy counters.
+  - A failed pull is logged; the report then carries what runs and nothing measured. A blank VM id is refused.
+- **Storage:** `NodeState.runtime` keeps each worker's last registration and heartbeat as serialized messages, read again by the reconciler (T09); the mapped report feeds liveness, `getClusterStatus` and the history.
+- **Not yet:** nothing calls `execute` on a session (T09).

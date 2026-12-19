@@ -10,4 +10,4 @@ Also settled the same day:
 - **Health checks run in the guest** and reach the worker over the guest
   channel (vsock journal), shared with app logs.
 
-Details: `../repohub/delivery-pages.md`, `../worker/pull-reconcile.md` ("Guest channel").
+Details: `../repohub/delivery-pages.md`, `../worker/runtime.md` ("Guest channel").

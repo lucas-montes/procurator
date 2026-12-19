@@ -4,7 +4,6 @@
 {
   rpc_listen_addr = "127.0.0.1:7100"; # no auth: loopback or a trusted network
   health_tick_millis = 1000;
-  poll_interval_millis = 2000;
   heartbeat_interval_millis = 5000;
 
   proxy = {

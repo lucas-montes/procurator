@@ -7,7 +7,7 @@ const MAX_MESSAGES = 500;
 const MAX_LOGS = 1000;
 const MAX_SAMPLES = 120;
 const MAX_PULSES_PER_SECOND = 30;
-const KINDS = ["publish", "poll", "heartbeat", "status", "rpc", "vmm"];
+const KINDS = ["publish", "register", "heartbeat", "status", "rpc", "vmm"];
 
 const app = {
   model: null,
@@ -215,7 +215,6 @@ function describeMessage(m) {
   if (m.vm) parts.push(`vm=${m.vm}`);
   if (m.generation !== undefined && m.generation !== null) parts.push(`gen=${m.generation}`);
   if (m.count !== undefined && m.count !== null) parts.push(`n=${m.count}`);
-  if (m.unchanged) parts.push("unchanged");
   if (m.latency_ms !== undefined && m.latency_ms !== null) parts.push(`${m.latency_ms.toFixed(1)} ms`);
   return parts.join("  ");
 }
@@ -338,10 +337,10 @@ function mapPage() {
 
   const signature = (model) => JSON.stringify([
     model.cluster.known, model.cluster.generation,
-    model.workers.map((w) => [w.id, w.healthy, w.generation, w.age_s === null, w.vms.map((vm) => [vm.key, vm.state, vm.unit])]),
+    model.workers.map((w) => [w.id, w.healthy, w.up_to_date, w.age_s === null, w.vms.map((vm) => [vm.key, vm.state, vm.unit])]),
   ]);
 
-  const quiet = (m) => m.outcome === "ok" && (m.unchanged === true || m.kind === "heartbeat" || m.method === "vm.counters");
+  const quiet = (m) => m.outcome === "ok" && (m.kind === "heartbeat" || m.method === "vm.counters");
 
   function pulse(m) {
     if (!geo || !pulses) return;
@@ -434,7 +433,7 @@ function mapPage() {
         svg("rect", { x: box.x, y: box.y, width: box.width, height: box.height, rx: 10, class: `node${w.healthy ? "" : " down"}` }),
         svg("text", { x: box.x + 12, y: box.y + 20, "font-weight": 600 }, w.id),
         svg("text", { x: box.x + box.width - 12, y: box.y + 20, "text-anchor": "end", class: "muted" },
-          w.healthy ? `gen ${w.generation}` : (w.age_s === null ? "no logs" : "stale")),
+          w.healthy ? (w.up_to_date ? "up to date" : "behind") : (w.age_s === null ? "no logs" : "stale")),
       );
       w.vms.forEach((vm, index) => {
         const col = index % 2;
@@ -523,7 +522,7 @@ function mapPage() {
             el("div", { class: "panel map-panel" },
               el("div", { class: "map-tools" },
                 kindsLegend,
-                el("label", {}, showAll, "animate unchanged polls and heartbeats"),
+                el("label", {}, showAll, "animate heartbeats"),
               ),
               el("div", { class: "map-svg" }, mapNode),
             ),
@@ -605,7 +604,7 @@ function machinesPage() {
           el("td", {}, link(machinePath(w.id), w.id)),
           el("td", {}, w.healthy ? badge("healthy") : badge(w.age_s === null ? "no logs" : "unhealthy", "unhealthy")),
           el("td", {}, fmtAge(w.age_s)),
-          el("td", {}, w.generation),
+          el("td", {}, w.up_to_date ? badge("yes", "ok") : badge("no", "pend")),
           el("td", {}, w.vms.length),
           el("td", {}, used === null ? "–" : `${fmtBytes(used)} / ${fmtBytes(w.host.mem_total)}`),
           el("td", {}, w.host.cpus ? `${w.host.load1.toFixed(2)} (${w.host.cpus} CPUs)` : "–"),
@@ -617,7 +616,7 @@ function machinesPage() {
         el("div", { class: "panel table-wrap" },
           rows.length
             ? el("table", {},
-              el("thead", {}, el("tr", {}, ...["Machine", "Health", "Last state line", "Generation", "VMs", "Memory used", "Load"].map((h) => el("th", {}, h)))),
+              el("thead", {}, el("tr", {}, ...["Machine", "Health", "Last state line", "Up to date", "VMs", "Memory used", "Load"].map((h) => el("th", {}, h)))),
               el("tbody", {}, rows))
             : el("p", { class: "empty" }, "No workers known yet.")),
       );
@@ -686,7 +685,6 @@ function machinePage(id) {
         el("h1", {}, id, " ", w.healthy ? badge("healthy") : badge("unhealthy")),
         el("div", { class: "stats" },
           stat("Last state line", fmtAge(w.age_s)),
-          stat("Applied generation", w.generation),
           stat("Up to date", w.up_to_date ? "yes" : "no"),
           stat("VMs", w.vms.length),
           stat("CPUs", w.host.cpus || "–"),
@@ -722,16 +720,13 @@ function machinePage(id) {
 // ---------- needs attention ----------
 
 // What an operator should look at now, longest first: VMs not running as
-// desired, machines not heard from, machines behind the generation.
+// desired, machines not heard from, machines not up to date.
 function attentionItems(model) {
   const items = [];
   for (const worker of model.workers) {
     if (!worker.healthy) {
       items.push({ age: worker.age_s ?? Infinity, what: link(machinePath(worker.id), worker.id), state: worker.age_s === null ? "never seen" : "silent", cls: "bad", since: worker.age_s });
       continue;
-    }
-    if (model.cluster.known && worker.generation !== model.cluster.generation) {
-      items.push({ age: 0, what: link(machinePath(worker.id), worker.id), state: `on generation ${worker.generation}`, cls: "pend", since: null });
     }
     for (const vm of worker.vms) {
       if (vm.state === "running") continue;
@@ -765,7 +760,7 @@ function placementPage() {
     render(view) {
       const model = app.model;
       const panels = model.workers.map((worker) => {
-        const behind = model.cluster.known && worker.generation !== model.cluster.generation;
+        const behind = model.cluster.known && !worker.up_to_date;
         const rows = worker.vms.map((vm) => el("tr", { class: "clickable", onclick: () => navigate(vmPath(worker.id, vm.key)) },
           el("td", {}, link(vmPath(worker.id, vm.key), vm.key)),
           el("td", {}, badge(vm.state)),
@@ -778,7 +773,7 @@ function placementPage() {
         return el("div", { class: "panel" },
           el("h2", {}, link(machinePath(worker.id), worker.id), " ",
             badge(worker.healthy ? "healthy" : "unhealthy"), " ",
-            behind ? badge(`generation ${worker.generation}`, "pend") : badge(`generation ${worker.generation}`, "ok")),
+            behind ? badge("behind", "pend") : badge("up to date", "ok")),
           rows.length
             ? el("div", { class: "table-wrap" }, el("table", {},
                 el("thead", {}, el("tr", {}, ...["VM", "State", "For", "Desired", "IP", "CPU", "Memory"].map((h) => el("th", {}, h)))),
@@ -835,7 +830,6 @@ function vmPage(workerId, key) {
           stat("IP", vm.ip || "–"),
           stat("Uptime", fmtDuration(vm.uptime_s)),
           stat("Desired", vm.desired ? "yes" : "no"),
-          stat("Applied generation", w.generation),
         ));
       const metrics = el("div", { class: "panel" }, el("h2", {}, "Resources"),
         sparkline(samples.map((s) => ({ value: s.cpu })), "CPU (VMM process, % of one core)", (v) => `${v.toFixed(1)} %`),

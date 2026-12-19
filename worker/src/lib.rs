@@ -8,7 +8,6 @@ pub mod logging;
 mod metrics;
 mod msglog;
 mod proxy;
-mod pull;
 mod server;
 mod session;
 mod vmm;
@@ -49,7 +48,6 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let rpc_listen_addr = config.rpc_listen_addr();
     let health_tick_millis = config.health_tick_millis();
     let master_addr = config.master_addr();
-    let poll_interval = std::time::Duration::from_millis(config.poll_interval_millis().get());
     let heartbeat_interval =
         std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
     let ingress = config.take_ingress();
@@ -61,7 +59,7 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
         proxy,
         ingress,
         health_tick_millis,
-        pull::PollConfig::new(worker_id, master_addr, poll_interval, heartbeat_interval),
+        heartbeat::HeartbeatConfig::new(worker_id, master_addr, heartbeat_interval),
         factory,
         db,
     )
@@ -73,7 +71,7 @@ async fn run<F>(
     proxy_config: config::ProxyConfig,
     ingress: Option<config::IngressConfig>,
     health_tick_millis: std::num::NonZeroU64,
-    poll_config: pull::PollConfig,
+    heartbeat_config: heartbeat::HeartbeatConfig,
     factory: F,
     db: database::Database,
 ) where
@@ -85,13 +83,8 @@ async fn run<F>(
 
     let (tx, rx) = mpsc::channel(100);
 
-    let reconciler = pull::Reconciler::new(factory.clone(), tx.clone());
     let server = Server::new(reader_registry.clone(), factory, tx, rpc_listen_addr);
-    // Poll and heartbeat share the applied-generation cell: the heartbeat
-    // reports whatever the poll loop last reconciled (0 until then), and the
-    // supervisor forgets it when a VM fails so the poll recreates it.
-    let applied = pull::AppliedGeneration::new();
-    let supervisor = Supervisor::new(writer_registry, rx, applied.clone());
+    let supervisor = Supervisor::new(writer_registry, rx);
 
     let supervisor_task = task::spawn(supervisor.run(health_tick_millis));
     let proxy_task = task::spawn(serve_tls_proxy(proxy_config, reader_registry.clone()));
@@ -105,22 +98,14 @@ async fn run<F>(
 
     let local_set = task::LocalSet::new();
     let rpc_handle = local_set.spawn_local(server.clone().serve(rpc_listen_addr));
-    let poll_handle = local_set.spawn_local(pull::run_poll_loop(
-        poll_config.clone(),
-        reconciler,
-        reader_registry.clone(),
-        applied.clone(),
-    ));
     let state_log_handle = local_set.spawn_local(heartbeat::run_state_log_loop(
-        poll_config.worker_id().to_owned(),
-        poll_config.heartbeat_interval(),
-        applied.clone(),
+        heartbeat_config.worker_id().to_owned(),
+        heartbeat_config.interval(),
         reader_registry.clone(),
     ));
     let heartbeat_handle = local_set.spawn_local(heartbeat::run_heartbeat_loop(
-        poll_config,
+        heartbeat_config,
         reader_registry,
-        applied,
         server.clone(),
     ));
 
@@ -129,7 +114,7 @@ async fn run<F>(
         res = proxy_task      => tracing::error!(?res, "proxy exited"),
         res = ingress_task    => tracing::error!(?res, "ingress exited"),
         res = local_set.run_until(async {
-            let _ = tokio::join!(rpc_handle, poll_handle, heartbeat_handle, state_log_handle);
+            let _ = tokio::join!(rpc_handle, heartbeat_handle, state_log_handle);
         }) => tracing::error!(?res, "local tasks exited"),
     }
 }

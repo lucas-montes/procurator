@@ -14,7 +14,7 @@ It builds everything **only by reading the logs each service already writes**. S
 
 Services log JSON lines through plain `tracing` macros, following [`context/specs/log-events.md`](../context/specs/log-events.md):
 
-- **Message lines:** one per RPC, poll, heartbeat or Cloud Hypervisor call.
+- **Message lines:** one per RPC, heartbeat or Cloud Hypervisor call.
 - **State lines:** written periodically, desired state from the control plane and observed state with metrics from each worker.
 - **Change lines and plain logs.**
 
