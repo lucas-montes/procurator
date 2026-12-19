@@ -306,8 +306,12 @@ function showAnswer(answer) {
   line.replaceChildren(el("b", {}, answer.title), el("span", {}, answer.text ? ` ${answer.text}` : ""));
 }
 
-function showInspector() {
-  inspect(state.root.querySelector(".atlas-inspector"), {
+// `force`: also while the user types in a command field (a map refresh
+// would take their focus).
+function showInspector(force) {
+  const panel = state.root.querySelector(".atlas-inspector");
+  if (!force && panel.querySelector(".ai-commands")?.contains(document.activeElement)) return;
+  inspect(panel, {
     atlas: state.atlas,
     graph: state.graph,
     selected: state.selected,
@@ -319,6 +323,7 @@ function showInspector() {
     },
     select,
     toggleCollapse,
+    refresh: () => showInspector(true),
   });
 }
 

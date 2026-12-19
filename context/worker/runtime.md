@@ -131,6 +131,15 @@ The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `pa
 - **Delete is abrupt** (`vm.delete`, then the processes are killed): what
   the guest has not flushed to a volume is lost.
 
+## Operator calls (`server.rs`, `flows.rs`, plan T32)
+
+On the `Worker` capability (reached through the control plane's `getWorker`, or on the test listener):
+- `pauseVm`, `resumeVm`: fail on an unknown VM; the handle keeps `paused`, heartbeats send `paused` and skip reading its units.
+- `snapshotVm(id)`: pauses, `vm.snapshot` to `<state>/backups/<vm>/<unix>-snapshot`, resumes (unless an operator paused it). Answers the directory.
+- `backupDisk(id)`: pauses, copies each volume (`cp --reflink=auto --sparse=always`) to `<state>/backups/<vm>/<unix>-disks`, resumes. Fails for a VM without volumes. Nothing prunes `backups/`.
+- `capture(id, seconds, maxBytes)`: `tcpdump -i <tap> -U -n -s 0 -w -` for at most 60 s and 16 MiB; the last packet may be cut at the limit.
+- `filterFlow(id, peer, block|throttle, rateKbytes, seconds)`: nftables rules in table `bridge procurator_flows` (chains forward, input, output at priority -10): from the VM `iifname <tap>` (with `ip daddr <peer>`), to it `oifname <tap>` (with `ip saddr <peer>`); verdict `drop` or `limit rate over N kbytes/second drop`; comment `procurator expires=<unix>`, at most a day. `sweep()` (every 5 s) deletes expired rules by handle; it stops when the host has no `nft`. The Nix unit has `nftables` and `tcpdump` on its PATH.
+
 ## Limits
 
 - TAPs of a worker that stopped without deleting its VMs are left on the

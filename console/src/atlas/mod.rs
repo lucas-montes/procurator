@@ -3,5 +3,5 @@ mod delta;
 mod graph;
 mod model;
 
-pub use client::spawn;
+pub use client::{dial, spawn};
 pub use model::Directory;

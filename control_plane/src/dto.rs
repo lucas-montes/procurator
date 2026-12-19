@@ -442,6 +442,24 @@ pub enum NodeEvent {
     },
     /// A worker's session ended with its connection.
     Disconnected { worker_id: WorkerId },
+    /// Stop (or allow again) creating VMs on a worker (`Master.cordon`).
+    Cordon { worker_id: WorkerId, cordoned: bool },
+    /// Cordon a worker and name the VMs its files still place there
+    /// (`Master.drain`).
+    Drain { worker_id: WorkerId },
+    /// Where each VM of a scope runs (`Master.pauseScope`).
+    ScopeVms {
+        project: String,
+        environment: String,
+    },
+    /// An operator's command for one VM of a scope, encoded: a restart of
+    /// `service`, or with none a delete (`restartService`, `recreateVm`).
+    Operate {
+        project: String,
+        environment: String,
+        vm: String,
+        service: Option<String>,
+    },
 }
 
 /// Typed replies, one per event variant in order.
@@ -463,6 +481,12 @@ pub enum NodeReply {
     Declared,
     /// A registration or heartbeat was kept.
     Reported,
+    /// What an operator command did.
+    Operated(String),
+    /// A scope's VMs: (worker, VM key) each.
+    Vms(Vec<(String, String)>),
+    /// An operator's command, for `worker`'s session.
+    Command { worker: String, command: Vec<u8> },
 }
 
 /// Node failures with operator-facing messages.

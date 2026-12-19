@@ -323,6 +323,7 @@ struct Heartbeat {
 enum VmState {
   running @0;
   failed @1;
+  paused @2;                       # an operator paused it: the plan leaves it alone
 }
 
 enum UnitState {

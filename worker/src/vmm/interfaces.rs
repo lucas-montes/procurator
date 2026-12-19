@@ -409,6 +409,26 @@ where
         None
     }
 
+    /// Whether an operator paused the VM (`pauseVm`); a paused VM is
+    /// reported `paused` and its services are not read.
+    fn paused(&self) -> bool {
+        false
+    }
+
+    /// A snapshot of the VM, paused for it; returns the directory written.
+    fn snapshot(&self) -> impl Future<Output = Result<std::path::PathBuf, HandleError>> + Send {
+        async { Err(HandleError::Lifecycle(String::from("snapshot unsupported"))) }
+    }
+
+    /// A copy of the VM's volumes, paused for it; returns the directory.
+    fn backup(&self) -> impl Future<Output = Result<std::path::PathBuf, HandleError>> + Send {
+        async {
+            Err(HandleError::Lifecycle(String::from(
+                "disk backup unsupported",
+            )))
+        }
+    }
+
     /// Grows or shrinks the running VM within its ceiling.
     fn resize(
         &self,

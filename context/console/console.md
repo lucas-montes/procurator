@@ -189,7 +189,14 @@ Log convention:
     prints `services.procurator.console.views."<name>" = { … };`, saves, or
     cancels back to the previous settings. `procuratorAtlas.stats().settings`
     and `kind(id)` serve scripted checks.
-  - Not yet: the command catalogue (T32).
+  - Commands (T32, `commands.js`): each inspector's target (the card's VM,
+    with a picker when it holds several; the machine; a link's VM end against
+    its peer; a project group's scope) gets its catalogue: buttons with their
+    fields, a confirm-by-name form for dangerous ones, "Preview plan" before
+    rollback (rollback stays disabled until that generation was previewed),
+    the answer under its command, a capture downloaded as pcap. A map refresh
+    doesn't re-render the inspector while focus is in a command field. Team
+    groups (group by owner) show on-call contacts and runbook links.
 
 ### Login, sessions, audit (`src/access/`, T31)
 - **Mechanism (repohub's model):** `console <config> token <user> [label]`
@@ -205,8 +212,21 @@ Log convention:
 - **Re-checked on every request:** a user dropped from the directory loses
   access at the next refresh (403 `not in the directory`).
 - **Commands:** `POST /api/commands/<name> {target, parameters}`. Allowed for
-  members (nested groups included) of `command_groups`. The catalogue is T32:
-  today an allowed call answers 404 `failed: no such command`.
+  members (nested groups included) of `command_groups`. `src/operate/`:
+  `catalogue.rs` resolves the name and target against the current atlas
+  snapshot (`vm:<key>` → worker, scope and VM; `machine:<worker>`;
+  `scope:<project>/<environment>`; a link's peer node → its `ip` fact) and
+  checks `parameters.confirm` for dangerous ones; `thread.rs` runs the call
+  on its own thread (Cap'n Proto is `!Send`), dialing `[atlas] master_addr`
+  per command with a 90 s limit. Worker calls go through the control plane:
+  `getWorker(id)` returns the capability the worker registered, so the
+  console never dials a worker. Answers: 200 `ok: …`, a pcap attachment
+  (`application/vnd.tcpdump.pcap`), 400 `refused: …` (unknown command,
+  wrong target, bad parameter, not confirmed), 502 `failed: …` (the
+  control plane's or worker's error), 503 without a control plane. The
+  rollback preview is `listGenerations` + `getPlan` on that generation's
+  file, keeping the scope's own steps (other scopes' pending steps are
+  counted, not listed). The audit line is the answer's first line.
 - **Audit log:** SQLite table `audit` (at, user, action, target, parameters,
   result); UPDATE and DELETE raise through triggers. Every attempt is logged:
   allowed, denied (`denied: not logged in`, user `anonymous`; `not in a

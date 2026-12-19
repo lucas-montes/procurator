@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T31 done; T16 waits on its manual run. Next: T32. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T32 done; T16 waits on its manual run. Next: T33. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -726,7 +726,21 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Danger confirmation:** dangerous commands confirm by name. Rollback shows the `Plan` first.
 - **Done:** each command runs against the dev cluster and shows its result and audit entry. Throttle and block expire on their own, and rollback restores the previous generation.
 - **Verify:** RPC tests per new command; a manual run of each command from the UI.
-- Status: todo
+- Status: done (2026-12-19), except the parts that need a VM.
+  - **Built:**
+    - schema: `Worker` `snapshotVm`, `backupDisk`, `capture`, `filterFlow`; `Master` `cordon`, `drain`, `pauseScope`, `restartService`, `recreateVm`; `VmState.paused`;
+    - deployment: `Step::restart` and `Step::delete` (reason `operator command`); `plan` leaves a paused VM alone;
+    - control plane: cordon in the reconciler (no `createVm` on a cordoned worker), with events; drain; pause and resume per scope; restart and recreate encoded from `Step` and called now;
+    - worker: snapshot and disk backup under `<state>/backups/`, `flows.rs` (nftables rules with expiry and a 5 s sweep; tcpdump capture), resume failing on an unknown VM as pause does;
+    - console: `src/operate/` (catalogue + command thread through `getWorker`), `commands.js` (buttons, confirm by name, rollback preview, pcap download, on-call and runbook links).
+  - **Checked:**
+    - clippy `-D warnings` clean, 409 tests pass, `nix build .#worker .#control_plane .#console` and `nix flake check --no-build` pass;
+    - every command through `POST /api/commands` on the scratch cluster: cordon, uncordon, drain (reports the statically placed VMs), pause-all and resume-all, restart-service, recreate, trace answer; bad confirmation, unknown command, wrong target kind and out-of-range seconds answer 400 `refused`; a user outside `command_groups` gets 403; every attempt is in the audit log;
+    - rollback: preview then rollback of `python-server/dev` to generation 1 and back to 2, through the console;
+    - nftables and tcpdump by hand in a user network namespace (a bridge, a veth "VM"): the block rule stops ping, an expired rule is deleted by handle while an unexpired one stays, the throttle rule is accepted, the capture is a valid pcap;
+    - headless Chromium: 16 checks (VM, machine and project-group catalogues, confirm by name, wrong name refused, rollback disabled until previewed, preview shown, cordon and uncordon answers, typed values survive a map refresh).
+  - **Not checked (needs a worker that runs VMs, as T16):** pause, resume, snapshot, backup, logs, capture and filter on a real VM; VM commands reached only their "no VM" answers.
+  - **Proposed tests (not written):** `catalogue::resolve` per target kind, danger confirmation and parameter bounds; a control plane RPC test per new call against a stub worker (cordon holds back a `createVm`, pauseScope counts failures, restart and recreate send the right command); `flows.rs` script text and the sweep's parsing of an `nft -j` sample; a console route test that an allowed command audits `ok:` or `refused:`.
 
 ### T33: Validation and cleanup
 - **Boundaries:**

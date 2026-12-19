@@ -75,6 +75,20 @@ interface Master(BackendConfig) {
   # Incidents (plan T28): open ones only, or every one opened since `since`,
   # newest first. Needs `[metrics]`.
   getIncidents @21 (openOnly :Bool, since :Int64) -> (result :Common.Result(History.Incidents, Text));
+
+  # Operator commands (plan T32). Each answers what it did, or why not.
+  # Stops (or allows again) placing VMs on a worker; VMs already there stay.
+  cordon @22 (workerId :Text, cordoned :Bool) -> (result :Common.Result(Text, Text));
+  # Cordons the worker and names the VMs still on it: static placement
+  # pins them, so they move by changing their deployment files.
+  drain @23 (workerId :Text) -> (result :Common.Result(Text, Text));
+  # Pauses (or resumes) every VM of a scope where it runs.
+  pauseScope @24 (project :Text, environment :Text, paused :Bool) -> (result :Common.Result(Text, Text));
+  # Restarts one service as its current file declares it.
+  restartService @25 (project :Text, environment :Text, vm :Text, service :Text)
+      -> (result :Common.Result(Text, Text));
+  # Deletes a VM from its worker; the reconciler creates it again.
+  recreateVm @26 (project :Text, environment :Text, vm :Text) -> (result :Common.Result(Text, Text));
 }
 
 # What a publish or rollback made current.

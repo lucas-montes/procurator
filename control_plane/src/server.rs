@@ -32,7 +32,7 @@ use crate::{
     },
     msglog::{Endpoint, Msg},
     people::{Directory, write_directory},
-    reconcile::{Dispatch, run_executor},
+    reconcile::{Dispatch, Outcome, call, run_executor},
     registry::WorkerId,
     store::{StoreError, VmKey},
 };
@@ -397,6 +397,7 @@ async fn observe(
         let id = read_text(vm.get_id()?)?;
         let status = match vm.get_state() {
             Ok(commands::common_capnp::VmState::Running) => "running",
+            Ok(commands::common_capnp::VmState::Paused) => "paused",
             Ok(commands::common_capnp::VmState::Failed) | Err(_) => "failed",
         };
         let ip = sessions.ip(&worker, &id).unwrap_or_default();
@@ -1208,6 +1209,131 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
+    fn cordon(
+        &mut self,
+        params: commands::master_capnp::master::CordonParams<T>,
+        mut results: commands::master_capnp::master::CordonResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let mut msg = Msg::start("rpc", "cordon", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let cordoned = params.get_cordoned();
+            let done = match WorkerId::new(read_text(params.get_worker_id()?)?) {
+                Ok(worker_id) => {
+                    operated(
+                        &messenger,
+                        NodeEvent::Cordon {
+                            worker_id,
+                            cordoned,
+                        },
+                    )
+                    .await
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            write_outcome(results.get().init_result(), done, &mut msg)
+        })
+    }
+
+    fn drain(
+        &mut self,
+        params: commands::master_capnp::master::DrainParams<T>,
+        mut results: commands::master_capnp::master::DrainResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let mut msg = Msg::start("rpc", "drain", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let done = match WorkerId::new(read_text(params.get()?.get_worker_id()?)?) {
+                Ok(worker_id) => operated(&messenger, NodeEvent::Drain { worker_id }).await,
+                Err(error) => Err(error.to_string()),
+            };
+            write_outcome(results.get().init_result(), done, &mut msg)
+        })
+    }
+
+    fn pause_scope(
+        &mut self,
+        params: commands::master_capnp::master::PauseScopeParams<T>,
+        mut results: commands::master_capnp::master::PauseScopeResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let directory = self.directory.clone();
+        let mut msg = Msg::start("rpc", "pauseScope", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let paused = params.get_paused();
+            let event = NodeEvent::ScopeVms {
+                project: read_text(params.get_project()?)?,
+                environment: read_text(params.get_environment()?)?,
+            };
+            let done = match messenger.request(event).await {
+                Ok(Ok(NodeReply::Vms(vms))) => Ok(pause_all(&directory, &vms, paused).await),
+                Ok(Ok(other)) => Err(format!("unexpected reply {other:?}")),
+                Ok(Err(error)) => Err(error.to_string()),
+                Err(error) => Err(error.to_string()),
+            };
+            write_outcome(results.get().init_result(), done, &mut msg)
+        })
+    }
+
+    fn restart_service(
+        &mut self,
+        params: commands::master_capnp::master::RestartServiceParams<T>,
+        mut results: commands::master_capnp::master::RestartServiceResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let directory = self.directory.clone();
+        let mut msg = Msg::start("rpc", "restartService", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let service = read_text(params.get_service()?)?;
+            let vm = read_text(params.get_vm()?)?;
+            let project = read_text(params.get_project()?)?;
+            let environment = read_text(params.get_environment()?)?;
+            let named = format!("{service} on {vm}.{environment}.{project}");
+            let event = NodeEvent::Operate {
+                project,
+                environment,
+                vm,
+                service: Some(service),
+            };
+            let done = run_operation(&messenger, &directory, event)
+                .await
+                .map(|worker| format!("{named} restarted ({worker})"));
+            write_outcome(results.get().init_result(), done, &mut msg)
+        })
+    }
+
+    fn recreate_vm(
+        &mut self,
+        params: commands::master_capnp::master::RecreateVmParams<T>,
+        mut results: commands::master_capnp::master::RecreateVmResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let directory = self.directory.clone();
+        let mut msg = Msg::start("rpc", "recreateVm", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let vm = read_text(params.get_vm()?)?;
+            let project = read_text(params.get_project()?)?;
+            let environment = read_text(params.get_environment()?)?;
+            let named = format!("{vm}.{environment}.{project}");
+            let event = NodeEvent::Operate {
+                project,
+                environment,
+                vm,
+                service: None,
+            };
+            let done = run_operation(&messenger, &directory, event)
+                .await
+                .map(|worker| {
+                    format!("{named} deleted on {worker}; the reconciler creates it again")
+                });
+            write_outcome(results.get().init_result(), done, &mut msg)
+        })
+    }
+
     fn get_device_series(
         &mut self,
         params: commands::master_capnp::master::GetDeviceSeriesParams<T>,
@@ -1290,6 +1416,100 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
             }
             Ok(())
         })
+    }
+}
+
+/// Asks the node for an operator command's text.
+async fn operated(messenger: &NodeMessenger, event: NodeEvent) -> Result<String, String> {
+    match messenger.request(event).await {
+        Ok(Ok(NodeReply::Operated(text))) => Ok(text),
+        Ok(Ok(other)) => Err(format!("unexpected reply {other:?}")),
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Has the node encode an operator command, then calls it on the session
+/// of the worker it names; returns that worker.
+async fn run_operation(
+    messenger: &NodeMessenger,
+    directory: &Sessions,
+    event: NodeEvent,
+) -> Result<String, String> {
+    let (worker, command) = match messenger.request(event).await {
+        Ok(Ok(NodeReply::Command { worker, command })) => (worker, command),
+        Ok(Ok(other)) => return Err(format!("unexpected reply {other:?}")),
+        Ok(Err(error)) => return Err(error.to_string()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let client = WorkerId::new(worker.clone())
+        .map_err(|error| error.to_string())
+        .and_then(|id| directory.lookup(&id).map_err(|error| error.to_string()))?;
+    match call(&client, &command).await {
+        Outcome::Applied => Ok(worker),
+        Outcome::Failed(why) => Err(format!("{worker}: {why}")),
+        Outcome::Busy => Err(format!("{worker} is busy with that VM; try again")),
+        Outcome::Lost(why) => Err(format!("{worker} did not answer: {why}")),
+    }
+}
+
+/// Pauses (or resumes) each `(worker, VM key)`; says how many and which
+/// failed.
+async fn pause_all(directory: &Sessions, vms: &[(String, String)], paused: bool) -> String {
+    let mut failed = Vec::new();
+    for (worker, key) in vms {
+        let client = match WorkerId::new(worker.clone())
+            .map_err(|error| error.to_string())
+            .and_then(|id| directory.lookup(&id).map_err(|error| error.to_string()))
+        {
+            Ok(client) => client,
+            Err(error) => {
+                failed.push(format!("{key}: {error}"));
+                continue;
+            }
+        };
+        let sent = if paused {
+            let mut request = client.pause_vm_request();
+            request.get().set_id(key.as_str());
+            request.send().promise.await.map(drop)
+        } else {
+            let mut request = client.resume_vm_request();
+            request.get().set_id(key.as_str());
+            request.send().promise.await.map(drop)
+        };
+        if let Err(error) = sent {
+            failed.push(format!("{key}: {error}"));
+        }
+    }
+    let verb = if paused { "paused" } else { "resumed" };
+    let done = vms.len() - failed.len();
+    if failed.is_empty() {
+        format!("{verb} {done} of {} VMs", vms.len())
+    } else {
+        format!(
+            "{verb} {done} of {} VMs; not: {}",
+            vms.len(),
+            failed.join("; ")
+        )
+    }
+}
+
+/// Writes an operator command's outcome into its `Result(Text, Text)`.
+fn write_outcome(
+    mut result: commands::common_capnp::result::Builder<'_, capnp::text::Owned, capnp::text::Owned>,
+    done: Result<String, String>,
+    msg: &mut Msg,
+) -> Result<(), capnp::Error> {
+    match done {
+        Ok(text) => {
+            info!(outcome = %text, "operator command");
+            msg.ok();
+            result.set_ok(text.as_str())
+        }
+        Err(text) => {
+            msg.rejected(&text);
+            result.set_err(text.as_str())
+        }
     }
 }
 

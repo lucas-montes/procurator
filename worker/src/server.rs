@@ -7,6 +7,7 @@ use tracing::{debug, error, info, instrument, warn};
 
 use super::{
     executor::{Executor, Outcome},
+    flows,
     guest::Span,
     hardware::Hardware,
     msglog::logged,
@@ -173,29 +174,26 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
             let vm_id = request
                 .get()
                 .and_then(commands::worker_capnp::worker::resume_vm_params::Reader::get_id)
-                .inspect_err(|err| error!(?err, "Invalid pause_vm RPC payload: missing id"))?
+                .inspect_err(|err| error!(?err, "Invalid resume_vm RPC payload: missing id"))?
                 .to_str()
                 .map_err(|err| {
-                    error!(?err, "Invalid pause_vm id: non-UTF8 text");
+                    error!(?err, "Invalid resume_vm id: non-UTF8 text");
                     capnp::Error::failed(format!("invalid vm id utf8: {err}"))
                 })?;
 
-            debug!(vm_id, "resume_vm request parsed; spawning background task");
+            debug!(vm_id, "resume_vm request parsed");
 
             let guard = state.get().await;
-            let Some(handle) = guard.get(vm_id) else {
+            let handle = guard.get(vm_id).ok_or_else(|| {
                 warn!(vm_id, "resume_vm requested unknown VM id");
-                return Ok(());
-            };
-            if let Err(err) = handle.resume().await {
-                error!(vm_id, ?err, "background resume_vm failed");
-                Err(capnp::Error::failed(format!(
-                    "background resume failed: {err}"
-                )))
-            } else {
-                info!(vm_id, "background resume_vm succeeded");
-                Ok(())
-            }
+                capnp::Error::failed(format!("VM with id {vm_id} doesn't exist"))
+            })?;
+            handle.resume().await.map_err(|err| {
+                error!(vm_id, ?err, "resume_vm failed");
+                capnp::Error::failed(format!("resume failed: {err}"))
+            })?;
+            info!(vm_id, "resume_vm succeeded");
+            Ok(())
         })
     }
 
@@ -298,6 +296,118 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
     }
 
     /// The kept spans of one trace from every VM here, oldest first.
+    fn snapshot_vm(
+        &mut self,
+        request: commands::worker_capnp::worker::SnapshotVmParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::SnapshotVmResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("snapshotVm", self.peer, async move {
+            let vm_id = request.get()?.get_id()?.to_str()?;
+            let guard = state.get().await;
+            let done = match guard.get(vm_id) {
+                Some(handle) => handle.snapshot().await.map_err(|e| e.to_string()),
+                None => Err(format!("no VM {vm_id} on this worker")),
+            };
+            write_text(
+                response.get().init_result(),
+                done.map(|dir| format!("snapshot written to {}", dir.display())),
+            );
+            Ok(())
+        })
+    }
+
+    fn backup_disk(
+        &mut self,
+        request: commands::worker_capnp::worker::BackupDiskParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::BackupDiskResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("backupDisk", self.peer, async move {
+            let vm_id = request.get()?.get_id()?.to_str()?;
+            let guard = state.get().await;
+            let done = match guard.get(vm_id) {
+                Some(handle) => handle.backup().await.map_err(|e| e.to_string()),
+                None => Err(format!("no VM {vm_id} on this worker")),
+            };
+            write_text(
+                response.get().init_result(),
+                done.map(|dir| format!("volumes copied to {}", dir.display())),
+            );
+            Ok(())
+        })
+    }
+
+    fn capture(
+        &mut self,
+        request: commands::worker_capnp::worker::CaptureParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::CaptureResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("capture", self.peer, async move {
+            let params = request.get()?;
+            let vm_id = params.get_id()?.to_str()?;
+            // Why the tap name copied: the registry stays unlocked while tcpdump runs.
+            let tap = state
+                .get()
+                .await
+                .get(vm_id)
+                .and_then(|handle| handle.network().map(|network| network.tap().to_owned()));
+            let captured = match tap {
+                Some(tap) => {
+                    flows::capture(&tap, params.get_seconds(), params.get_max_bytes()).await
+                }
+                None => Err(format!("no VM {vm_id} with a tap on this worker")),
+            };
+            let mut result = response.get().init_result();
+            match captured {
+                Ok(pcap) => result.set_ok(pcap.as_slice())?,
+                Err(error) => result.set_err(error.as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn filter_flow(
+        &mut self,
+        request: commands::worker_capnp::worker::FilterFlowParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::FilterFlowResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("filterFlow", self.peer, async move {
+            let params = request.get()?;
+            let vm_id = params.get_id()?.to_str()?;
+            let peer = params.get_peer()?.to_str()?.trim();
+            let verdict = match params.get_action()? {
+                commands::worker_capnp::FlowAction::Block => flows::Verdict::Block,
+                commands::worker_capnp::FlowAction::Throttle => {
+                    flows::Verdict::Throttle(params.get_rate_kbytes())
+                }
+            };
+            let peer = if peer.is_empty() {
+                Ok(None)
+            } else {
+                peer.parse::<std::net::Ipv4Addr>()
+                    .map(Some)
+                    .map_err(|_| format!("peer {peer:?} is not an IPv4 address"))
+            };
+            let tap = state
+                .get()
+                .await
+                .get(vm_id)
+                .and_then(|handle| handle.network().map(|network| network.tap().to_owned()));
+            let done = match (tap, peer) {
+                (_, Err(error)) => Err(error),
+                (None, _) => Err(format!("no VM {vm_id} with a tap on this worker")),
+                (Some(tap), Ok(peer)) => {
+                    flows::filter(&tap, peer, verdict, params.get_seconds()).await
+                }
+            };
+            write_text(response.get().init_result(), done);
+            Ok(())
+        })
+    }
+
     fn trace(
         &mut self,
         request: commands::worker_capnp::worker::TraceParams<F::BackendConfig>,
@@ -439,4 +549,16 @@ fn measured(
         }
     }
     Ok(())
+}
+
+/// Writes an operator command's outcome into its `Result(Text, Text)`.
+fn write_text(
+    mut result: commands::common_capnp::result::Builder<'_, capnp::text::Owned, capnp::text::Owned>,
+    done: Result<String, String>,
+) {
+    match done {
+        Ok(text) => result.set_ok(text.as_str()),
+        Err(text) => result.set_err(text.as_str()),
+    }
+    .unwrap_or_else(|error| error!(%error, "result not written"));
 }

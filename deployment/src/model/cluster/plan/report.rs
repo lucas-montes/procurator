@@ -53,6 +53,7 @@ impl<'m> Status<'m> {
             let state = match vm.get_state()? {
                 WireVm::Running => VmState::Running,
                 WireVm::Failed => VmState::Failed,
+                WireVm::Paused => VmState::Paused,
             };
             self.vm(worker, id, state);
             for unit in vm.get_units()? {

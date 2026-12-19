@@ -6,6 +6,7 @@ mod atlas;
 mod config;
 mod http;
 mod model;
+mod operate;
 mod parse;
 mod sources;
 
@@ -49,6 +50,7 @@ async fn main() {
     };
 
     let http_addr = config.http_addr();
+    let master_addr = config.atlas().master_addr();
     let feed = atlas::spawn(config.atlas().master_addr(), config.atlas().refresh()).unwrap_or_else(
         |err| {
             eprintln!("cannot start the atlas: {err}");
@@ -80,7 +82,17 @@ async fn main() {
     let (snapshot, messages, logs) = channels.into_parts();
 
     let (atlas, deltas, directory) = feed.into_parts();
-    let access = access.map(|(store, section)| access::Access::new(store, directory, section));
+    // Why only with login: every command needs a user to audit.
+    let operator = match &access {
+        Some(_) => operate::Operator::spawn(master_addr).unwrap_or_else(|err| {
+            eprintln!("cannot start the command thread: {err}");
+            std::process::exit(1);
+        }),
+        None => None,
+    };
+    let access = access.map(|(store, section)| {
+        access::Access::new(store, (directory, atlas.clone()), operator, section)
+    });
     if let Err(err) =
         http::serve(http_addr, snapshot, messages, logs, (atlas, deltas), access).await
     {

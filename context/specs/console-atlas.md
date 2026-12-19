@@ -1,6 +1,6 @@
 # Console atlas: the cluster map
 
-Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Data side partly built: topology (T18), directory (T17), console `/api/atlas` and SSE deltas (T19); the page (T20: levels, grouping, card colour, layers, flow and radial layout, pins, collapse, selection, inspectors, query); overlays (T29); views, the dock and the builder (T30); login and audit (T31); not yet commands (T32). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
+Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Data side partly built: topology (T18), directory (T17), console `/api/atlas` and SSE deltas (T19); the page (T20: levels, grouping, card colour, layers, flow and radial layout, pins, collapse, selection, inspectors, query); overlays (T29); views, the dock and the builder (T30); login and audit (T31); commands (T32). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
 
 Interactive prototype (canvas page "v7 — atlas", board `Atlas.dc.html`): https://claude.ai/artifact/WrdXarK2o1KWc4tzJiDxxp. The prototype uses invented data. Earlier pages on the same canvas (C4 diagrams, v3 cluster map, v5 question maps) are superseded by this design.
 
@@ -142,20 +142,22 @@ Tokens combine; plain words match names.
   ```
 
 ## Commands by target
+Built (T32) are marked; the rest stay targets for later.
+
 | Target | Commands |
 |---|---|
-| Service / VM card | logs, trace a request, pause, recreate (danger) |
+| Service / VM card | built: logs (one service or all), restart a service, pause, resume, snapshot, back up disks, trace a request, recreate (danger) |
 | External system | latency history, rotate credential (danger) |
 | Network gear | port counters, LLDP neighbours |
-| Link | capture 30 s (pcap), trace a request, throttle, block (danger) |
-| Machine group | cordon, drain VMs, firmware update, reboot (danger) |
-| Project group | deploy, logs, pause all, roll back (danger) |
+| Link | built: capture (pcap, 1–60 s, 16 MiB), throttle (kB/s), block (danger), trace a request; throttle and block expire on their own (at most a day) |
+| Machine (card in the physical view, or group by machine) | built: cordon, uncordon, drain VMs; later: firmware update, reboot (danger) |
+| Project group (`project/environment`) | built: pause all, resume all, roll back (danger, the plan previewed first); later: deploy, logs |
 | Network group | capture, firewall rules, DNS log |
-| Team group | page on-call, runbooks |
+| Team group (group by owner) | built: page on-call (the directory's contacts as links), runbooks; Procurator doesn't page |
 | Zone group | audit exposure, start range exercise (danger) |
 | Any group | collapse / expand |
 
-Dangerous commands ask for confirmation. Command auth is an open decision.
+Dangerous commands confirm by typing the target's name; the console checks it, not only the page. Commands need a logged-in user of `command_groups` (D6) and every attempt is audited.
 
 ## Data needed
 `Status`: **have** = exists today; **new** = built by [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md) (task `Tnn`). Deployment data follows [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md).

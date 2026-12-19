@@ -55,6 +55,11 @@ Runs only with `[deployments]`. The node decides; the executor calls.
 | `getFlowSeries(since)` | every VM's flows from the `flows` table (needs `[metrics]`) |
 | `getTopology()` | scopes (generation, revision, path) with their VMs (worker, size, state from the last heartbeat: `running`, `failed`, `absent`; network identity from the last inventory) and services (package, reload, ports, routes, calls, health and metrics endpoints, last health result, effective facts with their layer and tags: `deployment::Settings::resolve` over `facts.rs`' settings, none when they no longer resolve), and each VM's flows from its last pulled sample with a verdict (`declared`, `platform`, `undeclared`; `specs/request-spans.md` Flows); machines (`connected`, `disconnected`, `unseen`; capacity, ceiling and subnet from the registration; VMs of the last heartbeat; hardware from the last inventory); drift (`missing`, `orphan`) from the reconciler's last plan, or without `[deployments]` from desired against heartbeat. Built by `topology.rs` in the node. Answers without `[deployments]` too |
 | `getDirectory()` | the directory (`../specs/directory.md`), loaded at start |
+| `cordon(workerId, cordoned)` | in the reconciler (`Reconciler::cordon`): a cordoned worker gets no `createVm`; other steps still run. Events `worker_cordoned`, `worker_uncordoned`. Kept in memory only: a restart forgets it |
+| `drain(workerId)` | cordons, then lists the VMs placed there: with static placement they stay (moving them is a deployment file change) |
+| `pauseScope(project, environment, paused)` | pauses or resumes each VM of the scope through its worker's capability; a paused VM is `VmState::Paused` in heartbeats and `plan` leaves it alone. Answers how many of how many, with each failure |
+| `restartService(project, environment, vm, service)` | `Step::restart` (reason `operator command`), encoded and called on the VM's worker now |
+| `recreateVm(project, environment, vm)` | `Step::delete` called now; the next plan creates the VM again |
 
 Each answers `err` ("no [deployments] …") when the config has no `[deployments]`; content rejections answer through the `Result` union.
 

@@ -5,8 +5,8 @@
 Shared Cap'n Proto schema definitions and generated Rust code for all inter-service communication. Four schema files define the protocol:
 
 - **`common.capnp`** — Shared data types: `VmSpec`, `WorkerStatus`, `VmMetrics`, `WorkerMetrics`, `ClusterStatus`; schema 3: `Command`, `CommandResult`, `Registration`, `Heartbeat`, `Inventory`, `MetricsBatch` (spec: `context/specs/deployment-schema.md`)
-- **`worker.capnp`** — Worker interface: `read`, `listVms`, `pauseVm`, `resumeVm`, `readLogs`, `execute(Command)`, `inventory`, `metrics`; the control plane calls it back on the capability the worker registered, `pcr-test worker` on the worker's own listener
-- **`master.capnp`** — Control plane interface: `publishState`, `register` (with the worker's capability), `heartbeat`, `getClusterStatus`, `getWorker`, history reads
+- **`worker.capnp`** — Worker interface: `read`, `listVms`, `pauseVm`, `resumeVm`, `readLogs`, `execute(Command)`, `inventory`, `metrics`; operator calls `snapshotVm`, `backupDisk`, `capture`, `filterFlow` (plan T32); the control plane calls it back on the capability the worker registered, `pcr-test worker` on the worker's own listener
+- **`master.capnp`** — Control plane interface: `publishState`, `register` (with the worker's capability), `heartbeat`, `getClusterStatus`, `getWorker`, history reads; operator calls `cordon`, `drain`, `pauseScope`, `restartService`, `recreateVm` (plan T32)
 - **`ch.capnp`** — Cloud Hypervisor `VmConfig` (`CpusConfig`, `MemoryConfig`, `PayloadConfig`, `DiskConfig`, `NetConfig`, `ConsoleConfig`); the concrete `BackendConfig` that parameterizes `VmSpec`/`Command`/`Worker` in the schemas above
 
 ## Why
@@ -21,4 +21,4 @@ Every service in procurator communicates over Cap'n Proto RPC. This crate is the
 
 ## Status
 
-Complete for the current protocol surface: all four schemas compile and are consumed by `control_plane` and `worker`, including the VM lifecycle RPCs (`pauseVm`/`resumeVm`/`snapshotVm`/`backupDisk`) implemented in `worker/src/server.rs`. No missing interface or schema is known at this time; the only gap found during this audit was documentation drift (this README previously omitted `ch.capnp` and 4 of the 8 `Worker` RPCs), now corrected above.
+Complete for the current protocol surface: all four schemas compile and are consumed by `control_plane`, `worker`, `console` and `devtools`.

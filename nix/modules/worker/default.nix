@@ -58,9 +58,12 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
-      # nix-store: the worker substitutes the boot files a VM names.
+      # nix-store: the worker substitutes the boot files a VM names. nft and
+      # tcpdump: operator flow filters and captures on a VM's tap (plan T32).
       path = [
         pkgs.nix
+        pkgs.nftables
+        pkgs.tcpdump
       ]
       ++ lib.optional cfg.hardware.lldp pkgs.lldpd
       ++ lib.optional cfg.hardware.smart pkgs.smartmontools;

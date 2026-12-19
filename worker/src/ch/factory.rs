@@ -275,7 +275,7 @@ impl VmFactory for Factory {
             client,
             child,
             virtiofsd,
-            vm_dir.vm_dir,
+            (vm_dir.vm_dir, volume_paths, self.state_dir.join("backups")),
             tap,
             (
                 tap_name,

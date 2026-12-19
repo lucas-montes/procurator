@@ -4,6 +4,7 @@
 
 import { factsOf, ownerOf } from "./graph.js";
 import { declaration } from "./overlays.js";
+import { commands, teamLinks } from "./commands.js";
 
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
@@ -78,7 +79,8 @@ function card(ctx, node) {
     el("h2", {}, node.name),
     el("p", { class: "ai-sub" }, node.sub),
     tabs(["Overview", "Links", "Hardware", "Owner"], tab, ctx.setTab, el("div", {}, body)),
-    commands(),
+    vmPicker(node, ctx.refresh),
+    commands(cardTarget(node), ctx.refresh),
   ];
 }
 
@@ -209,7 +211,7 @@ function link(ctx, edge) {
     section(`Route (${edge.links.length} flow${edge.links.length === 1 ? "" : "s"})`, flows,
       edge.links.length > 30 ? el("p", { class: "ai-hint" }, `${edge.links.length - 30} more flows.`) : null),
     edge.undeclared ? addDeclaration(ctx, edge) : null,
-    commands(),
+    commands(linkTarget(ctx, edge), ctx.refresh),
   ];
 }
 
@@ -249,19 +251,56 @@ function group(ctx, name) {
     section(`Members (${members.length})`, members.slice(0, 60).map((n) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "card", id: n.id }) }, n.name))),
     section(`Inbound (${inbound.length})`, list(inbound, "None")),
     section(`Outbound (${outbound.length})`, list(outbound, "None")),
-    el("div", { class: "ai-commands" }, el("button", { class: "chipbtn", onclick: () => ctx.toggleCollapse(name) }, "Collapse")),
+    groupBy === "Owner" ? teamLinks(atlas, name) : null,
+    el("div", { class: "ai-actions" }, el("button", { class: "chipbtn", onclick: () => ctx.toggleCollapse(name) }, "Collapse")),
+    groupTarget(ctx, name) ? commands(groupTarget(ctx, name), ctx.refresh) : null,
   ];
 }
 
-// Who may act here: commands show only to a logged-in user of a command
-// group (plan T31); the catalogue per target comes with T32.
-const commands = () => {
-  const me = window.procuratorMe;
-  if (!me?.login) return el("p", { class: "ai-hint" }, "Read-only: this console has no login configured.");
-  if (!me.user) return el("p", { class: "ai-hint" }, "Log in to run commands.");
-  if (!me.commands) return el("p", { class: "ai-hint" }, `${me.user.name || me.user.id} is in no group allowed to run commands.`);
-  return el("p", { class: "ai-hint", "data-commands": "allowed" }, "No commands for this target yet.");
-};
+// What a card, link or group's commands act on (plan T32).
+const vmUnits = (node) => node.units.filter((u) => u.kind === "vm");
+const picked = new Map(); // card id -> the VM picked among its VMs
+
+function cardTarget(node) {
+  const machine = node.units.find((u) => u.kind === "machine");
+  if (machine) return { kind: "machine", id: machine.id, label: machine.name };
+  const vms = vmUnits(node);
+  const vm = vms.find((u) => u.id === picked.get(node.id)) ?? vms[0];
+  return vm ? { kind: "vm", id: vm.id, label: vm.name } : null;
+}
+
+// A card holding several VMs acts on one at a time.
+function vmPicker(node, refresh) {
+  const vms = vmUnits(node);
+  if (vms.length < 2) return null;
+  return el("label", { class: "ai-pick" }, "Act on ",
+    el("select", { "data-pick": node.id, onchange: (e) => { picked.set(node.id, e.target.value); refresh(); } },
+      vms.map((u) => el("option", { value: u.id, selected: u.id === cardTarget(node).id }, u.name))));
+}
+
+// A link acts on the tap of its VM end (the callee's first), against the other end.
+function linkTarget(ctx, edge) {
+  const a = ctx.graph.byId.get(edge.a);
+  const b = ctx.graph.byId.get(edge.b);
+  const vm = vmUnits(b)[0] ?? vmUnits(a)[0];
+  if (!vm) return null;
+  const other = vmUnits(b)[0] === vm ? a : b;
+  return { kind: "link", id: vm.id, label: vm.name, peer: other.units[0]?.id };
+}
+
+function groupTarget(ctx, name) {
+  const { atlas, groupBy } = ctx;
+  if (groupBy === "Machine" && atlas.nodes.some((n) => n.kind === "machine" && n.name === name)) {
+    return { kind: "machine", id: `machine:${name}`, label: name };
+  }
+  if (groupBy === "Project") {
+    const scope = atlas.history.find((h) => `${h.project}/${h.environment}` === name);
+    if (!scope) return null;
+    const generations = scope.generations.filter((g) => !g.current).map((g) => g.number).reverse();
+    return { kind: "scope", id: `scope:${name}`, label: name, generations };
+  }
+  return null;
+}
 
 // What the units cost a month (T27): one unit's split, else the sum of the
 // priced ones ("—" when none is), per currency.

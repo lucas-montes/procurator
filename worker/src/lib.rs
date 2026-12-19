@@ -3,6 +3,7 @@ mod ch;
 mod config;
 mod database;
 mod executor;
+mod flows;
 mod guest;
 mod hardware;
 mod heartbeat;
@@ -118,6 +119,9 @@ async fn run<F>(
             None => std::future::pending().await,
         }
     });
+
+    // Expired operator flow filters go even while the worker was down.
+    task::spawn(flows::sweep());
 
     let local_set = task::LocalSet::new();
     let rpc_handle = local_set.spawn_local(server.clone().serve(rpc_listen_addr));

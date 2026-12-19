@@ -127,10 +127,12 @@ pub async fn heartbeat<T: capnp::traits::Owned + Unpin + 'static>(
         if let Some(labels) = vm.labels() {
             write_labels(labels, wire.reborrow().init_labels());
         }
-        wire.set_state(if vm.healthy() {
-            commands::common_capnp::VmState::Running
-        } else {
+        wire.set_state(if !vm.healthy() {
             commands::common_capnp::VmState::Failed
+        } else if vm.paused() {
+            commands::common_capnp::VmState::Paused
+        } else {
+            commands::common_capnp::VmState::Running
         });
         let count = u32::try_from(vm.units().len()).unwrap_or(u32::MAX);
         let mut units = wire.init_units(count);

@@ -319,7 +319,7 @@ impl Diffs {
     }
 }
 
-async fn dial(
+pub async fn dial(
     addr: SocketAddr,
 ) -> Result<master_capnp::master::Client<capnp::any_pointer::Owned>, std::io::Error> {
     let stream = tokio::net::TcpStream::connect(addr).await?;

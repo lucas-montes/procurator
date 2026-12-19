@@ -16,7 +16,7 @@ use std::{
 };
 
 use capnp::message::ReaderOptions;
-use deployment::{Applied, Ceiling, Cluster, Model, Status, Value, Worker};
+use deployment::{Applied, Ceiling, Cluster, Model, Status, Step, Value, Worker};
 use tokio::{
     sync::mpsc::Receiver,
     time::{MissedTickBehavior, interval},
@@ -26,7 +26,7 @@ use crate::cost::{CostConfig, PowerAverage};
 use crate::facts::FactRules;
 use crate::incidents::{Bad, Change, Incident, Subject, Watch};
 use crate::metrics::{Measured, Recorder, VmSample};
-use crate::reconcile::{Drift, Inputs, Note, Reconciler};
+use crate::reconcile::{Drift, Inputs, Note, Reconciler, encode};
 use crate::topology::{self, MachineInput};
 use crate::{
     dto::{
@@ -121,6 +121,66 @@ impl NodeState {
             reports: HashMap::new(),
             runtime: HashMap::new(),
         }
+    }
+
+    /// The current file of scope `project`/`environment`.
+    fn scope_file(&self, project: &str, environment: &str) -> Result<&str, NodeError> {
+        self.scopes
+            .iter()
+            .find(|(scope, _)| scope.project == project && scope.environment == environment)
+            .map(|(_, installed)| installed.file())
+            .ok_or_else(|| NodeError::Invalid(format!("no scope {project}/{environment}")))
+    }
+
+    /// Each VM of a scope: (worker, VM key as the worker files it).
+    fn scope_vms(
+        &self,
+        project: &str,
+        environment: &str,
+    ) -> Result<Vec<(String, String)>, NodeError> {
+        let model = Model::parse(self.scope_file(project, environment)?).map_err(unparsable)?;
+        Ok(model
+            .vms()
+            .map(|vm| (String::from(vm.worker()), vm.id().to_string()))
+            .collect())
+    }
+
+    /// The VMs every current file places on `worker`.
+    fn vms_on(&self, worker: &str) -> Vec<String> {
+        self.scopes
+            .values()
+            .filter_map(|installed| Model::parse(installed.file()).ok())
+            .flat_map(|model| {
+                model
+                    .vms()
+                    .filter(|vm| vm.worker() == worker)
+                    .map(|vm| vm.id().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// An operator's restart of `service` on `vm` (or, with none, its delete),
+    /// encoded for its worker.
+    fn operate(
+        &self,
+        (project, environment): (&str, &str),
+        vm: &str,
+        service: Option<&str>,
+    ) -> Result<NodeReply, NodeError> {
+        let model = Model::parse(self.scope_file(project, environment)?).map_err(unparsable)?;
+        let step = match service {
+            Some(service) => Step::restart(&model, vm, service)
+                .ok_or_else(|| NodeError::Invalid(format!("no service {service} on vm {vm}")))?,
+            None => Step::delete(&model, vm).ok_or_else(|| {
+                NodeError::Invalid(format!("no vm {vm} in {project}/{environment}"))
+            })?,
+        };
+        let command = encode(&step).map_err(|error| NodeError::Invalid(error.to_string()))?;
+        Ok(NodeReply::Command {
+            worker: String::from(step.worker()),
+            command,
+        })
     }
 
     /// Every installed model except `new`'s scope, then `new`: the models
@@ -743,25 +803,7 @@ impl Node {
                 worker_id,
                 samples,
                 latest,
-            } => {
-                self.state.known(&worker_id)?;
-                let mut newest = None;
-                for sample in samples {
-                    if let Some(recorder) = &self.recorder {
-                        Self::record_measured(recorder, worker_id.as_str(), &sample);
-                        if let Some(previous) = newest.replace(sample) {
-                            recorder.measured(worker_id.as_str(), previous);
-                        }
-                    } else {
-                        newest = Some(sample);
-                    }
-                }
-                if let (Some(recorder), Some(sample)) = (&self.recorder, &newest) {
-                    recorder.measured(worker_id.as_str(), sample.clone());
-                }
-                self.state.measured(&worker_id, newest, latest);
-                Ok(NodeReply::Reported)
-            }
+            } => self.measured(&worker_id, samples, latest),
             NodeEvent::Executed { id, outcome } => {
                 if let Some(reconciler) = &mut self.reconciler {
                     let notes = reconciler.settle(id, outcome);
@@ -779,11 +821,109 @@ impl Node {
                 }
                 Ok(NodeReply::Reported)
             }
+            event @ (NodeEvent::Cordon { .. }
+            | NodeEvent::Drain { .. }
+            | NodeEvent::ScopeVms { .. }
+            | NodeEvent::Operate { .. }) => self.operator(event),
             NodeEvent::Redeclare { workers } => {
                 self.state.redeclare(workers);
                 Ok(NodeReply::Declared)
             }
         }
+    }
+
+    /// Samples pulled from a worker: recorded in the history, the newest
+    /// kept.
+    fn measured(
+        &mut self,
+        worker_id: &WorkerId,
+        samples: Vec<Measured>,
+        latest: Vec<u8>,
+    ) -> Result<NodeReply, NodeError> {
+        self.state.known(worker_id)?;
+        let mut newest = None;
+        for sample in samples {
+            if let Some(recorder) = &self.recorder {
+                Self::record_measured(recorder, worker_id.as_str(), &sample);
+                if let Some(previous) = newest.replace(sample) {
+                    recorder.measured(worker_id.as_str(), previous);
+                }
+            } else {
+                newest = Some(sample);
+            }
+        }
+        if let (Some(recorder), Some(sample)) = (&self.recorder, &newest) {
+            recorder.measured(worker_id.as_str(), sample.clone());
+        }
+        self.state.measured(worker_id, newest, latest);
+        Ok(NodeReply::Reported)
+    }
+
+    /// Operator commands (`Master.cordon`, `drain`, `pauseScope`,
+    /// `restartService`, `recreateVm`).
+    fn operator(&mut self, event: NodeEvent) -> Result<NodeReply, NodeError> {
+        match event {
+            NodeEvent::Cordon {
+                worker_id,
+                cordoned,
+            } => self.cordon(&worker_id, cordoned),
+            NodeEvent::Drain { worker_id } => {
+                self.cordon(&worker_id, true)?;
+                let vms = self.state.vms_on(worker_id.as_str());
+                Ok(NodeReply::Operated(if vms.is_empty() {
+                    format!("{worker_id} cordoned; no VM is placed there")
+                } else {
+                    format!(
+                        "{worker_id} cordoned; {} VMs stay, pinned there by static placement: {}. Move them in their deployment files.",
+                        vms.len(),
+                        vms.join(", ")
+                    )
+                }))
+            }
+            NodeEvent::ScopeVms {
+                project,
+                environment,
+            } => Ok(NodeReply::Vms(
+                self.state.scope_vms(&project, &environment)?,
+            )),
+            NodeEvent::Operate {
+                project,
+                environment,
+                vm,
+                service,
+            } => self
+                .state
+                .operate((&project, &environment), &vm, service.as_deref()),
+            other => Err(NodeError::Invalid(format!(
+                "not an operator command: {other:?}"
+            ))),
+        }
+    }
+
+    /// Cordons `worker` (or lifts it) and records it.
+    fn cordon(&mut self, worker: &WorkerId, cordoned: bool) -> Result<NodeReply, NodeError> {
+        self.state.known(worker)?;
+        let Some(reconciler) = &mut self.reconciler else {
+            return Err(NodeError::Invalid(String::from(
+                "no [deployments]: this control plane places nothing",
+            )));
+        };
+        let changed = reconciler.cordon(worker.as_str(), cordoned);
+        if changed && let Some(recorder) = &self.recorder {
+            let kind = if cordoned {
+                "worker_cordoned"
+            } else {
+                "worker_uncordoned"
+            };
+            recorder.event(kind, worker.as_str(), None, None, None);
+        }
+        self.replan = true;
+        Ok(NodeReply::Operated(match (cordoned, changed) {
+            (true, true) => format!("{worker} cordoned: no new VM is created there"),
+            (true, false) => format!("{worker} was already cordoned"),
+            (false, true) => format!("{worker} uncordoned"),
+            (false, false) => format!("{worker} was not cordoned"),
+        }))
     }
 
     /// The topology, with the reconciler's drift when there is one.
@@ -895,6 +1035,8 @@ impl Node {
             let kind = match (was(vm.key()), vm.status()) {
                 (None, "running") => Some("vm_started"),
                 (Some("running") | None, "failed") => Some("vm_failed"),
+                (Some("paused"), "running") => Some("vm_resumed"),
+                (Some(before), "paused") if before != "paused" => Some("vm_paused"),
                 (Some(before), "running") if before != "running" => Some("vm_recovered"),
                 _ => None,
             };

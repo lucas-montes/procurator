@@ -120,6 +120,9 @@ pub struct Reconciler {
     limit: usize,
     /// Workers with a live session.
     connected: BTreeSet<String>,
+    /// Workers an operator cordoned: no VM is created there (`Master.cordon`).
+    /// Kept in memory: a restart clears it.
+    cordoned: BTreeSet<String>,
     pending: Vec<Pending>,
     backoff: Vec<Backoff>,
     next_id: u64,
@@ -182,6 +185,7 @@ impl Reconciler {
             dispatch,
             limit: usize::try_from(section.commands_in_flight().max(1)).unwrap_or(1),
             connected: BTreeSet::new(),
+            cordoned: BTreeSet::new(),
             pending: Vec::new(),
             backoff: Vec::new(),
             next_id: 0,
@@ -201,6 +205,15 @@ impl Reconciler {
     pub fn connected(&mut self, worker: &str) {
         if !self.connected.contains(worker) {
             self.connected.insert(worker.to_owned());
+        }
+    }
+
+    /// Cordons `worker` (or lifts it); false when it already was so.
+    pub fn cordon(&mut self, worker: &str, cordoned: bool) -> bool {
+        if cordoned {
+            self.cordoned.insert(worker.to_owned())
+        } else {
+            self.cordoned.remove(worker)
         }
     }
 
@@ -324,6 +337,7 @@ impl Reconciler {
                 .iter()
                 .any(|b| same(&b.worker, &b.key) && b.until > now)
             || in_flight.filter(|p| p.worker == worker).count() >= self.limit
+            || (self.cordoned.contains(worker) && matches!(step.effect(), Effect::Created { .. }))
             || (step.moved()
                 && matches!(step.effect(), Effect::Deleted)
                 && !self.ledger.elsewhere(key, worker))
@@ -461,7 +475,7 @@ fn message(
 }
 
 /// `step` as a serialized `Common.Command` message.
-fn encode(step: &Step<'_>) -> Result<Vec<u8>, capnp::Error> {
+pub fn encode(step: &Step<'_>) -> Result<Vec<u8>, capnp::Error> {
     let mut message = capnp::message::Builder::new_default();
     step.encode(message.init_root::<command::Builder<'_, any_pointer::Owned>>())?;
     let mut bytes = Vec::new();

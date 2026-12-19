@@ -106,6 +106,16 @@ impl Client {
         Ok(())
     }
 
+    /// Writes a snapshot of the paused VM into `directory` (`vm.snapshot`).
+    pub async fn snapshot(&self, directory: &std::path::Path) -> Result<(), Error> {
+        let body =
+            serde_json::json!({ "destination_url": format!("file://{}", directory.display()) });
+        let _: serde_json::Value = self
+            .call(Method::PUT, "vm.snapshot", Bytes::from(body.to_string()))
+            .await?;
+        Ok(())
+    }
+
     /// Grows or shrinks the VM live (`vm.resize`): vCPUs up to its
     /// `max_vcpus`, memory within its hotplug room.
     pub async fn resize(&self, cpus: u32, memory_bytes: u64) -> Result<(), Error> {

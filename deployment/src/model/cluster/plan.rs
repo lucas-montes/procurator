@@ -182,6 +182,8 @@ struct UnitStatus<'m> {
 pub enum VmState {
     Running,
     Failed,
+    /// An operator paused it; the plan leaves it and its services alone.
+    Paused,
 }
 
 /// A service unit's state; `activating` and `reloading` count as active.
@@ -304,6 +306,34 @@ pub enum Effect<'m> {
 }
 
 impl<'m> Step<'m> {
+    /// An operator's restart of `service` on VM `vm` of `model`, as the
+    /// file declares it; none when the file has no such service.
+    #[must_use]
+    pub fn restart(model: &'m Model<'m>, vm: &str, service: &str) -> Option<Self> {
+        let ix = model.vm_by_id(vm)?;
+        let service = model.service_by_name(ix, service)?;
+        Some(Self {
+            worker: model.vms[ix.0].worker(),
+            action: Action::RestartService { model, service },
+            reason: Reason::Operator,
+        })
+    }
+
+    /// An operator's delete of VM `vm` of `model` from the worker it is
+    /// placed on; none when the file has no such VM.
+    #[must_use]
+    pub fn delete(model: &'m Model<'m>, vm: &str) -> Option<Self> {
+        let ix = model.vm_by_id(vm)?;
+        let desired = &model.vms[ix.0];
+        Some(Self {
+            worker: desired.worker(),
+            action: Action::DeleteVm {
+                vm: model.vm_id(desired),
+            },
+            reason: Reason::Operator,
+        })
+    }
+
     /// The VM the step acts on.
     #[must_use]
     pub fn vm(&self) -> VmId<'m> {
@@ -466,6 +496,8 @@ enum Reason {
     Drift,
     /// Reported, but neither applied nor desired on that worker.
     Orphan,
+    /// An operator asked for it (`Master.restartService`, `recreateVm`).
+    Operator,
 }
 
 impl fmt::Display for Reason {
@@ -480,6 +512,7 @@ impl fmt::Display for Reason {
             Self::Failed => f.write_str("failed"),
             Self::Drift => f.write_str("unit not active"),
             Self::Orphan => f.write_str("orphan"),
+            Self::Operator => f.write_str("operator command"),
         }
     }
 }
@@ -587,6 +620,7 @@ impl<'m> Cluster<'m> {
             match status.vm_state(worker, id) {
                 None => return push(Action::CreateVm { model, vm }, Reason::Missing),
                 Some(VmState::Failed) => return replace(Reason::Failed),
+                Some(VmState::Paused) => return,
                 Some(VmState::Running) => {}
             }
         }

@@ -6,6 +6,7 @@
 //! must still be in the directory the control plane serves; commands need
 //! one of `command_groups`, and every attempt is audited.
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::{
@@ -21,6 +22,8 @@ use tokio::sync::watch;
 use super::store::{AccessStore, StoreError};
 use crate::atlas::Directory;
 use crate::config::AccessConfig;
+use crate::operate::{Operator, Output, resolve};
+use bytes::Bytes;
 
 const COOKIE: &str = "procurator_session";
 const MUTATION_HEADER: &str = "x-procurator";
@@ -30,6 +33,10 @@ const MUTATION_HEADER: &str = "x-procurator";
 pub struct Access {
     store: AccessStore,
     directory: watch::Receiver<Directory>,
+    /// The map's snapshot: command targets are read against it.
+    atlas: watch::Receiver<Bytes>,
+    /// Runs commands; none without a control plane address.
+    operator: Option<Operator>,
     config: Arc<AccessConfig>,
 }
 
@@ -37,12 +44,15 @@ impl Access {
     #[must_use]
     pub fn new(
         store: AccessStore,
-        directory: watch::Receiver<Directory>,
+        (directory, atlas): (watch::Receiver<Directory>, watch::Receiver<Bytes>),
+        operator: Option<Operator>,
         config: AccessConfig,
     ) -> Self {
         Self {
             store,
             directory,
+            atlas,
+            operator,
             config: Arc::new(config),
         }
     }
@@ -295,17 +305,15 @@ async fn command(
             return denied.into_response();
         }
     };
-    let (status, result) = if may_command(&access, &user) {
-        (
-            StatusCode::NOT_FOUND,
-            String::from("failed: no such command"),
-        )
+    let ran = if may_command(&access, &user) {
+        operate(&access, &name, &body).await
     } else {
-        (
+        Ran::text(
             StatusCode::FORBIDDEN,
             String::from("denied: not in a command group"),
         )
     };
+    let result = ran.summary();
     tracing::info!(%user, command = %name, target = %body.target, %result, "console command");
     if let Err(error) = access
         .store
@@ -314,7 +322,95 @@ async fn command(
     {
         return failure(&error);
     }
-    (status, result).into_response()
+    ran.into_response()
+}
+
+/// What a command answered, for the browser and the audit log.
+struct Ran {
+    status: StatusCode,
+    /// `ok: …`, `failed: …`, `refused: …` or `denied: …`.
+    text: String,
+    /// A download (a capture): file name and bytes.
+    file: Option<(String, Vec<u8>)>,
+}
+
+impl Ran {
+    fn text(status: StatusCode, text: String) -> Self {
+        Self {
+            status,
+            text,
+            file: None,
+        }
+    }
+
+    /// The audit line: the first line of the answer, cut at 300 characters.
+    fn summary(&self) -> String {
+        let first = self.text.lines().next().unwrap_or_default();
+        let mut summary: String = first.chars().take(300).collect();
+        if summary.len() < self.text.len() {
+            summary.push_str(" …");
+        }
+        if let Some((name, bytes)) = &self.file {
+            let _ = write!(summary, " {name} ({} bytes)", bytes.len());
+        }
+        summary
+    }
+
+    fn into_response(self) -> Response {
+        let Some((name, bytes)) = self.file else {
+            return (self.status, self.text).into_response();
+        };
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || ".-_".contains(c) {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        match HeaderValue::from_str(&format!("attachment; filename=\"{safe}\"")) {
+            Ok(disposition) => (
+                self.status,
+                [
+                    (
+                        header::CONTENT_TYPE,
+                        HeaderValue::from_static("application/vnd.tcpdump.pcap"),
+                    ),
+                    (header::CONTENT_DISPOSITION, disposition),
+                ],
+                bytes,
+            )
+                .into_response(),
+            Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "file name"),
+        }
+    }
+}
+
+/// Runs an allowed command: its target read against the current map.
+async fn operate(access: &Access, name: &str, body: &CommandBody) -> Ran {
+    let atlas: serde_json::Value =
+        serde_json::from_slice(&access.atlas.borrow()).unwrap_or_default();
+    let call = match resolve(name, &body.target, &body.parameters, &atlas) {
+        Ok(call) => call,
+        Err(why) => return Ran::text(StatusCode::BAD_REQUEST, format!("refused: {why}")),
+    };
+    let Some(operator) = &access.operator else {
+        return Ran::text(
+            StatusCode::SERVICE_UNAVAILABLE,
+            String::from("failed: no control plane configured ([atlas] master_addr)"),
+        );
+    };
+    match operator.run(call).await {
+        Ok(Output::Text(text)) => Ran::text(StatusCode::OK, format!("ok: {text}")),
+        Ok(Output::File { name, bytes }) => Ran {
+            status: StatusCode::OK,
+            text: String::from("ok:"),
+            file: Some((name, bytes)),
+        },
+        Err(why) => Ran::text(StatusCode::BAD_GATEWAY, format!("failed: {why}")),
+    }
 }
 
 async fn views(State(access): State<Access>, headers: HeaderMap) -> Response {

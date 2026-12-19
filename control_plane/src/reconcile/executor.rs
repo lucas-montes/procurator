@@ -74,7 +74,7 @@ pub async fn run(
 }
 
 /// Calls `execute` with `command` on `client`.
-async fn call(
+pub async fn call(
     client: &commands::worker_capnp::worker::Client<any_pointer::Owned>,
     command: &[u8],
 ) -> Outcome {

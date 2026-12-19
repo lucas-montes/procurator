@@ -5,6 +5,6 @@ mod executor;
 mod ledger;
 mod reconciler;
 
-pub use executor::{Dispatch, Outcome, run as run_executor};
+pub use executor::{Dispatch, Outcome, call, run as run_executor};
 
-pub use reconciler::{Drift, Inputs, Note, Reconciler};
+pub use reconciler::{Drift, Inputs, Note, Reconciler, encode};

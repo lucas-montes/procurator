@@ -72,6 +72,8 @@ pub struct RunningVmView {
     id: String,
     /// Whether its last health check passed.
     healthy: bool,
+    /// Whether an operator paused it.
+    paused: bool,
     /// Its identity; none for a backend without labels.
     labels: Option<Labels>,
     /// Each loaded service unit, by service name.
@@ -86,6 +88,10 @@ impl RunningVmView {
     #[must_use]
     pub fn healthy(&self) -> bool {
         self.healthy
+    }
+    #[must_use]
+    pub fn paused(&self) -> bool {
+        self.paused
     }
     #[must_use]
     pub fn labels(&self) -> Option<&Labels> {
@@ -176,11 +182,14 @@ async fn build_report<F: Factory>(
     let mut running = Vec::with_capacity(guard.len());
     for (id, handle) in guard.iter() {
         let healthy = handle.health().await.is_ok();
+        let paused = handle.paused();
         running.push(RunningVmView {
             id: id.clone(),
             healthy,
+            paused,
             labels: handle.labels().cloned(),
-            units: if healthy {
+            // Why not while paused: its guest cannot answer.
+            units: if healthy && !paused {
                 units(handle).await
             } else {
                 Vec::new()

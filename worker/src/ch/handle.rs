@@ -1,6 +1,9 @@
 use std::{
     path::PathBuf,
-    sync::{Mutex, PoisonError, RwLock},
+    sync::{
+        Mutex, PoisonError, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 
@@ -33,6 +36,12 @@ pub struct Handle {
     virtiofsd: Child,
     /// Per-VM working directory (sockets, serial log).
     vm_dir: PathBuf,
+    /// The VM's volume files, copied by `backup`.
+    volumes: Vec<String>,
+    /// Where snapshots and disk backups go: `<state_dir>/backups`.
+    backups: PathBuf,
+    /// Set by `pause`, cleared by `resume`.
+    paused: AtomicBool,
     /// The TAP interface used by the VM, deleted with it.
     tap: Tap<Persisted>,
     tap_name: String,
@@ -61,7 +70,7 @@ impl Handle {
         client: Client,
         child: Child,
         virtiofsd: Child,
-        vm_dir: PathBuf,
+        (vm_dir, volumes, backups): (PathBuf, Vec<String>, PathBuf),
         tap: Tap<Persisted>,
         network: (String, String, String),
         vm_id: String,
@@ -78,6 +87,9 @@ impl Handle {
             child,
             virtiofsd,
             vm_dir,
+            volumes,
+            backups,
+            paused: AtomicBool::new(false),
             tap,
             tap_name,
             mac,
@@ -92,6 +104,41 @@ impl Handle {
             routes: RwLock::new(routes),
             labels,
         }
+    }
+
+    /// A new directory `<backups>/<vm id>/<unix time>-<kind>`.
+    async fn backup_dir(&self, kind: &str) -> Result<PathBuf, HandleError> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs());
+        let directory = self.backups.join(&self.vm_id).join(format!("{now}-{kind}"));
+        tokio::fs::create_dir_all(&directory).await.map_err(|e| {
+            HandleError::Lifecycle(format!("cannot create {}: {e}", directory.display()))
+        })?;
+        Ok(directory)
+    }
+
+    /// Runs `work` with the VM paused, then resumes it unless an operator
+    /// had paused it.
+    async fn while_paused<E: std::fmt::Display>(
+        &self,
+        work: impl Future<Output = Result<(), E>>,
+    ) -> Result<(), HandleError> {
+        let was_paused = self.paused.load(Ordering::Relaxed);
+        if !was_paused {
+            self.client
+                .pause()
+                .await
+                .map_err(|e| HandleError::Lifecycle(format!("pause VM: {e}")))?;
+        }
+        let done = work
+            .await
+            .map_err(|e| HandleError::Lifecycle(e.to_string()));
+        if !was_paused && let Err(e) = self.client.resume().await {
+            error!(vm_id = %self.vm_id, %e, "resume after a snapshot or backup failed");
+            return Err(HandleError::Lifecycle(format!("resume VM: {e}")));
+        }
+        done
     }
 
     async fn cleanup(mut self) -> Result<(), HandleError> {
@@ -192,7 +239,9 @@ impl VmHandle for Handle {
         self.client
             .pause()
             .await
-            .map_err(|e| HandleError::Lifecycle(format!("pause VM: {e}")))
+            .map_err(|e| HandleError::Lifecycle(format!("pause VM: {e}")))?;
+        self.paused.store(true, Ordering::Relaxed);
+        Ok(())
     }
 
     async fn resume(&self) -> Result<(), HandleError> {
@@ -200,7 +249,31 @@ impl VmHandle for Handle {
         self.client
             .resume()
             .await
-            .map_err(|e| HandleError::Lifecycle(format!("resume VM: {e}")))
+            .map_err(|e| HandleError::Lifecycle(format!("resume VM: {e}")))?;
+        self.paused.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn paused(&self) -> bool {
+        self.paused.load(Ordering::Relaxed)
+    }
+
+    async fn snapshot(&self) -> Result<PathBuf, HandleError> {
+        let directory = self.backup_dir("snapshot").await?;
+        self.while_paused(self.client.snapshot(&directory)).await?;
+        Ok(directory)
+    }
+
+    async fn backup(&self) -> Result<PathBuf, HandleError> {
+        if self.volumes.is_empty() {
+            return Err(HandleError::Lifecycle(String::from(
+                "the VM has no volumes",
+            )));
+        }
+        let directory = self.backup_dir("disks").await?;
+        self.while_paused(copy_volumes(&self.volumes, &directory))
+            .await?;
+        Ok(directory)
     }
 
     async fn resize(&self, cpus: u32, memory_bytes: u64) -> Result<(), HandleError> {
@@ -280,6 +353,24 @@ impl VmHandle for Handle {
 /// Whether `/proc/<pid>/stat` describes a process that has exited but was not
 /// reaped yet. The state follows the command name, which is in parentheses
 /// and may itself contain spaces or parentheses.
+/// Copies each volume file into `directory`, sparse, and by reflink where
+/// the filesystem can.
+async fn copy_volumes(volumes: &[String], directory: &std::path::Path) -> Result<(), String> {
+    for volume in volumes {
+        let status = tokio::process::Command::new("cp")
+            .args(["--reflink=auto", "--sparse=always", "--"])
+            .arg(volume)
+            .arg(directory)
+            .status()
+            .await
+            .map_err(|e| format!("cp: {e}"))?;
+        if !status.success() {
+            return Err(format!("copying {volume} failed: {status}"));
+        }
+    }
+    Ok(())
+}
+
 fn process_is_zombie(stat: &str) -> bool {
     stat.rsplit_once(')')
         .and_then(|(_, rest)| rest.split_whitespace().next())
