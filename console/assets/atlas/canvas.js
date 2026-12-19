@@ -158,7 +158,9 @@ export class Canvas {
       if (onScreen(box.x1, box.y1, box.x2, box.y2)) this.drawGroup(name, box, scene);
     }
     const labels = [];
-    for (const edge of scene.graph.edges) {
+    // Declared links first; measured-only (undeclared) ones on top.
+    const ordered = scene.graph.edges.filter((e) => !e.undeclared).concat(scene.graph.edges.filter((e) => e.undeclared));
+    for (const edge of ordered) {
       edge.label = null;
       const curve = edgeCurve(edge, scene.graph, scene.placed);
       const x1 = Math.min(curve.x0, curve.x3);
@@ -167,14 +169,17 @@ export class Canvas {
       const y2 = Math.max(curve.y0, curve.y3);
       if (!onScreen(x1, y1, x2, y2)) continue;
       this.drawEdge(edge, curve, scene);
-      if (scene.showLabel(edge, z >= LABELS_FROM)) labels.push([edge, curve]);
+      if (scene.showLabel(edge, z >= LABELS_FROM) || scene.overlay.loud(edge)) labels.push([edge, curve]);
     }
     for (const node of scene.graph.nodes) {
       const p = scene.placed.pos.get(node.id);
       if (onScreen(p.x, p.y, p.x + CARD_W, p.y + cardHeight(node))) this.drawCard(node, p, scene);
     }
     if (!this.compact || scene.labelsAll) for (const [edge, curve] of labels) this.drawLabel(edge, curve, scene);
+    else for (const [edge, curve] of labels) if (scene.overlay.loud(edge)) this.drawLabel(edge, curve, scene);
     this.drawMinimap();
+    // Moving traffic dots need the next frame.
+    if (scene.overlay.animated) this.request();
   }
 
   drawGroup(name, box, scene) {
@@ -200,7 +205,14 @@ export class Canvas {
       const after = box.x1 + 22 + ctx.measureText(name).width;
       ctx.font = `12px ${c.mono}`;
       ctx.fillStyle = c.muted;
-      ctx.fillText(`${scene.groupCounts.get(name) ?? 0}`, after, box.y1 + GROUP_HEAD / 2);
+      const count = `${scene.groupCounts.get(name) ?? 0}`;
+      ctx.fillText(count, after, box.y1 + GROUP_HEAD / 2);
+      const tag = scene.overlay.groupTag(name);
+      if (tag) {
+        ctx.fillStyle = c.ink;
+        ctx.fillText(this.fitText(tag, box.x2 - after - 130, ctx.font), after + ctx.measureText(count).width + 12, box.y1 + GROUP_HEAD / 2);
+        ctx.fillStyle = c.muted;
+      }
       // The collapse button, at the header's right end.
       ctx.textAlign = "right";
       ctx.fillText("collapse ⊟", box.x2 - 14, box.y1 + GROUP_HEAD / 2);
@@ -217,10 +229,21 @@ export class Canvas {
     const hover = scene.hover === edge.id;
     ctx.globalAlpha = lit ? 1 : scene.dimAlpha;
     if (ctx.globalAlpha === 0) return;
-    const width = 1.5 + Math.min(5, Math.log10(1 + edge.rps) * 2);
+    const style = scene.overlay.edge(edge);
+    const width = style.width;
     ctx.beginPath();
     ctx.moveTo(curve.x0, curve.y0);
     ctx.bezierCurveTo(curve.x1, curve.y1, curve.x2, curve.y2, curve.x3, curve.y3);
+    // Halo: data flow or attack paths.
+    if (style.halo) {
+      ctx.strokeStyle = style.halo.color;
+      ctx.globalAlpha *= 0.45;
+      ctx.lineWidth = width + 7;
+      if (style.halo.dash) ctx.setLineDash(style.halo.dash);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = lit ? 1 : scene.dimAlpha;
+    }
     if (hover || strong) {
       ctx.strokeStyle = c.accent;
       ctx.globalAlpha *= 0.25;
@@ -228,11 +251,28 @@ export class Canvas {
       ctx.stroke();
       ctx.globalAlpha = lit ? 1 : scene.dimAlpha;
     }
-    ctx.strokeStyle = edge.errors5 ? c.bad : strong || hover ? c.accent : edge.layer === "phys" ? c.cached : c.muted;
+    // Errors: a dark base under the red line.
+    if (style.base) {
+      ctx.strokeStyle = style.base;
+      ctx.lineWidth = width + 3;
+      ctx.stroke();
+    }
+    ctx.strokeStyle = strong || hover ? c.accent : style.color ?? (edge.layer === "phys" ? c.cached : c.muted);
     ctx.lineWidth = Math.max(width, 1 / this.view.z);
     if (edge.undeclared) ctx.setLineDash([2, 5]);
     ctx.stroke();
     ctx.setLineDash([]);
+    // Traffic: three dots moving towards the target.
+    if (style.dots) {
+      const phase = (performance.now() / 2400) % 1;
+      ctx.fillStyle = ctx.strokeStyle;
+      for (let k = 0; k < 3; k++) {
+        const p = curvePoint(curve, (phase + k / 3) % 1);
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, Math.max(2.5, width * 0.9), 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     // Arrow head at the target.
     const end = curvePoint(curve, 1);
     const before = curvePoint(curve, 0.96);
@@ -301,27 +341,41 @@ export class Canvas {
       ctx.globalAlpha = 1;
       return;
     }
-    if (selected || strong) {
-      ctx.fillStyle = c.accent;
-      ctx.globalAlpha *= 0.25;
-      roundRect(ctx, p.x - 5, p.y - 5, CARD_W + 10, h + 10, 11);
+    const glow = scene.overlay.glow(node);
+    if (selected || strong || glow) {
+      ctx.fillStyle = selected || strong ? c.accent : glow;
+      ctx.globalAlpha *= glow && !(selected || strong) ? 0.45 : 0.25;
+      roundRect(ctx, p.x - 6, p.y - 6, CARD_W + 12, h + 12, 12);
       ctx.fill();
       ctx.globalAlpha = lit ? 1 : scene.dimAlpha;
+    }
+    // Incident blast radius: a dashed outline.
+    const outline = scene.overlay.outline(node);
+    if (outline) {
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      roundRect(ctx, p.x - 6, p.y - 6, CARD_W + 12, h + 12, 12);
+      ctx.stroke();
+      ctx.setLineDash([]);
     }
     ctx.fillStyle = c.panel;
     roundRect(ctx, p.x, p.y, CARD_W, h, 8);
     ctx.fill();
-    ctx.strokeStyle = selected ? c.accent : c.line;
-    ctx.lineWidth = selected ? 2 : 1;
+    const border = scene.overlay.border(node);
+    ctx.strokeStyle = selected ? c.accent : border ?? c.line;
+    ctx.lineWidth = selected || border ? 2 : 1;
     ctx.stroke();
     // The colour strip: one choice of "card colour".
     ctx.fillStyle = accent;
     roundRect(ctx, p.x, p.y, 5, h, 3);
     ctx.fill();
-    ctx.fillStyle = c.health[node.status] ?? c.idle;
-    ctx.beginPath();
-    ctx.arc(p.x + CARD_W - 16, p.y + 18, 5, 0, Math.PI * 2);
-    ctx.fill();
+    if (scene.overlay.dot(node)) {
+      ctx.fillStyle = c.health[node.status] ?? c.idle;
+      ctx.beginPath();
+      ctx.arc(p.x + CARD_W - 16, p.y + 18, 5, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.textBaseline = "middle";
     ctx.fillStyle = c.muted;
     ctx.font = `600 10.5px ${c.mono}`;
@@ -346,7 +400,32 @@ export class Canvas {
       ctx.fillText(port, p.x + CARD_W - 16, ry);
       ctx.textAlign = "left";
     });
+    this.drawTags(scene.overlay.tags(node), p, scene);
     ctx.globalAlpha = 1;
+  }
+
+  // Overlay tags as pills on the card's top edge, right to left.
+  drawTags(tags, p, scene) {
+    if (!tags.length) return;
+    const { ctx } = this;
+    const c = scene.colors;
+    ctx.font = `600 10.5px ${c.mono}`;
+    ctx.textBaseline = "middle";
+    let right = p.x + CARD_W - 6;
+    for (const tag of tags) {
+      const text = this.fitText(tag.text, 150, ctx.font);
+      const w = ctx.measureText(text).width + 10;
+      if (right - w < p.x + 4) break;
+      ctx.fillStyle = c.bg;
+      roundRect(ctx, right - w, p.y - 9, w, 17, 4);
+      ctx.fill();
+      ctx.strokeStyle = tag.color;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = tag.color;
+      ctx.fillText(text, right - w + 5, p.y);
+      right -= w + 4;
+    }
   }
 
   // Cuts text to a width, with an ellipsis; cached per text and width.

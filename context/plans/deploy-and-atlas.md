@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T28 done; T16 waits on its manual run. Next: T29. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T29 done; T16 waits on its manual run. Next: T30. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -688,7 +688,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Data:** overlays show only data the server sends. When a source is missing, the overlay says so.
 - **Done:** every overlay turns on and off independently, and combinations render without conflict. The prototype's checks hold on live data (latency + data flow + owners; incident blast radius; attack paths with weak hops; an undeclared call).
 - **Verify:** puppeteer toggles each overlay and pairs of overlays; screenshot review.
-- Status: todo
+- Status: done (2026-12-19), with the differences below.
+  - **Built:** `console/assets/atlas/overlays.js` (the 12 overlays, label fields, change parsing, the `calls` declaration), the overlay bar, option panels and "Overlay data" notes, card colours Auth/Change/Cost/Data, link label fields, declared-first drawing with undeclared links dotted and listed as drift, "Add to declarations" in the link inspector; console `History.diffs` (`getDiff` per kept generation, cached); a numeric `p95ms` per link (also fixes the group panel's worst p95 from T27).
+  - **Checked:** clippy clean, workspace tests pass. Headless Chromium on a 1000-VM fixture with prices, auth and data facts, incidents, latency buckets, a diff, a pending plan and an undeclared flow: 45/45 checks (12 pills; each overlay alone draws its channel and turns off cleanly; all 66 pairs keep both signals; all 12 at once; missing data named; slowest links; change against the pending plan; the four new card colours; each label field; drift list and the `calls` Nix; no JavaScript errors). Screenshots reviewed (latency + data + owners, incident, attack paths, labels, undeclared, zoomed tags). On my scratch cluster's live data all overlays drew (real diff, incidents, cost, pii, attack path) and the panel named Traffic, Latency, Errors and Load as without data.
+  - **Differences:** removed VMs are listed in the change options instead of drawn as ghost cards; tags and glows are not drawn on compact (zoomed-out) cards; the `change:` query token still reads only `change` facts, which nothing sets (the overlay does not feed it); data flow and attack paths share the link halo, attack paths winning on their links.
+  - **Proposed tests (not written):** `changes()` on diff and plan text; `overlay()` per overlay on a small graph; `declaration()` for an undeclared flow.
 
 ### T30: Views and the view builder (D5)
 - **Boundaries:**

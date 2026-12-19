@@ -147,7 +147,7 @@ export function build(atlas, settings) {
         auth: new Set(), data: new Set(),
         declared: false, observed: false, requests: 0, rps: 0, errors4: 0, errors5: 0,
         latencyMax: 0, latencySum: 0, buckets: [], rowA: -1, rowB: -1,
-        bytesOut: 0, bytesIn: 0, connections: 0, opened: 0, flows: [],
+        bytesOut: 0, bytesIn: 0, connections: 0, opened: 0, flows: [], bitrate: 0,
       };
       edgeMap.set(key, edge);
     }
@@ -195,6 +195,7 @@ export function build(atlas, settings) {
     edge.p50 = percentile(edge.buckets, 0.5);
     edge.p95 = percentile(edge.buckets, 0.95);
     edge.p99 = percentile(edge.buckets, 0.99);
+    edge.p95ms = percentileMs(edge.buckets, 0.95);
     // Measured without a declaration, or declared with nothing measured.
     edge.undeclared = edge.observed && !edge.declared;
     edge.quiet = edge.declared && !edge.observed;
@@ -331,4 +332,17 @@ function percentile(buckets, share) {
     }
   }
   return "> 10000 ms";
+}
+
+// The bucket bound, in ms, under which `share` of the counted requests
+// fall (10001 past the last bound); null when nothing was counted.
+function percentileMs(buckets, share) {
+  const total = buckets.reduce((sum, count) => sum + (count ?? 0), 0);
+  if (!total) return null;
+  let seen = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    seen += buckets[i] ?? 0;
+    if (seen >= share * total) return i < LATENCY_BOUNDS_MS.length ? LATENCY_BOUNDS_MS[i] : 10001;
+  }
+  return 10001;
 }

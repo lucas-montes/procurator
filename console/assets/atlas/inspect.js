@@ -3,6 +3,7 @@
 // `new collector` (not collected yet; the plan task is named).
 
 import { factsOf, ownerOf } from "./graph.js";
+import { declaration } from "./overlays.js";
 
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
@@ -207,6 +208,7 @@ function link(ctx, edge) {
       row("data at the target", edge.data?.size ? [...edge.data].join(", ") : "none declared", "declared")),
     section(`Route (${edge.links.length} flow${edge.links.length === 1 ? "" : "s"})`, flows,
       edge.links.length > 30 ? el("p", { class: "ai-hint" }, `${edge.links.length - 30} more flows.`) : null),
+    edge.undeclared ? addDeclaration(ctx, edge) : null,
     commands(),
   ];
 }
@@ -242,7 +244,7 @@ function group(ctx, name) {
       row("out", `${outbound.length} links · ${sum(outbound)}`, "observed"),
       row("inside", `${internal.length} links · ${sum(internal)}`, "observed"),
       row("worst latency", worstLatency ? `${worstLatency} ms max` : "no data yet", "observed"),
-      row("worst p95", Math.max(0, ...inbound.concat(outbound, internal).map((e) => e.p95 ?? 0)) ? `${Math.max(...inbound.concat(outbound, internal).map((e) => e.p95 ?? 0))} ms` : "no data yet", "observed")),
+      row("worst p95", worstP95(inbound.concat(outbound, internal)), "observed")),
     details ? section(details.kind === "machine" ? "Machine host" : "Project", details.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source))) : null,
     section(`Members (${members.length})`, members.slice(0, 60).map((n) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "card", id: n.id }) }, n.name))),
     section(`Inbound (${inbound.length})`, list(inbound, "None")),
@@ -272,4 +274,18 @@ function costRow(units) {
   if (!priced) return row("cost", "—", "computed");
   const sum = [...totals].map(([currency, amount]) => `${amount.toFixed(2)} ${currency}`).join(" + ");
   return row("cost", `${sum}/month (${priced} of ${units.length} priced)`, "computed");
+}
+
+// The slowest p95 among `edges`, as its bucket bound.
+function worstP95(edges) {
+  const worst = Math.max(-1, ...edges.map((e) => e.p95ms ?? -1));
+  return worst < 0 ? "no data yet" : worst > 10000 ? "> 10000 ms" : `≤ ${worst} ms`;
+}
+
+// "Add to declarations": the Nix that makes an undeclared link declared.
+function addDeclaration(ctx, edge) {
+  const nix = declaration(ctx.graph, ctx.atlas, edge);
+  return section("Add to declarations",
+    nix ? [el("p", { class: "ai-hint" }, "Add to the caller's service in its deployment file, then publish:"), el("pre", { class: "ai-nix" }, nix)]
+      : el("p", { class: "ai-hint" }, "Neither end is a Procurator service; nothing to declare."));
 }

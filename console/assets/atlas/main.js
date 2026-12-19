@@ -8,9 +8,10 @@ import { Canvas, curvePoint, edgeCurve, palette } from "./canvas.js";
 import { attach, hit } from "./select.js";
 import { render as inspect } from "./inspect.js";
 import { run as query } from "./query.js";
+import { CHANGE_AGAINST, LABEL_FIELDS, OVERLAYS, authOf, changeOf, changes, classesOf, costOf, overlay } from "./overlays.js";
 
 const STORE = "procurator.atlas";
-const COLOR_BY = ["Health", "Kind", "Project", "Machine", "Owner", "Load"];
+const COLOR_BY = ["Health", "Kind", "Project", "Machine", "Owner", "Load", "Auth", "Change", "Cost", "Data"];
 const LAYOUTS = ["Flow", "Radial"];
 
 const defaults = () => ({
@@ -20,6 +21,10 @@ const defaults = () => ({
   layout: "Flow",
   layers: Object.fromEntries(LAYERS.map((l) => [l.id, l.id !== "phys" && l.id !== "telemetry"])),
   labelsAll: false,
+  overlays: { traffic: true, health: true },
+  labelFields: { rps: true },
+  changeAgainst: "Previous",
+  dataClasses: [],
   hideDim: false,
   environment: "",
   pins: {},
@@ -64,6 +69,12 @@ const state = {
   canvas: null,
   autoFit: true,
   colors: null,
+  // Per VM unit: CPU share since the previous refresh (the Load overlay).
+  cpu: new Map(),
+  // Per VM unit: its last CPU time and when; per link: its last bytes.
+  lastCpu: new Map(),
+  lastBytes: new Map(),
+  sampledAt: 0,
 };
 
 const save = () => {
@@ -96,8 +107,86 @@ function accentOf(colors, pick) {
       const memory = node.load?.memory ?? 0;
       return memory === 0 ? colors.idle : memory > 2 ** 31 ? colors.bad : memory > 2 ** 29 ? colors.pend : colors.ok;
     }
+    if (colorBy === "Auth") {
+      const auth = authOf(node);
+      return !auth ? colors.idle : ["none", "password", "public"].includes(auth) ? colors.bad : colors.ok;
+    }
+    if (colorBy === "Change") {
+      const kind = changeOf(node, state.changeKinds ?? new Map());
+      return kind === "added" ? colors.ok : kind === "removed" ? colors.bad : kind ? colors.pend : colors.idle;
+    }
+    if (colorBy === "Cost") {
+      const amount = [...costOf(node).values()].reduce((a, b) => a + b, 0);
+      const top = state.costTop || 1;
+      return amount === 0 ? colors.idle : amount > top * 0.66 ? colors.bad : amount > top * 0.33 ? colors.pend : colors.ok;
+    }
+    if (colorBy === "Data") {
+      const classes = classesOf(node);
+      return classes.includes("pii") ? "#d6457f" : classes.includes("payments") ? "#7c4dcc" : classes.length ? colors.cached : colors.idle;
+    }
     return colors.idle;
   };
+}
+
+// Rates between two refreshes: each VM's CPU share, each link's bit-rate.
+function sample() {
+  const now = Date.now();
+  for (const unit of state.atlas?.nodes ?? []) {
+    if (unit.kind !== "vm" || !unit.load || unit.state !== "running") continue;
+    const cpus = Number(unit.facts.find((f) => f.key === "cpus")?.value ?? 1) || 1;
+    const before = state.lastCpu.get(unit.id);
+    if (before && now > before.at && unit.load.cpu_ms >= before.cpuMs) {
+      state.cpu.set(unit.id, Math.min(100, ((unit.load.cpu_ms - before.cpuMs) / (now - before.at) / cpus) * 100));
+    }
+    state.lastCpu.set(unit.id, { cpuMs: unit.load.cpu_ms, at: now });
+  }
+  state.sampledAt = now;
+}
+
+// Each edge's bit-rate from its conntrack bytes since the last refresh.
+function bitrates(graph) {
+  for (const edge of graph.edges) {
+    const bytes = edge.bytesOut + edge.bytesIn;
+    const before = state.lastBytes.get(edge.id);
+    if (before && before.at !== state.sampledAt) {
+      const seconds = (state.sampledAt - before.at) / 1000;
+      before.bitrate = seconds > 0 && bytes >= before.bytes ? ((bytes - before.bytes) * 8) / seconds : 0;
+      before.bytes = bytes;
+      before.at = state.sampledAt;
+    } else if (!before) {
+      state.lastBytes.set(edge.id, { bytes, at: state.sampledAt, bitrate: 0 });
+    }
+    edge.bitrate = state.lastBytes.get(edge.id).bitrate;
+  }
+}
+
+const bits = (b) => (b >= 1e6 ? `${(b / 1e6).toFixed(1)} Mb/s` : b >= 1e3 ? `${(b / 1e3).toFixed(1)} kb/s` : `${Math.round(b)} b/s`);
+
+// The interfaces a link leaves and enters by: each VM's tap.
+function interfaces(graph, edge) {
+  const tap = (id) => graph.byId.get(id).units.map((u) => u.facts.find((f) => f.key === "tap")?.value).find(Boolean);
+  const a = tap(edge.a);
+  const b = tap(edge.b);
+  return a || b ? `${a ?? "?"} → ${b ?? "?"}` : null;
+}
+
+// `br@w1` on one host, `w1 ⇄ w2 via sw-1` between hosts, or `n routes`.
+function route(graph, atlas, edge) {
+  const a = graph.byId.get(edge.a);
+  const b = graph.byId.get(edge.b);
+  if (!a.machines.length || !b.machines.length) return null;
+  if (a.machines.length === 1 && b.machines.length === 1) {
+    const [ma] = a.machines;
+    const [mb] = b.machines;
+    if (ma === mb) {
+      const bridge = a.units.map((u) => u.facts.find((f) => f.key === "bridge")?.value).find(Boolean);
+      return `${bridge ?? "bridge"}@${ma}`;
+    }
+    const wired = (m) => new Set(atlas.links.filter((l) => l.kind === "wire" && l.to === `machine:${m}`).map((l) => l.from));
+    const via = [...wired(ma)].find((d) => wired(mb).has(d));
+    return `${ma} ⇄ ${mb}${via ? ` via ${via.replace(/^device:/, "")}` : ""}`;
+  }
+  return `${a.machines.length * b.machines.length} routes`;
 }
 
 // The scope filter: only VMs of the chosen environment.
@@ -115,6 +204,7 @@ function recompute() {
   if (!state.atlas || !state.canvas) return;
   const { settings } = state;
   state.graph = build(visibleAtlas(), settings);
+  bitrates(state.graph);
   if (state.selected?.type === "card" && !state.graph.byId.has(state.selected.id)) state.selected = null;
   if (state.selected?.type === "link" && !state.graph.edges.some((e) => e.id === state.selected.id)) state.selected = null;
   state.placed = layout(state.graph, { ...settings, selected: state.selected?.type === "card" ? state.selected.id : null });
@@ -152,6 +242,10 @@ function relight() {
   for (const node of graph.nodes) if (node.group) groupCounts.set(node.group, (groupCounts.get(node.group) ?? 0) + 1);
   const colors = state.colors;
   const rate = (r) => `${r >= 10 ? Math.round(r) : Math.round(r * 10) / 10}/s`;
+  state.changeKinds = changes(state.atlas, settings.changeAgainst).kinds;
+  state.costTop = Math.max(0, ...graph.nodes.map((n) => [...costOf(n).values()].reduce((a, b) => a + b, 0)));
+  state.overlay = overlay({ graph, atlas: state.atlas, settings, colors, cpu: state.cpu });
+  const fields = settings.labelFields ?? {};
   state.scene = {
     graph,
     placed,
@@ -171,9 +265,19 @@ function relight() {
     nodeStrong: (id) => strongNodes.has(id),
     edgeStrong: (edge) => strongEdges.has(edge.id),
     showLabel: (edge, zoomed) => zoomed || settings.labelsAll || strongEdges.has(edge.id) || (result.active && result.edgeLit(edge)) || state.hover === edge.id,
+    overlay: state.overlay,
     labelOf: (edge) => {
       const head = `${[...edge.protocols].join("/")}${edge.ports.size === 1 ? ` :${[...edge.ports][0]}` : edge.ports.size ? ` ${edge.ports.size} ports` : ""}`;
-      return edge.observed ? `${head} · ${rate(edge.rps)}` : head;
+      const parts = edge.undeclared ? ["undeclared", head] : [head];
+      if (fields.rps && edge.requests) parts.push(rate(edge.rps));
+      if (fields.bitrate && edge.bitrate) parts.push(bits(edge.bitrate));
+      if (fields.p95 && edge.p95) parts.push(`p95 ${edge.p95}`);
+      if (fields.errors && edge.requests) parts.push(`5xx ${edge.errorRate.toFixed(1)}%`);
+      if (fields.auth && edge.auth.size) parts.push(`auth ${[...edge.auth].join("/")}`);
+      else parts.push(...state.overlay.labelExtra(edge));
+      if (fields.interfaces) parts.push(interfaces(graph, edge));
+      if (fields.route) parts.push(route(graph, state.atlas, edge));
+      return parts.filter(Boolean).join(" · ");
     },
   };
   state.canvas.show(state.scene);
@@ -260,6 +364,67 @@ const seg = (key, options) => el("div", { class: "atlas-seg", role: "group" },
     onclick: () => setting(key, option),
   }, option)));
 
+function renderOverlays() {
+  const bar = state.root.querySelector(".atlas-overlays");
+  const { overlays } = state.settings;
+  bar.replaceChildren(...OVERLAYS.map((o) => el("button", {
+    class: overlays?.[o.id] ? "active" : "",
+    "data-overlay": o.id,
+    "aria-pressed": overlays?.[o.id] ? "true" : "false",
+    onclick: () => {
+      const current = state.settings.overlays ?? {};
+      setting("overlays", { ...current, [o.id]: !current[o.id] });
+      renderOverlays();
+    },
+  }, o.name)));
+}
+
+// Options and missing data of the overlays that are on.
+function overlayOptions() {
+  const { settings } = state;
+  const view = state.overlay;
+  if (!view) return [];
+  const out = [];
+  const on = (id) => Boolean(settings.overlays?.[id]);
+  const pick = (edge) => el("button", { class: "ai-link", onclick: () => select({ type: "link", id: edge.id }) },
+    `${state.graph.byId.get(edge.a).name} → ${state.graph.byId.get(edge.b).name} · p95 ${edge.p95}`);
+  if (on("latency") && view.lists.slowest?.length) out.push(el("h3", {}, "Slowest links"), view.lists.slowest.map(pick));
+  if (on("data") && view.lists.classes?.length) {
+    out.push(el("h3", {}, "Data classes"), view.lists.classes.map((c) => el("label", { class: "atlas-check" },
+      el("input", {
+        type: "checkbox",
+        checked: !settings.dataClasses.length || settings.dataClasses.includes(c),
+        onchange: (e) => {
+          const all = view.lists.classes;
+          const current = settings.dataClasses.length ? settings.dataClasses : all;
+          const next = e.target.checked ? [...new Set([...current, c])] : current.filter((x) => x !== c);
+          setting("dataClasses", next.length === all.length ? [] : next);
+        },
+      }), c)));
+  }
+  if (on("cost") && view.lists.perTeam?.length) {
+    out.push(el("h3", {}, "Cost per team"), view.lists.perTeam.map(([team, total]) => el("div", { class: "atlas-kv" }, el("span", {}, team), el("b", {}, `${total}/mo`))));
+  }
+  if (on("change")) {
+    out.push(el("h3", {}, "Change against"), seg("changeAgainst", CHANGE_AGAINST));
+    if (view.lists.removed?.length) out.push(el("div", { class: "atlas-none" }, `removed: ${view.lists.removed.join(", ")}`));
+  }
+  if (view.missing.length) {
+    out.push(el("h3", {}, "Overlay data"), view.missing.map(([name, why]) => el("div", { class: "atlas-missing", "data-missing": name }, el("b", {}, name), ` ${why}`)));
+  }
+  return out;
+}
+
+// Links measured without a declaration.
+function drift() {
+  const undeclared = (state.graph?.edges ?? []).filter((e) => e.undeclared);
+  if (!undeclared.length) return [];
+  return [el("h3", {}, `Undeclared links (${undeclared.length})`), undeclared.slice(0, 30).map((edge) => el("button", {
+    class: "ai-link",
+    onclick: () => select({ type: "link", id: edge.id }),
+  }, `${state.graph.byId.get(edge.a).name} → ${state.graph.byId.get(edge.b).name}`))];
+}
+
 function renderControls() {
   const { settings, atlas } = state;
   const panel = state.root.querySelector(".atlas-controls");
@@ -279,8 +444,18 @@ function renderControls() {
         onchange: (e) => setting("layers", { ...settings.layers, [layer.id]: e.target.checked }),
       }),
       layer.name, present.has(layer.id) ? null : el("span", { class: "atlas-none" }, " no data yet"))),
-    el("h3", {}, "Links and fading"),
-    el("label", { class: "atlas-check" }, el("input", { type: "checkbox", checked: settings.labelsAll, onchange: (e) => setting("labelsAll", e.target.checked) }), "Label every link"),
+    overlayOptions(),
+    el("h3", {}, "Link labels"),
+    el("label", { class: "atlas-check" }, el("input", { type: "checkbox", checked: settings.labelsAll, "data-label": "all", onchange: (e) => setting("labelsAll", e.target.checked) }), "Label every link"),
+    LABEL_FIELDS.map((field) => el("label", { class: "atlas-check" },
+      el("input", {
+        type: "checkbox",
+        checked: Boolean(settings.labelFields?.[field.id]),
+        "data-label": field.id,
+        onchange: (e) => setting("labelFields", { ...settings.labelFields, [field.id]: e.target.checked }),
+      }), field.name)),
+    drift(),
+    el("h3", {}, "Fading"),
     el("label", { class: "atlas-check" }, el("input", { type: "checkbox", checked: settings.hideDim, onchange: (e) => setting("hideDim", e.target.checked) }), "Hide what doesn't match"),
     el("div", { class: "atlas-actions" },
       el("button", {
@@ -296,7 +471,7 @@ function renderControls() {
       }, "Re-layout")),
     el("h3", {}, "Legend"),
     legend(),
-  ].flat());
+  ].flat(4));
 }
 
 function legend() {
@@ -305,7 +480,11 @@ function legend() {
   return el("div", { class: "atlas-legend" },
     Object.entries(c.health).map(([name, colour]) => el("span", {}, dot(colour), name)),
     el("span", {}, el("span", { class: "atlas-line dotted" }), "undeclared link"),
-    el("span", {}, el("span", { class: "atlas-line" }), "declared link"));
+    el("span", {}, el("span", { class: "atlas-line" }), "declared link"),
+    state.settings.overlays?.latency ? [el("span", {}, dot(c.ok), "p95 < 50 ms"), el("span", {}, dot(c.pend), "p95 < 250 ms"), el("span", {}, dot(c.bad), "p95 ≥ 250 ms")] : [],
+    state.settings.overlays?.data ? [el("span", {}, dot("#d6457f"), "carries PII"), el("span", {}, dot("#7c4dcc"), "carries payments")] : [],
+    state.settings.overlays?.attack ? [el("span", {}, dot(c.bad), "attack path, weak auth hop"), el("span", {}, dot(c.cached), "attack path")] : [],
+    state.settings.overlays?.incident ? [el("span", {}, dot(c.pend), "open incident (glow), depends on it (dashed)")] : []);
 }
 
 function renderTop() {
@@ -344,6 +523,7 @@ function shell() {
         },
       }),
       el("span", { class: "atlas-live" })),
+    el("div", { class: "atlas-overlays", role: "group", "aria-label": "Overlays" }),
     el("div", { class: "atlas-answer", hidden: true }),
     el("div", { class: "atlas-body" },
       el("aside", { class: "atlas-controls panel" }),
@@ -386,9 +566,10 @@ async function fetchAtlas() {
   const response = await fetch("/api/atlas");
   const text = await response.text();
   state.atlas = text ? JSON.parse(text) : null;
+  sample();
   renderTop();
-  renderControls();
   recompute();
+  renderControls();
 }
 
 function mount(view) {
@@ -396,6 +577,7 @@ function mount(view) {
   state.colors = palette();
   state.root = shell();
   view.replaceChildren(state.root);
+  renderOverlays();
   state.canvas = new Canvas(state.root.querySelector(".atlas-canvas"), state.root.querySelector(".atlas-minimap"), () => {
     state.autoFit = false;
   });
@@ -420,10 +602,12 @@ function mount(view) {
 function delta(data) {
   if (!state.atlas) return;
   applyDelta(state.atlas, JSON.parse(data));
+  sample();
   if (!state.root?.isConnected) return;
   const keepFit = state.autoFit;
   renderTop();
   recompute();
+  renderControls();
   state.autoFit = keepFit;
 }
 
@@ -436,7 +620,38 @@ function stats() {
     drawMs: state.canvas?.drawMs ?? 0,
     zoom: state.canvas?.view.z ?? 0,
     selected: state.selected,
+    overlay: overlaySummary(),
   };
+}
+
+// What the active overlays draw, counted (for scripted checks).
+function overlaySummary() {
+  const view = state.overlay;
+  if (!view || !state.graph) return null;
+  const { nodes, edges } = state.graph;
+  const styles = edges.map((e) => view.edge(e));
+  return {
+    missing: view.missing.map(([name]) => name),
+    tags: nodes.reduce((sum, n) => sum + view.tags(n).length, 0),
+    tagTexts: [...new Set(nodes.flatMap((n) => view.tags(n).map((t) => t.text.split(" ")[0])))].slice(0, 20),
+    colored: styles.filter((s) => s.color).length,
+    based: styles.filter((s) => s.base).length,
+    halos: styles.filter((s) => s.halo).length,
+    dots: styles.filter((s) => s.dots).length,
+    glows: nodes.filter((n) => view.glow(n)).length,
+    outlines: nodes.filter((n) => view.outline(n)).length,
+    borders: nodes.filter((n) => view.border(n)).length,
+    statusDots: view.dot() ? nodes.length : 0,
+    groupTags: [...state.placed.boxes.keys()].filter((g) => view.groupTag(g)).length,
+    loud: edges.filter((e) => view.loud(e)).length,
+    animated: view.animated,
+  };
+}
+
+// A link's label text (for scripted checks).
+function label(id) {
+  const edge = state.graph?.edges.find((e) => e.id === id);
+  return edge ? state.scene.labelOf(edge) : null;
 }
 
 // Screen position of a card's centre, a link's middle or a group header
@@ -471,5 +686,5 @@ function hitAt(x, y) {
   return hit(state.scene, state.canvas.toWorld(x - r.left, y - r.top), state.canvas.view.z);
 }
 
-window.procuratorAtlas = { mount, delta, stats, where, hitAt };
+window.procuratorAtlas = { mount, delta, stats, where, hitAt, label };
 window.dispatchEvent(new Event("procurator-atlas-ready"));

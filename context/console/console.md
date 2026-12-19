@@ -151,8 +151,26 @@ Log convention:
     collapsed groups, query, environment) persist in localStorage
     (`procurator.atlas`); "Re-layout" drops pins and collapses. The view
     fits on every layout change until the user pans or zooms.
-  - Not yet: overlays and label fields (T29), views and the dock (T30),
-    commands (T31, T32); `change:` matches nothing until T29.
+  - Overlays (T29, `assets/atlas/overlays.js`): the 12 pills under the top
+    bar (default traffic and health), stackable; `overlay()` gives the canvas
+    per link width, colour, dark base, halo and moving dots, per card tags,
+    status dot, amber border, glow (open incident) and dashed outline
+    (depends on one), per group header text (cost, on-call), and the left
+    panel's options (slowest links, data classes, cost per team, change
+    against previous / oldest kept / pending plan, removed VMs) plus "Overlay
+    data" naming each active overlay's missing source. Change reads
+    `history[].diffs` (`getDiff` from every other kept generation to the
+    current one, cached in the atlas thread) or `history[].plan`. Load is the
+    CPU share between two refreshes. Card colour adds Auth, Change, Cost,
+    Data. Link labels: "label every link" and the fields req/s, bit-rate
+    (conntrack bytes between refreshes), p95, error rate, auth, interfaces
+    (taps), route (`br`, `a ⇄ b via device`, `n routes`); slow or
+    failing links keep their label at any zoom while latency or errors is
+    on. Declared links draw first, undeclared ones dotted on top with an
+    `undeclared` label prefix, listed as drift; their inspector shows the
+    `calls` Nix to add. `procuratorAtlas.stats().overlay` and `label(id)`
+    serve scripted checks.
+  - Not yet: views and the dock (T30), commands (T31, T32).
 
 ## Nix
 - `nix/modules/console.nix` (`services.procurator.console`): `settings` is the

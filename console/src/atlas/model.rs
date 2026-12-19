@@ -640,9 +640,19 @@ pub struct History {
     /// What publishing the current file would still do (`getPlan`), one
     /// step per line; `nothing to do` when converged.
     plan: String,
+    /// What changed from each other kept generation to the current one
+    /// (`getDiff`), for the change overlay.
+    diffs: Vec<GenerationDiff>,
 }
 
 impl History {
+    /// The same history with its diffs to the current generation.
+    #[must_use]
+    pub fn with_diffs(mut self, diffs: Vec<GenerationDiff>) -> Self {
+        self.diffs = diffs;
+        self
+    }
+
     #[must_use]
     pub fn new(
         (project, environment): (String, String),
@@ -654,6 +664,7 @@ impl History {
             environment,
             generations,
             plan,
+            diffs: Vec::new(),
         }
     }
 }
@@ -669,6 +680,11 @@ pub struct GenerationCard {
 
 impl GenerationCard {
     #[must_use]
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    #[must_use]
     pub fn new(
         number: u64,
         revision: String,
@@ -682,5 +698,20 @@ impl GenerationCard {
             current,
             created_at,
         }
+    }
+}
+
+/// What changed from generation `from` to the current one, one line per
+/// change (`target: what [class]`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GenerationDiff {
+    from: u64,
+    changes: String,
+}
+
+impl GenerationDiff {
+    #[must_use]
+    pub fn new(from: u64, changes: String) -> Self {
+        Self { from, changes }
     }
 }

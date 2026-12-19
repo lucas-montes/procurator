@@ -20,7 +20,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
 use super::delta;
 use super::graph::{self, Sources};
-use super::model::{Atlas, GenerationCard, History, Observed};
+use super::model::{Atlas, GenerationCard, GenerationDiff, History, Observed};
 
 /// How long one refresh may take, dialing included.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -74,6 +74,7 @@ async fn refresh(
     deltas: broadcast::Sender<String>,
 ) {
     let mut master: Option<master_capnp::master::Client<capnp::any_pointer::Owned>> = None;
+    let mut diffs = Diffs::default();
     let mut previous: Option<(Atlas, Instant)> = None;
     let mut ticks = tokio::time::interval(every);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -89,7 +90,7 @@ async fn refresh(
                 }
             },
         };
-        let read = tokio::time::timeout(REFRESH_TIMEOUT, read(&client)).await;
+        let read = tokio::time::timeout(REFRESH_TIMEOUT, read(&client, &mut diffs)).await;
         let mut atlas = match read {
             Ok(Ok(atlas)) => atlas,
             Ok(Err(error)) => {
@@ -143,6 +144,7 @@ fn rates(atlas: &mut Atlas, previous: &Atlas, elapsed_s: f64) {
 /// One refresh: topology, status, directory, and each scope's history.
 async fn read(
     master: &master_capnp::master::Client<capnp::any_pointer::Owned>,
+    diffs: &mut Diffs,
 ) -> Result<Atlas, capnp::Error> {
     let topology = master.get_topology_request().send().promise.await?;
     let topology = topology.get()?.get_topology()?;
@@ -165,7 +167,7 @@ async fn read(
     };
     let mut history = Vec::new();
     for scope in topology.get_scopes()? {
-        history.push(scope_history(master, scope).await?);
+        history.push(scope_history(master, scope, diffs).await?);
     }
     let mut request = master.get_incidents_request();
     request.get().set_open_only(true);
@@ -195,6 +197,7 @@ async fn read(
 async fn scope_history(
     master: &master_capnp::master::Client<capnp::any_pointer::Owned>,
     scope: master_capnp::scope_node::Reader<'_>,
+    diffs: &mut Diffs,
 ) -> Result<History, capnp::Error> {
     let (project, environment) = (
         scope.get_project()?.to_str()?,
@@ -238,11 +241,60 @@ async fn scope_history(
             format!("no plan: {}", text?.to_str()?)
         }
     };
+    let current = scope.get_generation();
+    let mut changes = Vec::new();
+    for number in generations
+        .iter()
+        .map(GenerationCard::number)
+        .filter(|number| *number != current)
+    {
+        if let Some(text) = diffs
+            .between(master, (project, environment), (number, current))
+            .await?
+        {
+            changes.push(GenerationDiff::new(number, text));
+        }
+    }
     Ok(History::new(
         (String::from(project), String::from(environment)),
         generations,
         plan,
-    ))
+    )
+    .with_diffs(changes))
+}
+
+/// Diffs already read: generations do not change, so neither do they.
+#[derive(Default)]
+struct Diffs {
+    known: std::collections::HashMap<(String, u64, u64), String>,
+}
+
+impl Diffs {
+    /// What changes from `from` to `to` in a scope; none when the control
+    /// plane refuses (a generation no longer kept).
+    async fn between(
+        &mut self,
+        master: &master_capnp::master::Client<capnp::any_pointer::Owned>,
+        (project, environment): (&str, &str),
+        (from, to): (u64, u64),
+    ) -> Result<Option<String>, capnp::Error> {
+        let key = (format!("{project}/{environment}"), from, to);
+        if let Some(text) = self.known.get(&key) {
+            return Ok(Some(text.clone()));
+        }
+        let mut request = master.get_diff_request();
+        request.get().set_project(project);
+        request.get().set_environment(environment);
+        request.get().set_from(from);
+        request.get().set_to(to);
+        let response = request.send().promise.await?;
+        let common_capnp::result::Which::Ok(text) = response.get()?.get_result()?.which()? else {
+            return Ok(None);
+        };
+        let text = String::from(text?.to_str()?);
+        self.known.insert(key, text.clone());
+        Ok(Some(text))
+    }
 }
 
 async fn dial(
