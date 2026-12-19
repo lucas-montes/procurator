@@ -17,8 +17,8 @@ use crate::deployments::Deployments;
 use crate::directory::{Pull, Sessions};
 use crate::dto::{NodeEvent, NodeMessenger};
 use crate::metrics::{
-    EndpointSample, HealthSample, HostSample, Measured, ServiceSample, TapSample, VmSample,
-    WorkerEvent,
+    EndpointSample, FlowSample, HealthSample, HostSample, Measured, ServiceSample, TapSample,
+    VmSample, WorkerEvent,
 };
 
 /// Pulls until the control plane stops.
@@ -172,6 +172,10 @@ fn vm_measured(id: &str, vm: vm_sample::Reader<'_>) -> Result<VmSample, capnp::E
     }
     let requests = endpoints(vm.get_requests()?)?;
     let spans = endpoints(vm.get_spans()?)?;
+    let mut flows = Vec::new();
+    for flow in vm.get_flows()? {
+        flows.push(FlowSample::read(flow)?);
+    }
     Ok(
         VmSample::new(String::from(id), String::from("running"), String::new())
             .with_counters(
@@ -185,6 +189,7 @@ fn vm_measured(id: &str, vm: vm_sample::Reader<'_>) -> Result<VmSample, capnp::E
             )
             .with_guest(health, requests)
             .with_spans(spans)
+            .with_flows(flows)
             .with_tap(TapSample::read(vm.get_tap()?)),
     )
 }

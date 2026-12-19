@@ -162,6 +162,7 @@ The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `pa
 - **Out of the worker:**
   - `Worker.readLogs(id, after, limit, service)` → entries with a seq, `next`, `dropped` (a seq from before a worker restart reads from the oldest kept); `service` keeps only the lines of its unit `<service>.service`, and when fewer than `limit` match, `next` is the newest seq.
 - **Proxy counters** (`guest/requests.rs`): the JWT proxy counts each forwarded request per VM and path (query dropped, 64 paths then `other`): requests, 4xx, 5xx/upstream failures, latency sum and max, and a latency histogram (`LATENCY_BOUNDS_MS`; also on ingress calls and span counters). App traffic does not pass through this proxy yet (no app ingress).
+- **Flows** (`observe/conntrack.rs`, `observe/flows.rs`): each sample dumps conntrack over netlink and counts, per VM, the connections it opened (bytes, packets, opened, open now) into `VmSample.flows`, naming VM and ingress destinations. Needs `CAP_NET_ADMIN` (the unit has it) and `nf_conntrack_acct` (`vmm.nix`). See `specs/request-spans.md` Flows.
 
 ## Tests
 

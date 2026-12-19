@@ -57,3 +57,36 @@ plain log line.
   [--key …]` (p50/p95/p99 per point as bucket bounds).
 - Console: a link's p50/p95/p99 are bucket bounds over everything counted
   since each VM started (ingress call counters).
+
+## Flows (T24)
+Every connection a VM opens, whether or not its app logs anything.
+- **Worker** (`observe/conntrack.rs`, `observe/flows.rs`): each sample dumps
+  the host's IPv4 conntrack table over netlink (`NETLINK_NETFILTER`, needs
+  `CAP_NET_ADMIN` and `net.netfilter.nf_conntrack_acct = 1`, both set by
+  the worker module). Connections whose source is one of its VMs add up
+  per (VM, destination IP, port, protocol): bytes and packets each way and
+  connections opened (cumulative, counted per conntrack id, so closed ones
+  stay counted), and connections open now (TCP established, or any live
+  UDP/ICMP entry). 128 destinations per VM, then `0.0.0.0:0`.
+  `VmSample.flows` / `FlowStats.peer`: `vm:<id>` (a VM on this worker),
+  `ingress` (the ingress port), else empty. When conntrack can't be read,
+  it warns once and reports no flows.
+- **Each flow once:** only the worker running the source VM reports it.
+  The receiving side of a cross-worker flow is behind NAT, and the host's
+  own connections are not counted.
+- **Verdict** (control plane `topology.rs`, `VmNode.flows`): `declared`
+  for a flow through the ingress from a VM whose services declare calls,
+  or to a host and port an `external` fact of its services names (with that
+  system's name); `platform` for port 53; anything else `undeclared`. That
+  includes a direct VM-to-VM connection, because calls go through the
+  ingress.
+- **History:** table `flows` per tier; `getFlowSeries(since)`.
+- **devtools:** `pcr-test cp flows` (now, with verdicts) and `cp flow-series
+  [--since]`.
+- **Console:** `flow` links (VM to VM directly) and `external` links (to a
+  card per external system or address) carry the counts. Undeclared ones
+  are dotted, and the link panel lists bytes, connections and each flow's
+  verdict.
+- **Not yet:** names for externals from DNS (the plan's DNS-filter log; the
+  worker's dnsmasq doesn't log queries). An external matches only by the IP
+  its fact names.

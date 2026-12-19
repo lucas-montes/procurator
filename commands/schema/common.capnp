@@ -83,6 +83,8 @@ struct VmStatus {
   startup @14 :Startup;
   # Span counters (`server <caller> -> <callee>`, `client <caller> -> <callee>`), as `requests`.
   spans @15 :List(EndpointStats);
+  # Connections it opened, as `VmSample.flows`.
+  flows @16 :List(FlowStats);
 }
 
 struct Generation {
@@ -381,6 +383,26 @@ struct VmSample {
   # Span counters from the VM's logs, keyed `server <caller> -> <callee>`
   # or `client <caller> -> <callee>` (`-` for an unknown caller or peer).
   spans @9 :List(EndpointStats);
+  # Connections the VM opened, from the host's conntrack.
+  flows @10 :List(FlowStats);
+}
+
+# The connections one VM opened to one destination, from conntrack
+# (context/specs/request-spans.md, flows). Counters are cumulative since the
+# worker started; `connections` is how many are open now.
+struct FlowStats {
+  destination @0 :Text;            # IPv4; 0.0.0.0 adds up destinations past 128 per VM
+  port @1 :UInt16;
+  protocol @2 :Text;               # tcp, udp, icmp, or the IP protocol number
+  # What the worker knows the destination is: `vm:<id>` (a VM it runs),
+  # `ingress` (its app ingress), or empty (the host, or outside).
+  peer @3 :Text;
+  bytesOut @4 :UInt64;             # VM to destination
+  bytesIn @5 :UInt64;
+  packetsOut @6 :UInt64;
+  packetsIn @7 :UInt64;
+  opened @8 :UInt64;               # connections seen
+  connections @9 :UInt32;          # open now
 }
 
 # The VM's TAP as the host sees it, cumulative (/sys/class/net/<tap>/statistics):

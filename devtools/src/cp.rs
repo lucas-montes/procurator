@@ -66,6 +66,14 @@ pub enum CpCommand {
         #[arg(long, default_value_t = 100)]
         limit: u32,
     },
+    /// Each VM's flows now (from conntrack), judged against what its
+    /// services declare: declared, platform or undeclared.
+    Flows,
+    /// Every VM's flows since a unix time, oldest first (needs `[metrics]`).
+    FlowSeries {
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+    },
     /// One request's spans from every connected worker, oldest first.
     Trace { trace_id: String },
     /// A VM's request series since a unix time (needs `[metrics]`): its
@@ -155,6 +163,8 @@ pub async fn run(
         CpCommand::Directory => directory(client, json).await,
         CpCommand::Topology => topology(client, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
+        CpCommand::Flows => flows(client, json).await,
+        CpCommand::FlowSeries { since } => flow_series(client, since, json).await,
         CpCommand::Trace { trace_id } => trace(client, &trace_id, json).await,
         CpCommand::Requests {
             worker,
@@ -868,6 +878,93 @@ async fn requests(
             percentile(&delta, 0.99),
         ]);
         before = now;
+    }
+    table.print(json)
+}
+
+/// The columns of one flow, after its VM.
+fn flow_row(flow: common_capnp::flow_stats::Reader<'_>) -> Result<Vec<String>, Error> {
+    Ok(vec![
+        rpc::text(flow.get_protocol()?)?,
+        format!(
+            "{}:{}",
+            flow.get_destination()?.to_str().unwrap_or("?"),
+            flow.get_port()
+        ),
+        rpc::text(flow.get_peer()?)?,
+        flow.get_bytes_out().to_string(),
+        flow.get_bytes_in().to_string(),
+        flow.get_packets_out().to_string(),
+        flow.get_packets_in().to_string(),
+        flow.get_opened().to_string(),
+        flow.get_connections().to_string(),
+    ])
+}
+
+async fn flows(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.get_topology_request().send().promise.await?;
+    let topology = response.get()?.get_topology()?;
+    let mut table = Table::new(&[
+        "vm",
+        "worker",
+        "protocol",
+        "destination",
+        "peer",
+        "bytes_out",
+        "bytes_in",
+        "packets_out",
+        "packets_in",
+        "opened",
+        "open_now",
+        "verdict",
+        "external",
+    ]);
+    for scope in topology.get_scopes()? {
+        for vm in scope.get_vms()? {
+            for node in vm.get_flows()? {
+                let mut row = vec![rpc::text(vm.get_key()?)?, rpc::text(vm.get_worker()?)?];
+                row.extend(flow_row(node.get_flow()?)?);
+                row.push(rpc::text(node.get_verdict()?)?);
+                row.push(rpc::text(node.get_external()?)?);
+                table.row(row);
+            }
+        }
+    }
+    table.print(json)
+}
+
+async fn flow_series(
+    client: master::Client<vm_config::Owned>,
+    since: i64,
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.get_flow_series_request();
+    request.get().set_since(since);
+    let response = request.send().promise.await?;
+    let points = decode_result::<history_capnp::flow_series::Owned>(response.get()?.get_result()?)?
+        .get_points()?;
+    let mut table = Table::new(&[
+        "at",
+        "worker",
+        "vm",
+        "protocol",
+        "destination",
+        "peer",
+        "bytes_out",
+        "bytes_in",
+        "packets_out",
+        "packets_in",
+        "opened",
+        "open_now",
+    ]);
+    for point in points {
+        let mut row = vec![
+            point.get_at().to_string(),
+            rpc::text(point.get_worker()?)?,
+            rpc::text(point.get_vm()?)?,
+        ];
+        row.extend(flow_row(point.get_flow()?)?);
+        table.row(row);
     }
     table.print(json)
 }

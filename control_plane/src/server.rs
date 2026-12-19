@@ -449,6 +449,10 @@ fn write_guest(sample: &VmSample, vm: &mut commands::common_capnp::vm_status::Bu
         sample.spans(),
         vm.reborrow().init_spans(count(sample.spans().len())),
     );
+    let mut flows = vm.reborrow().init_flows(count(sample.flows().len()));
+    for (index, flow) in (0..).zip(sample.flows()) {
+        flow.write(flows.reborrow().get(index));
+    }
 }
 
 /// Counters per key, with their latency histograms.
@@ -1148,6 +1152,32 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 return Ok(());
             };
             match store.vm_series(worker, vm, since, now()).await {
+                Ok(points) => {
+                    let mut items = result.init_ok().init_points(count(points.len()));
+                    for (index, point) in (0..).zip(&points) {
+                        point.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_flow_series(
+        &mut self,
+        params: commands::master_capnp::master::GetFlowSeriesParams<T>,
+        mut results: commands::master_capnp::master::GetFlowSeriesResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let since = params.get()?.get_since();
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.flow_series(since, now()).await {
                 Ok(points) => {
                     let mut items = result.init_ok().init_points(count(points.len()));
                     for (index, point) in (0..).zip(&points) {

@@ -176,7 +176,7 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | Per-caller requests on call links (count, errors, latency sum and max) | Traffic, Errors on call links | worker ingress (caller by source address), `metrics(since)` | have (same worker only) | T21 |
 | Ingress latency histograms | Latency on links | worker ingress | have | T23 |
 | Request spans (OpenTelemetry-style log lines: trace and span ids, parent, service, peer, route, status, duration) | req/s, errors and p50/p95/p99 per caller → callee; "trace a request" | app logs → guest journal → vsock → worker, aggregated per interval; recent spans kept | have (`specs/request-spans.md`) | T23 |
-| Flows: peer pairs, bytes, packets, open connections, egress | bit-rate, connections, **undeclared** links, external links | conntrack accounting on each worker's bridge and NAT, mapped IP:port → VM/service; DNS filter log for names | new | T24 |
+| Flows: peer pairs, bytes, packets, open connections, egress | bit-rate, connections, **undeclared** links, external links | conntrack accounting on each worker's bridge and NAT, mapped IP:port → VM/service; DNS filter log for names | have (`specs/request-spans.md` Flows; names from DNS not yet) | T24 |
 | VM NIC: tap, MAC, IP, bridge | Hardware tab, routes | worker inventory report | have on the worker, not exported | T13, T14 |
 | Host NIC model, driver, firmware, link speed; BIOS; CPU; disks + SMART; LLDP switch port | Hardware tab, Physical view, routes | sysfs, ethtool, DMI, smartctl, lldpd on the worker, in the inventory report | new (CPU: have) | T25 |
 | Power draw per machine | Cost | RAPL energy counters or IPMI DCMI, by the worker | new | T25 |

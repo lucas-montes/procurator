@@ -1,5 +1,7 @@
 mod buffer;
 mod collector;
+mod conntrack;
+mod flows;
 mod health;
 mod http;
 mod observer;

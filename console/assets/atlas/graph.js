@@ -9,7 +9,7 @@ export const HEALTH_ORDER = ["healthy", "unknown", "degraded", "missing", "faile
 // Connection layers, as the spec names them. `kinds` are the server's link
 // kinds drawn in that layer; a layer with no kinds has no data yet.
 export const LAYERS = [
-  { id: "app", name: "App calls", kinds: ["route", "ingress", "call"] },
+  { id: "app", name: "App calls", kinds: ["route", "ingress", "call", "flow"] },
   { id: "data", name: "Database access", kinds: ["data"] },
   { id: "async", name: "Queues", kinds: ["async"] },
   { id: "external", name: "External APIs", kinds: ["external"] },
@@ -146,6 +146,7 @@ export function build(atlas, settings) {
         auth: new Set(), data: new Set(),
         declared: false, observed: false, requests: 0, rps: 0, errors4: 0, errors5: 0,
         latencyMax: 0, latencySum: 0, buckets: [], rowA: -1, rowB: -1,
+        bytesOut: 0, bytesIn: 0, connections: 0, opened: 0, flows: [],
       };
       edgeMap.set(key, edge);
     }
@@ -160,6 +161,15 @@ export function build(atlas, settings) {
       }
     }
     if (link.declared) edge.declared = true;
+    // What conntrack counted: a flow is observed traffic too.
+    if (link.flow) {
+      edge.observed = true;
+      edge.bytesOut += link.flow.bytes_out;
+      edge.bytesIn += link.flow.bytes_in;
+      edge.connections += link.flow.connections;
+      edge.opened += link.flow.opened;
+      edge.flows.push(link.flow);
+    }
     const seen = link.observed;
     if (seen) {
       edge.observed = true;

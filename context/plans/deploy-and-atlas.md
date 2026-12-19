@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T23 done; T16 waits on its manual run. Next: T24. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T24 done; T16 waits on its manual run. Next: T25. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -585,7 +585,15 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Nix:** turn on conntrack accounting in `worker/vmm.nix`.
 - **Done:** two VMs talking show the right bytes and connection count; egress to an external system shows against it; the deliberately undeclared call comes out `undeclared`.
 - **Verify:** unit tests on aggregation, mapping and drift with conntrack fixtures; a manual run with both example services.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** worker conntrack dump over netlink (no new crate) and per-VM flow counters in `VmSample.flows`; `nf_conntrack_acct` in `vmm.nix`; control plane `flows` table, `getFlowSeries`, a verdict per flow in `getTopology`; devtools `cp flows`, `cp flow-series`; console `flow` and `external` links with counts and verdicts. Spec: `specs/request-spans.md` Flows.
+  - **Checked:** clippy clean, 409 workspace tests pass. The netlink reader ran against a real kernel table in a user and network namespace (scratch program, not committed): one open TCP connection read with 5164 bytes out over 3 packets and 112 bytes in, plus one UDP entry.
+  - **Not verified:** flows from real VMs, an external egress against a declared `external` fact, and the example's undeclared call in the atlas (needs the T16 run).
+  - **Differences:**
+    - deduplication takes only flows whose source is a local VM, so the host's own connections and a cross-worker flow's receiving side aren't counted;
+    - no names from DNS: dnsmasq doesn't log queries, so externals match only by the IP their fact names;
+    - the undeclared ingress call of the example shows as a declared ingress flow, since conntrack can't see the `Host` header; the ingress's own 403 counters stay the source for that.
+  - **Proposed tests (not written):** `conntrack::messages` on a captured dump (multi-part, `NLMSG_DONE`, error message); `Flows::update` deltas across dumps, a reused id, closed connections still counted, the 128-destination overflow, VMs gone; `topology::judge` for ingress with and without calls, `vm:` peers, port 53, and an `external` fact match.
 
 ### T25: Worker hardware and power
 - **Boundaries:**

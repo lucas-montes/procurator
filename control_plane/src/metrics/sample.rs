@@ -20,6 +20,8 @@ pub struct VmSample {
     requests: Vec<EndpointSample>,
     /// Span counters from its logs, per `<kind> <caller> -> <callee>`.
     spans: Vec<EndpointSample>,
+    /// Connections it opened, from its worker's conntrack.
+    flows: Vec<FlowSample>,
     /// Its TAP as the host sees it, cumulative.
     tap: TapSample,
 }
@@ -42,6 +44,7 @@ impl VmSample {
             health: Vec::new(),
             requests: Vec::new(),
             spans: Vec::new(),
+            flows: Vec::new(),
             tap: TapSample::default(),
         }
     }
@@ -71,6 +74,8 @@ impl VmSample {
         self.disk_write = measured.disk_write;
         self.health = measured.health;
         self.requests = measured.requests;
+        self.spans = measured.spans;
+        self.flows = measured.flows;
         self.tap = measured.tap;
         self
     }
@@ -96,6 +101,18 @@ impl VmSample {
         self.disk_read = disk_read;
         self.disk_write = disk_write;
         self
+    }
+
+    /// The same sample with the connections it opened.
+    #[must_use]
+    pub fn with_flows(mut self, flows: Vec<FlowSample>) -> Self {
+        self.flows = flows;
+        self
+    }
+
+    #[must_use]
+    pub fn flows(&self) -> &[FlowSample] {
+        &self.flows
     }
 
     /// The same sample with the span counters from its logs.
@@ -717,5 +734,136 @@ impl Measured {
     #[must_use]
     pub fn events(&self) -> &[WorkerEvent] {
         &self.events
+    }
+}
+
+/// The connections one VM opened to one destination (`common.capnp`
+/// `FlowStats`): cumulative since its worker started, but `connections`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlowSample {
+    destination: String,
+    port: u16,
+    protocol: String,
+    /// `vm:<id>`, `ingress`, or empty.
+    peer: String,
+    bytes_out: u64,
+    bytes_in: u64,
+    packets_out: u64,
+    packets_in: u64,
+    opened: u64,
+    connections: u32,
+}
+
+impl FlowSample {
+    /// `(destination, port, protocol, peer)` with `[bytes out, bytes in,
+    /// packets out, packets in, opened]` and the connections open now.
+    #[must_use]
+    pub fn new(
+        (destination, port, protocol, peer): (String, u16, String, String),
+        [bytes_out, bytes_in, packets_out, packets_in, opened]: [u64; 5],
+        connections: u32,
+    ) -> Self {
+        Self {
+            destination,
+            port,
+            protocol,
+            peer,
+            bytes_out,
+            bytes_in,
+            packets_out,
+            packets_in,
+            opened,
+            connections,
+        }
+    }
+
+    /// Reads one `FlowStats`.
+    ///
+    /// # Errors
+    ///
+    /// When a text field is not UTF-8.
+    pub fn read(
+        flow: commands::common_capnp::flow_stats::Reader<'_>,
+    ) -> Result<Self, capnp::Error> {
+        Ok(Self::new(
+            (
+                String::from(flow.get_destination()?.to_str()?),
+                flow.get_port(),
+                String::from(flow.get_protocol()?.to_str()?),
+                String::from(flow.get_peer()?.to_str()?),
+            ),
+            [
+                flow.get_bytes_out(),
+                flow.get_bytes_in(),
+                flow.get_packets_out(),
+                flow.get_packets_in(),
+                flow.get_opened(),
+            ],
+            flow.get_connections(),
+        ))
+    }
+
+    /// Writes it as `FlowStats`.
+    pub fn write(&self, mut out: commands::common_capnp::flow_stats::Builder<'_>) {
+        out.set_destination(&self.destination);
+        out.set_port(self.port);
+        out.set_protocol(&self.protocol);
+        out.set_peer(&self.peer);
+        out.set_bytes_out(self.bytes_out);
+        out.set_bytes_in(self.bytes_in);
+        out.set_packets_out(self.packets_out);
+        out.set_packets_in(self.packets_in);
+        out.set_opened(self.opened);
+        out.set_connections(self.connections);
+    }
+
+    #[must_use]
+    pub fn destination(&self) -> &str {
+        &self.destination
+    }
+
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    #[must_use]
+    pub fn protocol(&self) -> &str {
+        &self.protocol
+    }
+
+    #[must_use]
+    pub fn peer(&self) -> &str {
+        &self.peer
+    }
+
+    #[must_use]
+    pub fn bytes_out(&self) -> u64 {
+        self.bytes_out
+    }
+
+    #[must_use]
+    pub fn bytes_in(&self) -> u64 {
+        self.bytes_in
+    }
+
+    #[must_use]
+    pub fn packets_out(&self) -> u64 {
+        self.packets_out
+    }
+
+    #[must_use]
+    pub fn packets_in(&self) -> u64 {
+        self.packets_in
+    }
+
+    #[must_use]
+    pub fn opened(&self) -> u64 {
+        self.opened
+    }
+
+    #[must_use]
+    pub fn connections(&self) -> u32 {
+        self.connections
     }
 }

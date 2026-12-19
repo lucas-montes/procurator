@@ -126,8 +126,12 @@ in
       firewall.trustedInterfaces = [ cfg.bridgeName ];
     };
 
-    # Kernel forwarding required for NAT.
-    boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+    # Kernel forwarding required for NAT; conntrack byte and packet counters
+    # for the worker's flow accounting (context/specs/request-spans.md).
+    boot.kernel.sysctl = {
+      "net.ipv4.ip_forward" = 1;
+      "net.netfilter.nf_conntrack_acct" = 1;
+    };
 
     # dnsmasq: DNS forwarder for VMs via the bridge, plus optional dev wildcard.
     # Guests are given their IP statically by the cmdline parameter that the worker

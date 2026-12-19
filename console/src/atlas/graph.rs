@@ -15,8 +15,8 @@
 use commands::{common_capnp, master_capnp};
 
 use super::model::{
-    Atlas, Directory, Drift, Fact, Group, History, Hop, Link, Live, Load, Node, Observed, Port,
-    ServiceCard, ServiceFact, Team, User,
+    Atlas, Directory, Drift, Fact, FlowSeen, Group, History, Hop, Link, Live, Load, Node, Observed,
+    Port, ServiceCard, ServiceFact, Team, User,
 };
 
 /// What one refresh read from the control plane.
@@ -114,6 +114,7 @@ pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
     }
 
     call_links(topology, statuses, &mut links)?;
+    flow_links(topology, &mut nodes, &mut links)?;
     machines(topology, &declared, &mut nodes, &mut groups)?;
     ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
 
@@ -695,4 +696,87 @@ fn texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>, capnp::Error
         out.push(text(item?)?);
     }
     Ok(out)
+}
+
+/// One link per flow a VM opened that no other link stands for: to another
+/// VM directly (`flow`), or out of the cluster (`external`, to a card per
+/// declared external system or per address). Flows through the ingress are
+/// the call links already; DNS is the platform's.
+fn flow_links(
+    topology: master_capnp::topology::Reader<'_>,
+    nodes: &mut Vec<Node>,
+    links: &mut Vec<Link>,
+) -> Result<(), capnp::Error> {
+    for scope in topology.get_scopes()? {
+        for vm in scope.get_vms()? {
+            let from = format!("vm:{}", text(vm.get_key()?)?);
+            for node in vm.get_flows()? {
+                let flow = node.get_flow()?;
+                let verdict = text(node.get_verdict()?)?;
+                let peer = flow.get_peer()?.to_str()?;
+                if peer == "ingress" || verdict == "platform" {
+                    continue;
+                }
+                let destination =
+                    format!("{}:{}", flow.get_destination()?.to_str()?, flow.get_port());
+                let (kind, to) = if let Some(target) = peer.strip_prefix("vm:") {
+                    ("flow", format!("vm:{target}"))
+                } else {
+                    let name = match node.get_external()?.to_str()? {
+                        "" => destination.clone(),
+                        external => String::from(external),
+                    };
+                    ("external", external_card(nodes, name))
+                };
+                let protocol = match flow.get_protocol()?.to_str()? {
+                    "tcp" => "tcp",
+                    "udp" => "udp",
+                    "icmp" => "icmp",
+                    _ => "ip",
+                };
+                let seen = FlowSeen::new(
+                    (format!("{destination}/{protocol}"), verdict.clone()),
+                    [
+                        flow.get_bytes_out(),
+                        flow.get_bytes_in(),
+                        flow.get_packets_out(),
+                        flow.get_packets_in(),
+                        flow.get_opened(),
+                    ],
+                    flow.get_connections(),
+                );
+                links.push(
+                    Link::new(
+                        (kind, from.clone(), to),
+                        protocol,
+                        Some(flow.get_port().to_string()),
+                        None,
+                        verdict == "declared",
+                        None,
+                        Vec::new(),
+                    )
+                    .with_flow(seen),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The id of the card for external system `name`, added when new.
+fn external_card(nodes: &mut Vec<Node>, name: String) -> String {
+    let id = format!("external:{name}");
+    if !nodes.iter().any(|known| known.id() == id) {
+        nodes.push(Node::new(
+            id.clone(),
+            "external",
+            name,
+            (None, None, None),
+            String::from("up"),
+            "unknown",
+            Vec::new(),
+            (Vec::new(), None),
+        ));
+    }
+    id
 }

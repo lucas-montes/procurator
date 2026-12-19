@@ -54,8 +54,9 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let master_addr = config.master_addr();
     let heartbeat_interval =
         std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
-    let observe = observe::Settings::new(config.metrics(), config.health());
     let ingress = config.take_ingress();
+    let observe = observe::Settings::new(config.metrics(), config.health())
+        .with_ingress_port(ingress.as_ref().map(|ingress| ingress.listen_addr().port()));
     let secrets = config.take_secrets_file();
     let (proxy, vmm, worker_id) = config.into_owned_parts();
     let applied = applied::Applied::new(vmm.applied_dir());
@@ -119,7 +120,11 @@ async fn run<F>(
 
     let local_set = task::LocalSet::new();
     let rpc_handle = local_set.spawn_local(server.clone().serve(rpc_listen_addr));
-    let collect_handle = local_set.spawn_local(observe::collect(collector, observe.metrics()));
+    let collect_handle = local_set.spawn_local(observe::collect(
+        collector,
+        observe.metrics(),
+        observe.ingress_port(),
+    ));
     let probe_handle = local_set.spawn_local(observe::probe(prober, observe.health()));
     let state_log_handle = local_set.spawn_local(heartbeat::run_state_log_loop(
         heartbeat_config.worker_id().to_owned(),

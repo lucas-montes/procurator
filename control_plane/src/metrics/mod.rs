@@ -12,7 +12,7 @@ mod store;
 pub use config::{MetricsConfig, Tier};
 pub use recorder::Recorder;
 pub use sample::{
-    EndpointSample, HealthSample, HostSample, Measured, ServiceSample, TapSample, VmSample,
+    EndpointSample, FlowSample, HealthSample, HostSample, Measured, ServiceSample, TapSample, VmSample,
     WorkerEvent,
 };
-pub use store::{EventRow, GenerationRow, HostPoint, RequestPoint, Store, VmPoint};
+pub use store::{EventRow, FlowPoint, GenerationRow, HostPoint, RequestPoint, Store, VmPoint};

@@ -325,6 +325,8 @@ pub struct Link {
     observed: Option<Observed>,
     /// The path packets take, first hop first.
     hops: Vec<Hop>,
+    /// For `flow` and `external` links: what conntrack counted.
+    flow: Option<FlowSeen>,
 }
 
 impl Link {
@@ -349,7 +351,15 @@ impl Link {
             declared,
             observed,
             hops,
+            flow: None,
         }
+    }
+
+    /// The same link with what conntrack counted on it.
+    #[must_use]
+    pub fn with_flow(mut self, flow: FlowSeen) -> Self {
+        self.flow = Some(flow);
+        self
     }
 
     pub fn id(&self) -> &str {
@@ -358,6 +368,43 @@ impl Link {
 
     pub fn observed(&self) -> Option<&Observed> {
         self.observed.as_ref()
+    }
+}
+
+/// Connections a VM opened to one destination (`FlowStats`), and the
+/// control plane's verdict on them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FlowSeen {
+    destination: String,
+    bytes_out: u64,
+    bytes_in: u64,
+    packets_out: u64,
+    packets_in: u64,
+    opened: u64,
+    connections: u32,
+    /// `declared`, `platform` or `undeclared`.
+    verdict: String,
+}
+
+impl FlowSeen {
+    /// `destination` (`ip:port/protocol`) and `verdict` with `[bytes out,
+    /// bytes in, packets out, packets in, opened]` and the connections open.
+    #[must_use]
+    pub fn new(
+        (destination, verdict): (String, String),
+        [bytes_out, bytes_in, packets_out, packets_in, opened]: [u64; 5],
+        connections: u32,
+    ) -> Self {
+        Self {
+            destination,
+            bytes_out,
+            bytes_in,
+            packets_out,
+            packets_in,
+            opened,
+            connections,
+            verdict,
+        }
     }
 }
 

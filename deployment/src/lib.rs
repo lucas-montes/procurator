@@ -9,6 +9,6 @@ pub use model::cluster::plan::{
 };
 pub use model::cluster::{Ceiling, Cluster, ClusterError, Worker};
 pub use model::diff::Changes;
-pub use model::facts::{Fact, FactsError, ServiceFacts, Settings, Source, Value};
+pub use model::facts::{External, Fact, FactsError, ServiceFacts, Settings, Source, Value};
 pub use model::resolve::{Invalid, ParseError, Path, Rule};
 pub use model::{Model, Reload, ScopeId, ServiceId, ServiceInfo, VmId, VmInfo};

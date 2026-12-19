@@ -1,5 +1,7 @@
 @0xc4e1f2a7b3d95e01;
 
+using Common = import "common.capnp";
+
 # What the control plane's metrics module keeps (control_plane/src/metrics/),
 # read through Master. Its own file so the module can become a service of
 # its own later without touching the rest of the schema.
@@ -82,4 +84,16 @@ struct RequestPoint {
 
 struct RequestSeries {
   points @0 :List(RequestPoint);
+}
+
+# One flow at one point (`Common.FlowStats`), cumulative but `connections`.
+struct FlowPoint {
+  at @0 :Int64;
+  worker @1 :Text;
+  vm @2 :Text;
+  flow @3 :Common.FlowStats;
+}
+
+struct FlowSeries {
+  points @0 :List(FlowPoint);
 }

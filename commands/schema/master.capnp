@@ -66,6 +66,9 @@ interface Master(BackendConfig) {
   getTopology @17 () -> (topology :Topology);
   # One request's spans from every connected worker, oldest first.
   getTrace @18 (traceId :Text) -> (result :Common.Result(List(Common.Span), Text));
+  # Every VM's flows since a unix time, oldest first; each flow once, from
+  # the worker running its source VM (needs `[metrics]`).
+  getFlowSeries @19 (since :Int64) -> (result :Common.Result(History.FlowSeries, Text));
 }
 
 # What a publish or rollback made current.
@@ -161,6 +164,17 @@ struct VmNode {
   state @4 :Text;        # running, failed, or absent (not in the worker's heartbeat)
   network @5 :Common.VmNetwork;  # from the worker's inventory; empty until pulled
   services @6 :List(ServiceNode);
+  # Connections it opened, each judged against what its services declare.
+  flows @7 :List(FlowNode);
+}
+
+# One observed flow and its verdict: `declared` (a call through the ingress
+# from a VM with declared calls, or an `external` fact's host and port),
+# `platform` (DNS), or `undeclared`.
+struct FlowNode {
+  flow @0 :Common.FlowStats;
+  verdict @1 :Text;
+  external @2 :Text;      # the external system it matched, if any
 }
 
 struct ServiceNode {

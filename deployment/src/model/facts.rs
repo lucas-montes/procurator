@@ -93,6 +93,23 @@ pub struct External<'a> {
     port: u16,
 }
 
+impl External<'_> {
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    #[must_use]
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+}
+
 /// The cluster's layer: defaults for every service, and the tags files may
 /// list. From platform config, as JSON:
 /// `{ "defaults": { … }, "tags": { "<name>": { … } } }`.

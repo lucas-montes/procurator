@@ -21,9 +21,9 @@ use sqlx::{Row as _, SqlitePool};
 use commands::history_capnp;
 
 use super::config::{MetricsConfig, Tier};
-use super::sample::{HostSample, ServiceSample, VmSample};
+use super::sample::{FlowSample, HostSample, ServiceSample, VmSample};
 
-const SCHEMA: [&str; 10] = [
+const SCHEMA: [&str; 11] = [
     "CREATE TABLE IF NOT EXISTS samples (
         tier INTEGER NOT NULL,
         scope TEXT NOT NULL,
@@ -97,6 +97,22 @@ const SCHEMA: [&str; 10] = [
         latency_buckets TEXT NOT NULL,
         PRIMARY KEY (tier, worker, vm, key, bucket)
     )",
+    // Connections each VM opened (`FlowSample`), per destination.
+    "CREATE TABLE IF NOT EXISTS flows (
+        tier INTEGER NOT NULL,
+        worker TEXT NOT NULL,
+        vm TEXT NOT NULL,
+        destination TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        protocol TEXT NOT NULL,
+        bucket INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        peer TEXT NOT NULL,
+        bytes_out INTEGER NOT NULL, bytes_in INTEGER NOT NULL,
+        packets_out INTEGER NOT NULL, packets_in INTEGER NOT NULL,
+        opened INTEGER NOT NULL, connections INTEGER NOT NULL,
+        PRIMARY KEY (tier, worker, vm, destination, port, protocol, bucket)
+    )",
 ];
 
 /// `(table, column definition)` added since the table was first made.
@@ -161,6 +177,25 @@ pub struct HostPoint {
     mem_available: i64,
     load1: f64,
     cpus: i64,
+}
+
+/// One VM's flow to one destination at one point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlowPoint {
+    at: i64,
+    worker: String,
+    vm: String,
+    flow: FlowSample,
+}
+
+impl FlowPoint {
+    /// Writes the point as `Master.getFlowSeries` answers it.
+    pub fn write(&self, mut out: history_capnp::flow_point::Builder<'_>) {
+        out.set_at(self.at);
+        out.set_worker(&self.worker);
+        out.set_vm(&self.vm);
+        self.flow.write(out.init_flow());
+    }
 }
 
 /// One VM's proxied requests at one point, summed over paths.
@@ -372,6 +407,43 @@ impl Store {
         Ok(Self { pool, tiers })
     }
 
+    /// Keeps the flows `vm` opened in `tier`'s `bucket`.
+    async fn record_flows(
+        &self,
+        tier: &Tier,
+        worker: &str,
+        vm: &VmSample,
+        (bucket, now): (i64, i64),
+    ) -> Result<(), StoreError> {
+        for flow in vm.flows() {
+            sqlx::query(
+                "INSERT OR REPLACE INTO flows
+                   (tier, worker, vm, destination, port, protocol, bucket, at, peer,
+                    bytes_out, bytes_in, packets_out, packets_in, opened, connections)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(int(tier.resolution_secs()))
+            .bind(worker)
+            .bind(vm.key())
+            .bind(flow.destination())
+            .bind(i64::from(flow.port()))
+            .bind(flow.protocol())
+            .bind(bucket)
+            .bind(now)
+            .bind(flow.peer())
+            .bind(int(flow.bytes_out()))
+            .bind(int(flow.bytes_in()))
+            .bind(int(flow.packets_out()))
+            .bind(int(flow.packets_in()))
+            .bind(int(flow.opened()))
+            .bind(i64::from(flow.connections()))
+            .execute(&self.pool)
+            .await
+            .map_err(store_error)?;
+        }
+        Ok(())
+    }
+
     /// Keeps `vm` on `worker` at `now` in every tier (the last sample of a
     /// bucket wins).
     ///
@@ -428,6 +500,7 @@ impl Store {
                 .await
                 .map_err(store_error)?;
             }
+            self.record_flows(tier, worker, vm, (bucket, now)).await?;
             // Why only calls and spans by key: paths are many and only
             // their total has a series.
             let keyed = vm
@@ -625,6 +698,13 @@ impl Store {
                 .await
                 .map_err(store_error)?
                 .rows_affected();
+            removed += sqlx::query("DELETE FROM flows WHERE tier = ? AND at < ?")
+                .bind(int(tier.resolution_secs()))
+                .bind(now - int(tier.keep_secs()))
+                .execute(&self.pool)
+                .await
+                .map_err(store_error)?
+                .rows_affected();
             removed += sqlx::query("DELETE FROM request_keys WHERE tier = ? AND at < ?")
                 .bind(int(tier.resolution_secs()))
                 .bind(now - int(tier.keep_secs()))
@@ -739,6 +819,53 @@ impl Store {
                         .try_get::<Option<String>, _>("latency_buckets")
                         .map_err(store_error)?
                         .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// Every flow point since `since`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn flow_series(&self, since: i64, now: i64) -> Result<Vec<FlowPoint>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT at, worker, vm, destination, port, protocol, peer, bytes_out, bytes_in,
+                    packets_out, packets_in, opened, connections
+             FROM flows WHERE tier = ? AND at >= ?
+             ORDER BY bucket, worker, vm, destination, port",
+        )
+        .bind(self.tier_for(since, now))
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(store_error)?;
+        rows.iter()
+            .map(|row| {
+                let number = |column: &str| -> Result<u64, StoreError> {
+                    Ok(unsigned(row.try_get(column).map_err(store_error)?))
+                };
+                Ok(FlowPoint {
+                    at: row.try_get("at").map_err(store_error)?,
+                    worker: row.try_get("worker").map_err(store_error)?,
+                    vm: row.try_get("vm").map_err(store_error)?,
+                    flow: FlowSample::new(
+                        (
+                            row.try_get("destination").map_err(store_error)?,
+                            u16::try_from(number("port")?).unwrap_or(0),
+                            row.try_get("protocol").map_err(store_error)?,
+                            row.try_get("peer").map_err(store_error)?,
+                        ),
+                        [
+                            number("bytes_out")?,
+                            number("bytes_in")?,
+                            number("packets_out")?,
+                            number("packets_in")?,
+                            number("opened")?,
+                        ],
+                        u32::try_from(number("connections")?).unwrap_or(u32::MAX),
+                    ),
                 })
             })
             .collect()

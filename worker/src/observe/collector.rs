@@ -15,6 +15,10 @@ use super::observer::UnitNow;
 use super::services;
 use crate::config::MetricsConfig;
 use crate::executor::Executor;
+use std::net::Ipv4Addr;
+
+use super::conntrack;
+use super::flows::Flows;
 use crate::guest::EndpointStats;
 use crate::metrics;
 use crate::spec::ServiceRef;
@@ -25,14 +29,20 @@ const MAX_APP_METRICS: usize = 256 * 1024;
 /// How long an app's `/metrics` page may take.
 const APP_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Samples until the worker stops.
-pub async fn collect<F: Factory>(executor: Executor<F>, config: MetricsConfig) {
+/// Samples until the worker stops. Flows to `ingress_port` on a host
+/// address are named `ingress`.
+pub async fn collect<F: Factory>(
+    executor: Executor<F>,
+    config: MetricsConfig,
+    ingress_port: Option<u16>,
+) {
     let http = Http::new();
+    let mut flows = Tracked::new(ingress_port);
     let mut ticker = interval(config.collect_interval());
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
-        match sample(&executor, &http, &config).await {
+        match sample(&executor, &http, &config, &mut flows).await {
             Ok(sample) => executor.observer().push(sample),
             Err(error) => warn!(%error, "metrics sample failed"),
         }
@@ -44,6 +54,7 @@ async fn sample<F: Factory>(
     executor: &Executor<F>,
     http: &Http,
     config: &MetricsConfig,
+    flows: &mut Tracked,
 ) -> Result<Vec<u8>, capnp::Error> {
     let observer = executor.observer();
     let host = metrics::host().await;
@@ -90,6 +101,14 @@ async fn sample<F: Factory>(
                 out.reborrow().get(index),
             )
             .await?;
+        }
+        let ips: Vec<(Ipv4Addr, &str)> = vms
+            .iter()
+            .filter_map(|(key, handle)| Some((handle.ip().parse().ok()?, key.as_str())))
+            .collect();
+        flows.update(&ips).await;
+        for (index, (key, _)) in (0..).zip(vms.iter()) {
+            flows.write(key.as_str(), &ips, out.reborrow().get(index));
         }
     }
     let events = observer.take_events();
@@ -290,6 +309,67 @@ fn write_stats(
         let mut out = entry.init_latency_buckets(u32::try_from(buckets.len()).unwrap_or(u32::MAX));
         for (at, count) in (0..).zip(buckets) {
             out.set(at, *count);
+        }
+    }
+}
+
+/// The flows VMs opened, from conntrack, between samples.
+struct Tracked {
+    flows: Flows,
+    ingress_port: Option<u16>,
+    /// The last dump failed: warn again only once it worked.
+    failing: bool,
+}
+
+impl Tracked {
+    fn new(ingress_port: Option<u16>) -> Self {
+        Self {
+            flows: Flows::default(),
+            ingress_port,
+            failing: false,
+        }
+    }
+
+    /// Reads conntrack and adds what changed; keeps the last counts when the
+    /// table cannot be read.
+    async fn update(&mut self, vms: &[(Ipv4Addr, &str)]) {
+        match tokio::task::spawn_blocking(conntrack::dump).await {
+            Ok(Ok(conns)) => {
+                self.failing = false;
+                self.flows.update(&conns, vms);
+            }
+            Ok(Err(error)) => {
+                if !self.failing {
+                    warn!(%error, "conntrack not readable: no flows");
+                }
+                self.failing = true;
+            }
+            Err(error) => warn!(%error, "conntrack read panicked"),
+        }
+    }
+
+    /// Writes the flows `vm` opened, naming destinations it knows.
+    fn write(&self, vm: &str, vms: &[(Ipv4Addr, &str)], mut out: vm_sample::Builder<'_>) {
+        let opened: Vec<_> = self.flows.of(vm).collect();
+        let mut list = out
+            .reborrow()
+            .init_flows(u32::try_from(opened.len()).unwrap_or(u32::MAX));
+        for (index, (key, totals)) in (0..).zip(&opened) {
+            let mut entry = list.reborrow().get(index);
+            entry.set_destination(key.destination().to_string());
+            entry.set_port(key.port());
+            entry.set_protocol(key.protocol());
+            match vms.iter().find(|(ip, _)| *ip == key.destination()) {
+                Some((_, peer)) => entry.set_peer(format!("vm:{peer}")),
+                None if Some(key.port()) == self.ingress_port => entry.set_peer("ingress"),
+                None => {}
+            }
+            entry.set_bytes_out(totals.bytes_out());
+            entry.set_bytes_in(totals.bytes_in());
+            entry.set_packets_out(totals.packets_out());
+            entry.set_packets_in(totals.packets_in());
+            entry.set_opened(totals.opened());
+            entry.set_connections(totals.connections());
         }
     }
 }

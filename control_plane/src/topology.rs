@@ -2,15 +2,16 @@
 //!
 //! Built by the node from the current files, each worker's last
 //! registration, heartbeat report and inventory, and the reconciler's
-//! drift. Metrics are not in it: they stay in the series reads.
+//! drift. Metrics are not in it: they stay in the series reads; each VM's
+//! flows are, judged against its declarations (plan T24).
 
 use capnp::message::ReaderOptions;
 use commands::{common_capnp, master_capnp};
-use deployment::{Model, ServiceFacts, ServiceInfo, VmInfo};
+use deployment::{Model, ServiceFacts, ServiceInfo, Value, VmInfo};
 
 use crate::dto::Installed;
 use crate::facts::FactRules;
-use crate::metrics::VmSample;
+use crate::metrics::{FlowSample, VmSample};
 use crate::reconcile::Drift;
 
 /// One declared worker as the node last heard from it.
@@ -151,6 +152,23 @@ fn write_vm(
         out.reborrow().set_network(*network)?;
     }
     let services: Vec<ServiceInfo<'_, '_>> = vm.services().collect();
+    let own: Vec<&ServiceFacts<'_>> = resolved
+        .iter()
+        .filter(|facts| facts.service().vm() == vm.id())
+        .collect();
+    let calls = services
+        .iter()
+        .any(|service| service.calls().next().is_some());
+    if let Some(sample) = sample {
+        let mut list = out.reborrow().init_flows(len(sample.flows().len())?);
+        for (index, flow) in sample.flows().iter().enumerate() {
+            let mut entry = list.reborrow().get(len(index)?);
+            flow.write(entry.reborrow().init_flow());
+            let (verdict, external) = judge(flow, calls, &own);
+            entry.set_verdict(verdict);
+            entry.set_external(external);
+        }
+    }
     let mut list = out.init_services(len(services.len())?);
     for (index, service) in services.iter().enumerate() {
         let health = sample.and_then(|sample| {
@@ -262,4 +280,38 @@ fn write_machine(
 /// A list length or index as Cap'n Proto's `u32`.
 fn len(n: usize) -> Result<u32, capnp::Error> {
     u32::try_from(n).map_err(|_| capnp::Error::failed(String::from("list too long")))
+}
+
+/// What a VM's flow is against its declarations: `declared` through the
+/// ingress when the VM declares calls, or to a declared external system
+/// (with its name); `platform` for DNS; anything else `undeclared`,
+/// including a direct VM-to-VM connection (calls go through the ingress).
+fn judge<'f>(
+    flow: &FlowSample,
+    calls: bool,
+    facts: &[&'f ServiceFacts<'_>],
+) -> (&'static str, &'f str) {
+    match flow.peer() {
+        "ingress" if calls => return ("declared", ""),
+        "ingress" => return ("undeclared", ""),
+        peer if peer.starts_with("vm:") => return ("undeclared", ""),
+        _ => {}
+    }
+    if flow.port() == 53 {
+        return ("platform", "");
+    }
+    for facts in facts {
+        for fact in facts.facts() {
+            let Value::External(systems) = fact.value() else {
+                continue;
+            };
+            if let Some(system) = systems
+                .iter()
+                .find(|system| system.host() == flow.destination() && system.port() == flow.port())
+            {
+                return ("declared", system.name());
+            }
+        }
+    }
+    ("undeclared", "")
 }
