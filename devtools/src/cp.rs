@@ -5,7 +5,7 @@ use std::{io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::Comma
 
 use commands::{
     ch_capnp::vm_config,
-    common_capnp::result,
+    common_capnp::{self, result},
     history_capnp,
     master_capnp::{self, master},
 };
@@ -65,6 +65,19 @@ pub enum CpCommand {
         since: i64,
         #[arg(long, default_value_t = 100)]
         limit: u32,
+    },
+    /// One request's spans from every connected worker, oldest first.
+    Trace { trace_id: String },
+    /// A VM's request series since a unix time (needs `[metrics]`): its
+    /// totals, or one key (`<kind> <caller> -> <callee>` of its spans, or
+    /// `<service> <- <caller vm>` of its calls), with p50/p95/p99 per point.
+    Requests {
+        worker: String,
+        vm: String,
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+        #[arg(long, default_value = "")]
+        key: String,
     },
     /// Mint a write token for the cache and write it to a netrc file.
     CacheToken(CacheTokenArgs),
@@ -142,6 +155,13 @@ pub async fn run(
         CpCommand::Directory => directory(client, json).await,
         CpCommand::Topology => topology(client, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
+        CpCommand::Trace { trace_id } => trace(client, &trace_id, json).await,
+        CpCommand::Requests {
+            worker,
+            vm,
+            since,
+            key,
+        } => requests(client, (&worker, &vm, &key), since, json).await,
         CpCommand::CacheToken(args) => cache_token(&args),
     }
 }
@@ -730,4 +750,124 @@ fn endpoint(endpoint: master_capnp::endpoint_node::Reader<'_>) -> Result<String,
         return Ok(String::new());
     }
     Ok(format!("{port} {}", rpc::text(endpoint.get_path()?)?))
+}
+
+async fn trace(
+    client: master::Client<vm_config::Owned>,
+    trace_id: &str,
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.get_trace_request();
+    request.get().set_trace_id(trace_id);
+    let response = request.send().promise.await?;
+    let spans = decode_result::<capnp::struct_list::Owned<common_capnp::span::Owned>>(
+        response.get()?.get_result()?,
+    )?;
+    let mut table = Table::new(&[
+        "start_ms",
+        "vm",
+        "service",
+        "kind",
+        "peer",
+        "request",
+        "status",
+        "duration_ms",
+        "span",
+        "parent",
+        "error",
+    ]);
+    for span in spans {
+        table.row(vec![
+            span.get_start_unix_ms().to_string(),
+            rpc::text(span.get_vm()?)?,
+            rpc::text(span.get_service()?)?,
+            rpc::text(span.get_kind()?)?,
+            rpc::text(span.get_peer()?)?,
+            format!(
+                "{} {}",
+                rpc::text(span.get_method()?)?,
+                rpc::text(span.get_route()?)?
+            ),
+            span.get_status().to_string(),
+            span.get_duration_ms().to_string(),
+            rpc::text(span.get_span_id()?)?,
+            rpc::text(span.get_parent_span_id()?)?,
+            rpc::text(span.get_error_type()?)?,
+        ]);
+    }
+    table.print(json)
+}
+
+/// Upper bounds of the worker's latency buckets, in ms
+/// (`worker/src/guest/requests.rs` `LATENCY_BOUNDS_MS`).
+const LATENCY_BOUNDS_MS: [u64; 13] = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000];
+
+/// The bound under which `share` of `counts` fall: `>10000` past the last.
+fn percentile(counts: &[u64], share: f64) -> String {
+    let total: u64 = counts.iter().sum();
+    if total == 0 {
+        return String::from("-");
+    }
+    let mut seen = 0;
+    for (index, count) in counts.iter().enumerate() {
+        seen += count;
+        // Why the casts: counts stay far below 2^53.
+        #[allow(clippy::cast_precision_loss)]
+        if seen as f64 >= share * total as f64 {
+            return LATENCY_BOUNDS_MS
+                .get(index)
+                .map_or_else(|| String::from(">10000"), |bound| format!("≤{bound}"));
+        }
+    }
+    String::from(">10000")
+}
+
+async fn requests(
+    client: master::Client<vm_config::Owned>,
+    (worker, vm, key): (&str, &str, &str),
+    since: i64,
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.get_request_series_request();
+    request.get().set_worker_id(worker);
+    request.get().set_vm_id(vm);
+    request.get().set_since(since);
+    request.get().set_key(key);
+    let response = request.send().promise.await?;
+    let points =
+        decode_result::<history_capnp::request_series::Owned>(response.get()?.get_result()?)?
+            .get_points()?;
+    let mut table = Table::new(&[
+        "at",
+        "requests",
+        "4xx",
+        "5xx",
+        "latency_ms_sum",
+        "p50_ms",
+        "p95_ms",
+        "p99_ms",
+    ]);
+    // Counters are cumulative: each point's percentiles are of the requests
+    // since the point before (of all of them for the first).
+    let mut before: Vec<u64> = Vec::new();
+    for point in points {
+        let now: Vec<u64> = point.get_latency_buckets()?.iter().collect();
+        let delta: Vec<u64> = now
+            .iter()
+            .enumerate()
+            .map(|(index, count)| count.saturating_sub(before.get(index).copied().unwrap_or(0)))
+            .collect();
+        table.row(vec![
+            point.get_at().to_string(),
+            point.get_requests().to_string(),
+            point.get_client_errors().to_string(),
+            point.get_server_errors().to_string(),
+            point.get_latency_ms_sum().to_string(),
+            percentile(&delta, 0.5),
+            percentile(&delta, 0.95),
+            percentile(&delta, 0.99),
+        ]);
+        before = now;
+    }
+    table.print(json)
 }

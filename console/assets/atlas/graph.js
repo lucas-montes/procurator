@@ -145,7 +145,7 @@ export function build(atlas, settings) {
         id: key, a, b, layer, links: [], protocols: new Set(), ports: new Set(),
         auth: new Set(), data: new Set(),
         declared: false, observed: false, requests: 0, rps: 0, errors4: 0, errors5: 0,
-        latencyMax: 0, latencySum: 0, rowA: -1, rowB: -1,
+        latencyMax: 0, latencySum: 0, buckets: [], rowA: -1, rowB: -1,
       };
       edgeMap.set(key, edge);
     }
@@ -169,6 +169,7 @@ export function build(atlas, settings) {
       edge.errors5 += seen.server_errors;
       edge.latencyMax = Math.max(edge.latencyMax, seen.latency_ms_max);
       edge.latencySum += seen.latency_ms_avg * seen.requests;
+      (seen.latency_buckets ?? []).forEach((count, i) => { edge.buckets[i] = (edge.buckets[i] ?? 0) + count; });
     }
     if (level === "Services") {
       const target = byId.get(b);
@@ -180,6 +181,9 @@ export function build(atlas, settings) {
   for (const edge of edges) {
     edge.errorRate = edge.requests ? (edge.errors5 / edge.requests) * 100 : 0;
     edge.latencyAvg = edge.requests ? edge.latencySum / edge.requests : 0;
+    edge.p50 = percentile(edge.buckets, 0.5);
+    edge.p95 = percentile(edge.buckets, 0.95);
+    edge.p99 = percentile(edge.buckets, 0.99);
     // Measured without a declaration, or declared with nothing measured.
     edge.undeclared = edge.observed && !edge.declared;
     edge.quiet = edge.declared && !edge.observed;
@@ -296,4 +300,23 @@ export function applyDelta(atlas, delta) {
   atlas.nodes = replace(atlas.nodes, delta.nodes, delta.removed_nodes);
   atlas.links = replace(atlas.links, delta.links, delta.removed_links);
   if (delta.rest) Object.assign(atlas, delta.rest);
+}
+
+// Upper bounds of the worker's latency buckets, in ms; one more counts
+// anything longer (worker/src/guest/requests.rs LATENCY_BOUNDS_MS).
+const LATENCY_BOUNDS_MS = [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+
+// "≤ bound ms" under which `share` of the counted requests fall; null when
+// nothing was counted.
+function percentile(buckets, share) {
+  const total = buckets.reduce((sum, count) => sum + (count ?? 0), 0);
+  if (!total) return null;
+  let seen = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    seen += buckets[i] ?? 0;
+    if (seen >= share * total) {
+      return i < LATENCY_BOUNDS_MS.length ? `≤ ${LATENCY_BOUNDS_MS[i]} ms` : "> 10000 ms";
+    }
+  }
+  return "> 10000 ms";
 }

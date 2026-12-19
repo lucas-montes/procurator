@@ -16,6 +16,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from . import spans
+
 #: The credential a deployment may give the service (`secrets = ["token"]`).
 TOKEN = "token"
 
@@ -59,7 +61,29 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:
         if self.path == "/health":
             self._json(200, {"status": "ok"})
-        elif self.path == "/":
+            return
+        timer = spans.Timer()
+        trace_id, parent_span_id = spans.parent(self.headers.get("traceparent"))
+        status = self._answer()
+        spans.log(
+            "server",
+            trace_id=trace_id,
+            span_id=spans.new_span_id(),
+            parent_span_id=parent_span_id or None,
+            **{
+                "service.name": "hello",
+                "peer.service": spans.caller(self.headers.get("baggage")),
+                "http.request.method": "GET",
+                "http.route": self.path if self.path == "/" else "other",
+                "http.response.status_code": status,
+            },
+            duration_ms=timer.elapsed_ms(),
+            start_unix_ms=timer.start_unix_ms,
+        )
+
+    def _answer(self) -> int:
+        """Answers the request; its status."""
+        if self.path == "/":
             name = self.server.settings.get("name")
             self._json(
                 200,
@@ -69,8 +93,9 @@ class Handler(BaseHTTPRequestHandler):
                     "token": "set" if token_set() else "unset",
                 },
             )
-        else:
-            self._json(404, {"error": "not found"})
+            return 200
+        self._json(404, {"error": "not found"})
+        return 404
 
     def _json(self, status: int, body: dict) -> None:
         payload = json.dumps(body).encode()

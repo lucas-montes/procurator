@@ -170,17 +170,8 @@ fn vm_measured(id: &str, vm: vm_sample::Reader<'_>) -> Result<VmSample, capnp::E
             .with_first_pass(checked.get_first_pass_ms()),
         );
     }
-    let mut requests = Vec::new();
-    for path in vm.get_requests()? {
-        requests.push(EndpointSample::new(
-            String::from(path.get_path()?.to_str()?),
-            path.get_requests(),
-            path.get_client_errors(),
-            path.get_server_errors(),
-            path.get_latency_ms_sum(),
-            path.get_latency_ms_max(),
-        ));
-    }
+    let requests = endpoints(vm.get_requests()?)?;
+    let spans = endpoints(vm.get_spans()?)?;
     Ok(
         VmSample::new(String::from(id), String::from("running"), String::new())
             .with_counters(
@@ -193,8 +184,30 @@ fn vm_measured(id: &str, vm: vm_sample::Reader<'_>) -> Result<VmSample, capnp::E
                 counters.get_disk_write_bytes(),
             )
             .with_guest(health, requests)
+            .with_spans(spans)
             .with_tap(TapSample::read(vm.get_tap()?)),
     )
+}
+
+/// Counters per key, with their latency histograms.
+fn endpoints(
+    list: capnp::struct_list::Reader<'_, commands::common_capnp::endpoint_stats::Owned>,
+) -> Result<Vec<EndpointSample>, capnp::Error> {
+    let mut out = Vec::with_capacity(list.len() as usize);
+    for path in list {
+        out.push(
+            EndpointSample::new(
+                String::from(path.get_path()?.to_str()?),
+                path.get_requests(),
+                path.get_client_errors(),
+                path.get_server_errors(),
+                path.get_latency_ms_sum(),
+                path.get_latency_ms_max(),
+            )
+            .with_buckets(path.get_latency_buckets()?.iter().collect()),
+        );
+    }
+    Ok(out)
 }
 
 /// Reads the history's finest tier against a worker's collect interval:

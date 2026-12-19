@@ -81,6 +81,8 @@ struct VmStatus {
   services @12 :List(ServiceSample);
   tap @13 :TapCounters;
   startup @14 :Startup;
+  # Span counters (`server <caller> -> <callee>`, `client <caller> -> <callee>`), as `requests`.
+  spans @15 :List(EndpointStats);
 }
 
 struct Generation {
@@ -135,6 +137,28 @@ struct EndpointStats {
   serverErrors @3 :UInt64;          # 5xx and upstream failures
   latencyMsSum @4 :UInt64;
   latencyMsMax @5 :UInt64;
+  # How many took at most each bound of `LATENCY_BOUNDS_MS` (worker
+  # `guest/requests.rs`: 1 2 5 10 25 50 100 250 500 1000 2500 5000 10000 ms,
+  # then any longer), cumulative per bucket, not across buckets. Empty from
+  # an older worker.
+  latencyBuckets @6 :List(UInt64);
+}
+
+# One request span an app logged (context/specs/request-spans.md).
+struct Span {
+  traceId @0 :Text;
+  spanId @1 :Text;
+  parentSpanId @2 :Text;           # empty: a root
+  kind @3 :Text;                    # server or client
+  service @4 :Text;                 # service.name
+  peer @5 :Text;                    # peer.service, else server.address[:port]; empty: unknown
+  method @6 :Text;
+  route @7 :Text;
+  status @8 :UInt16;                # 0: none
+  errorType @9 :Text;
+  durationMs @10 :UInt64;
+  startUnixMs @11 :Int64;
+  vm @12 :Text;                     # the VM key that logged it
 }
 
 # One line of a VM's journal, as the worker keeps it.
@@ -354,6 +378,9 @@ struct VmSample {
   tap @6 :TapCounters;
   startup @7 :Startup;
   services @8 :List(ServiceSample);
+  # Span counters from the VM's logs, keyed `server <caller> -> <callee>`
+  # or `client <caller> -> <callee>` (`-` for an unknown caller or peer).
+  spans @9 :List(EndpointStats);
 }
 
 # The VM's TAP as the host sees it, cumulative (/sys/class/net/<tap>/statistics):

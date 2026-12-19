@@ -5,7 +5,7 @@ use service_runtime::{RuntimeError, Systemd};
 use tokio::sync::watch;
 
 use super::{Error, supervisor::CreateCommand};
-use crate::guest::{EndpointStats, LogPage};
+use crate::guest::{EndpointStats, LogPage, Span};
 use crate::ingress::IngressRoute;
 
 /// Creates VMs on one backend (cloud-hypervisor in production, a fake in tests).
@@ -375,6 +375,16 @@ where
     /// The proxy's counters per path.
     fn requests(&self) -> Vec<(String, EndpointStats)> {
         Vec::new()
+    }
+
+    /// Span counters from the VM's logs, per `<kind> <caller> -> <callee>`.
+    fn spans(&self) -> Vec<(String, EndpointStats)> {
+        Vec::new()
+    }
+
+    /// Adds the VM's kept spans of `trace_id` to `out`.
+    fn trace(&self, trace_id: &str, out: &mut Vec<Span>) {
+        let _ = (trace_id, out);
     }
 
     /// The route for requests to `host`, if this VM serves it. Backends

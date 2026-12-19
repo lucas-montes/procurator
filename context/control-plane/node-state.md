@@ -137,14 +137,14 @@ With `[deployments]` set, the deployments are loaded once the node runs.
 - **Metrics module** (`src/metrics/`, its own SQLite file, extractable into a service later at the user's request):
   - **Config:** `[metrics] database` plus `[[metrics.retention]] resolution_secs, keep_secs` tiers.
   - **Recorder:** `Recorder::spawn(store)` gives the node a channel, so it never waits on disk.
-  - **Tables:** `samples` per tier and bucket (last pulled sample wins; hosts with CPU busy, disk and uptime, VMs with TAP counters), `services` per tier and bucket (unit counters, restarts, result, exit status, OOM kills, generation, revision), `requests`, `published` (scope, generation, revision, path), `events`. Columns added later (`COLUMNS`) are added to an older file at open.
+  - **Tables:** `samples` per tier and bucket (last pulled sample wins; hosts with CPU busy, disk and uptime, VMs with TAP counters), `services` per tier and bucket (unit counters, restarts, result, exit status, OOM kills, generation, revision), `requests` (totals with a `latency_buckets` histogram), `request_keys` (per key: span pairs `<kind> <caller> -> <callee>` and ingress calls `<service> <- <caller>`, with histograms), `published` (scope, generation, revision, path), `events`. Columns added later (`COLUMNS`) are added to an older file at open.
   - **Pruning:** every 5 minutes, per tier.
   - **Reads:** the finest tier covering the range.
 - **Node:**
   - `Node::with_recorder` records each new generation and each pulled sample (`NodeEvent::Measured`, at the worker's time).
   - Events from VM status changes between heartbeats: `worker_seen`, `vm_started`, `vm_failed`, `vm_recovered`, `vm_gone`.
   - The worker's own events, as pulled (detail `<service>: <detail>`), and the control plane's reading of them: `service_healthy` on `health_passing`, `service_unhealthy` on `health_failing`.
-- **Guest data:** `VmSample` carries health (`HealthSample`) and proxy counters (`EndpointSample`); `getClusterStatus` returns both per VM; the store keeps request totals per VM in `requests` (per tier), read by `getRequestSeries`.
+- **Guest data:** `VmSample` carries health (`HealthSample`) and proxy counters (`EndpointSample`); `getClusterStatus` returns both per VM; the store keeps request totals per VM in `requests` (per tier), read by `getRequestSeries` (an empty key; a key reads `request_keys`). `VmSample`/`VmStatus` also carry span counters (`spans`). `getTrace` asks every session's `Worker.trace` and merges by start time (`specs/request-spans.md`).
 - **State lines:** `cluster` carries the scope count; one `deployment` line per scope (project, environment, generation, revision, path, VM count), read by the console.
 - **Wiring:** `embedded::start` and the standalone `main` both open the store, spawn the recorder and give the store to the server. NixOS: `services.procurator.control-plane.metrics.*`.
 

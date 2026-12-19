@@ -14,6 +14,8 @@ use tracing::{debug, warn};
 
 use super::journal;
 use super::logs::{LogBuffer, LogPage};
+use super::requests::EndpointStats;
+use super::spans::{Span, SpanStore};
 
 /// The vsock port the guest agent connects to (its `port` option).
 const GUEST_PORT: u32 = 1024;
@@ -23,6 +25,7 @@ const MAX_LINE: usize = 64 * 1024;
 #[derive(Debug)]
 struct GuestState {
     logs: LogBuffer,
+    spans: SpanStore,
 }
 
 /// One VM's channel, for as long as the handle lives.
@@ -47,18 +50,24 @@ fn listener_path(vsock_socket: &Path) -> PathBuf {
 
 impl GuestChannel {
     /// Listens for the guest of the VM whose vsock device uses
-    /// `vsock_socket`, keeping its last `log_bytes` of journal.
+    /// `vsock_socket`, keeping its last `log_bytes` of journal and its
+    /// newest `spans_kept` request spans per service.
     ///
     /// # Errors
     ///
     /// When the socket can't be bound.
-    pub fn listen(vsock_socket: &Path, log_bytes: usize) -> std::io::Result<Self> {
+    pub fn listen(
+        vsock_socket: &Path,
+        log_bytes: usize,
+        spans_kept: usize,
+    ) -> std::io::Result<Self> {
         let path = listener_path(vsock_socket);
         // A leftover from a VM that ran here before.
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path)?;
         let state = Arc::new(Mutex::new(GuestState {
             logs: LogBuffer::new(log_bytes),
+            spans: SpanStore::new(spans_kept),
         }));
         let task = tokio::spawn(accept(listener, Arc::clone(&state))).abort_handle();
         Ok(Self { state, task })
@@ -73,6 +82,20 @@ impl GuestChannel {
         read: impl FnOnce(LogPage<'_>) -> R,
     ) -> R {
         read(lock(&self.state).logs.page_of(after, limit, service))
+    }
+
+    /// The span counters per `<kind> <caller> -> <callee>`.
+    pub fn spans(&self) -> Vec<(String, EndpointStats)> {
+        lock(&self.state)
+            .spans
+            .counters()
+            .map(|(key, stats)| (key.to_owned(), *stats))
+            .collect()
+    }
+
+    /// Adds the kept spans of `trace_id` to `out`.
+    pub fn trace(&self, trace_id: &str, out: &mut Vec<Span>) {
+        out.extend(lock(&self.state).spans.trace(trace_id).cloned());
     }
 }
 
@@ -117,7 +140,12 @@ async fn read(stream: UnixStream, state: Arc<Mutex<GuestState>>) {
             return;
         }
         if let Some(parsed) = journal::parse(&line) {
-            lock(&state).logs.push(parsed);
+            let span = Span::parse(&parsed);
+            let mut state = lock(&state);
+            if let Some(span) = span {
+                state.spans.record(span);
+            }
+            state.logs.push(parsed);
         }
     }
 }
@@ -151,7 +179,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pcr-guest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let vsock = dir.join("vsock.sock");
-        let channel = GuestChannel::listen(&vsock, 1 << 20).unwrap();
+        let channel = GuestChannel::listen(&vsock, 1 << 20, 0).unwrap();
         let mut guest =
             tokio::net::UnixStream::connect(dir.join(format!("vsock.sock_{GUEST_PORT}")))
                 .await

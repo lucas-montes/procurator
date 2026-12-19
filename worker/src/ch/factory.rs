@@ -42,6 +42,7 @@ pub struct Factory {
     subnet: Subnet,
     ip_allocator: IpAllocator,
     guest_log_bytes: usize,
+    guest_spans_kept: usize,
     ceiling: Ceiling,
 }
 
@@ -98,8 +99,14 @@ impl Factory {
             ),
             ip_allocator,
             guest_log_bytes: config.guest_log_bytes,
+            guest_spans_kept: config.guest_spans_kept,
             ceiling: Ceiling::new(config.hotplug_cpus, config.hotplug_memory_mib),
         }
+    }
+
+    /// Listens for the guest of a VM whose vsock device uses `vsock_socket`.
+    fn guest(&self, vsock_socket: &Path) -> std::io::Result<GuestChannel> {
+        GuestChannel::listen(vsock_socket, self.guest_log_bytes, self.guest_spans_kept)
     }
 
     /// Frees every IP lease: at startup no VM of an earlier run is left
@@ -225,7 +232,7 @@ impl VmFactory for Factory {
 
         // The guest agent's logs and health checks. A VM without one still runs.
         let vsock_socket = vm_dir.vm_dir.join("vsock.sock");
-        let guest = match GuestChannel::listen(&vsock_socket, self.guest_log_bytes) {
+        let guest = match self.guest(&vsock_socket) {
             Ok(guest) => Some(guest),
             Err(err) => {
                 warn!(vm_id, error = %err, "guest channel unavailable: no logs or health checks");
@@ -305,6 +312,8 @@ pub struct Config {
     ip_netmask: Ipv4Addr,
     /// How much of each VM's journal is kept for `readLogs`, in bytes.
     guest_log_bytes: usize,
+    /// How many request spans each service of a VM keeps for traces.
+    guest_spans_kept: usize,
     /// Most vCPUs a VM may grow to live.
     hotplug_cpus: u32,
     /// Most memory a VM may grow to live, in MiB.

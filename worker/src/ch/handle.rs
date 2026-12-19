@@ -11,7 +11,7 @@ use tracing::{debug, error, warn};
 use crate::{
     ch::ip_allocator::IpAllocator,
     ch::tap::{Persisted, Tap},
-    guest::{EndpointStats, GuestChannel, LogPage, RequestCounters},
+    guest::{EndpointStats, GuestChannel, LogPage, RequestCounters, Span},
     ingress::IngressRoute,
     metrics,
     vmm::{Handle as VmHandle, HandleError, Labels, Network, VmStats},
@@ -264,6 +264,16 @@ impl VmHandle for Handle {
             .iter()
             .map(|(path, stats)| (path.to_owned(), *stats))
             .collect()
+    }
+
+    fn spans(&self) -> Vec<(String, EndpointStats)> {
+        self.guest.as_ref().map_or_default(GuestChannel::spans)
+    }
+
+    fn trace(&self, trace_id: &str, out: &mut Vec<Span>) {
+        if let Some(guest) = &self.guest {
+            guest.trace(trace_id, out);
+        }
     }
 }
 

@@ -449,6 +449,10 @@ fn stats(path: common_capnp::endpoint_stats::Reader<'_>) -> Observed {
         (path.get_client_errors(), path.get_server_errors()),
         (path.get_latency_ms_sum(), path.get_latency_ms_max()),
     )
+    .with_buckets(
+        path.get_latency_buckets()
+            .map_or_default(|counts| counts.iter().collect()),
+    )
 }
 
 fn add(sum: Option<Observed>, one: Observed) -> Observed {

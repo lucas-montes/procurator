@@ -8,6 +8,11 @@ const MAX_PATHS: usize = 64;
 const MAX_PATH_LEN: usize = 128;
 /// Where paths past [`MAX_PATHS`] count.
 const OTHER: &str = "other";
+/// Upper bounds of the latency histogram, in ms; one more bucket counts
+/// anything longer. The wire carries counts in this order
+/// (`EndpointStats.latencyBuckets`).
+pub const LATENCY_BOUNDS_MS: [u64; 13] =
+    [1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10_000];
 
 /// One path's counters, cumulative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -19,10 +24,12 @@ pub struct EndpointStats {
     server_errors: u64,
     latency_ms_sum: u64,
     latency_ms_max: u64,
+    /// Count per bound of [`LATENCY_BOUNDS_MS`], then past the last.
+    buckets: [u64; LATENCY_BOUNDS_MS.len() + 1],
 }
 
 impl EndpointStats {
-    fn record(&mut self, status: u16, latency_ms: u64) {
+    pub fn record(&mut self, status: u16, latency_ms: u64) {
         self.requests += 1;
         match status {
             400..=499 => self.client_errors += 1,
@@ -31,6 +38,11 @@ impl EndpointStats {
         }
         self.latency_ms_sum = self.latency_ms_sum.saturating_add(latency_ms);
         self.latency_ms_max = self.latency_ms_max.max(latency_ms);
+        let bucket = LATENCY_BOUNDS_MS
+            .iter()
+            .position(|bound| latency_ms <= *bound)
+            .unwrap_or(LATENCY_BOUNDS_MS.len());
+        self.buckets[bucket] += 1;
     }
 
     #[must_use]
@@ -56,6 +68,12 @@ impl EndpointStats {
     #[must_use]
     pub fn latency_ms_max(&self) -> u64 {
         self.latency_ms_max
+    }
+
+    /// Count per latency bucket ([`LATENCY_BOUNDS_MS`]).
+    #[must_use]
+    pub fn buckets(&self) -> &[u64] {
+        &self.buckets
     }
 }
 

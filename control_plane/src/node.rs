@@ -1071,7 +1071,7 @@ mod tests {
         );
         // The pulled sample's counters.
         let requests = store
-            .request_series("w1", "all", 0, i64::MAX / 2)
+            .request_series(("w1", "all", ""), 0, i64::MAX / 2)
             .await
             .unwrap();
         assert_eq!(

@@ -15,6 +15,7 @@ use super::observer::UnitNow;
 use super::services;
 use crate::config::MetricsConfig;
 use crate::executor::Executor;
+use crate::guest::EndpointStats;
 use crate::metrics;
 use crate::spec::ServiceRef;
 use crate::vmm::{Factory, Handle};
@@ -163,18 +164,17 @@ async fn vm<F: Factory>(
         entry.set_first_pass_ms(service.first_pass_ms());
     }
     let counted = handle.requests();
-    let mut requests = out
-        .reborrow()
-        .init_requests(u32::try_from(counted.len()).unwrap_or(u32::MAX));
-    for (index, (path, stats)) in (0..).zip(&counted) {
-        let mut entry = requests.reborrow().get(index);
-        entry.set_path(path);
-        entry.set_requests(stats.requests());
-        entry.set_client_errors(stats.client_errors());
-        entry.set_server_errors(stats.server_errors());
-        entry.set_latency_ms_sum(stats.latency_ms_sum());
-        entry.set_latency_ms_max(stats.latency_ms_max());
-    }
+    write_stats(
+        &counted,
+        out.reborrow()
+            .init_requests(u32::try_from(counted.len()).unwrap_or(u32::MAX)),
+    );
+    let spans = handle.spans();
+    write_stats(
+        &spans,
+        out.reborrow()
+            .init_spans(u32::try_from(spans.len()).unwrap_or(u32::MAX)),
+    );
 
     let Some(spec) = services::applied(executor.applied(), key) else {
         return Ok(());
@@ -270,5 +270,26 @@ async fn scrape(
             "app metrics refused"
         ),
         Err(error) => debug!(service = service.name(), %error, "app metrics unavailable"),
+    }
+}
+
+/// Counters per key (a path, or a span pair), with their histogram.
+fn write_stats(
+    counted: &[(String, EndpointStats)],
+    mut list: capnp::struct_list::Builder<'_, commands::common_capnp::endpoint_stats::Owned>,
+) {
+    for (index, (key, stats)) in (0..).zip(counted) {
+        let mut entry = list.reborrow().get(index);
+        entry.set_path(key);
+        entry.set_requests(stats.requests());
+        entry.set_client_errors(stats.client_errors());
+        entry.set_server_errors(stats.server_errors());
+        entry.set_latency_ms_sum(stats.latency_ms_sum());
+        entry.set_latency_ms_max(stats.latency_ms_max());
+        let buckets = stats.buckets();
+        let mut out = entry.init_latency_buckets(u32::try_from(buckets.len()).unwrap_or(u32::MAX));
+        for (at, count) in (0..).zip(buckets) {
+            out.set(at, *count);
+        }
     }
 }

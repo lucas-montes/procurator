@@ -76,6 +76,8 @@ struct RequestPoint {
   clientErrors @2 :UInt64;
   serverErrors @3 :UInt64;
   latencyMsSum @4 :UInt64;
+  # Cumulative count per latency bound (`Common.EndpointStats`).
+  latencyBuckets @5 :List(UInt64);
 }
 
 struct RequestSeries {

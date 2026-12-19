@@ -22,7 +22,7 @@ use futures::AsyncReadExt;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{debug, info, instrument, warn};
 
-use crate::metrics::{HostSample, Store, VmSample};
+use crate::metrics::{EndpointSample, HostSample, Store, VmSample};
 use crate::{
     deployments::{DeployError, Deployments, Published},
     directory::{Connection, Inventory, Sessions},
@@ -441,15 +441,33 @@ fn write_guest(sample: &VmSample, vm: &mut commands::common_capnp::vm_status::Bu
         out.set_output(service.output());
         out.set_first_pass_ms(service.first_pass_ms());
     }
-    let mut requests = vm.reborrow().init_requests(count(sample.requests().len()));
-    for (index, path) in (0..).zip(sample.requests()) {
-        let mut out = requests.reborrow().get(index);
+    write_endpoints(
+        sample.requests(),
+        vm.reborrow().init_requests(count(sample.requests().len())),
+    );
+    write_endpoints(
+        sample.spans(),
+        vm.reborrow().init_spans(count(sample.spans().len())),
+    );
+}
+
+/// Counters per key, with their latency histograms.
+fn write_endpoints(
+    samples: &[EndpointSample],
+    mut list: capnp::struct_list::Builder<'_, commands::common_capnp::endpoint_stats::Owned>,
+) {
+    for (index, path) in (0..).zip(samples) {
+        let mut out = list.reborrow().get(index);
         out.set_path(path.path());
         out.set_requests(path.requests());
         out.set_client_errors(path.client_errors());
         out.set_server_errors(path.server_errors());
         out.set_latency_ms_sum(path.latency_ms_sum());
         out.set_latency_ms_max(path.latency_ms_max());
+        let mut buckets = out.init_latency_buckets(count(path.buckets().len()));
+        for (at, value) in (0..).zip(path.buckets()) {
+            buckets.set(at, *value);
+        }
     }
 }
 
@@ -773,6 +791,44 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 }
                 None => result.set_err(format!("no kept generation names {path}").as_str())?,
             }
+            Ok(())
+        })
+    }
+
+    /// One trace's spans from every connected worker, oldest first. A worker
+    /// that fails to answer adds none.
+    fn get_trace(
+        &mut self,
+        params: commands::master_capnp::master::GetTraceParams<T>,
+        mut results: commands::master_capnp::master::GetTraceResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let pulls = self.directory.pulls();
+        let mut msg = Msg::start("status", "getTrace", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let trace_id = text(params.get_trace_id()?)?;
+            let asked = pulls.iter().map(|pull| {
+                let mut request = pull.client().trace_request();
+                request.get().set_trace_id(trace_id);
+                request.send().promise
+            });
+            let replies = futures::future::join_all(asked).await;
+            let mut spans = Vec::new();
+            for reply in replies.iter().flatten() {
+                if let Ok(list) = reply
+                    .get()
+                    .and_then(commands::worker_capnp::worker::trace_results::Reader::get_spans)
+                {
+                    spans.extend(list.iter());
+                }
+            }
+            spans.sort_by_key(|span| span.get_start_unix_ms());
+            let mut list = results.get().init_result().initn_ok(count(spans.len()));
+            for (index, span) in (0..).zip(&spans) {
+                list.set_with_caveats(index, *span)?;
+            }
+            msg.set_count(spans.len());
+            msg.ok();
             Ok(())
         })
     }
@@ -1120,7 +1176,10 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 result.set_err(NO_HISTORY)?;
                 return Ok(());
             };
-            match store.request_series(worker, vm, since, now()).await {
+            match store
+                .request_series((worker, vm, text(params.get_key()?)?), since, now())
+                .await
+            {
                 Ok(points) => {
                     let mut items = result.init_ok().init_points(count(points.len()));
                     for (index, point) in (0..).zip(&points) {

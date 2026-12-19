@@ -23,6 +23,12 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from . import spans
+
+
+# The name it gives itself in `baggage`, and logs as `service.name`.
+SERVICE = "caller"
+
 
 def gateway() -> str:
     """The default route's gateway, from `/proc/net/route`."""
@@ -34,15 +40,46 @@ def gateway() -> str:
 
 
 def call(address: str, port: int, host: str) -> str:
-    """One GET / with `Host: host`; the status, or why it failed."""
-    request = urllib.request.Request(f"http://{address}:{port}/", headers={"Host": host})
+    """One GET / with `Host: host`, in a new trace; the status, or why it
+    failed. Logs its client span."""
+    timer = spans.Timer()
+    trace_id, span_id = spans.new_trace_id(), spans.new_span_id()
+    headers = {
+        "Host": host,
+        "traceparent": spans.traceparent(trace_id, span_id),
+        "baggage": f"peer.service={SERVICE}",
+    }
+    request = urllib.request.Request(f"http://{address}:{port}/", headers=headers)
+    status, error_type = None, None
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return str(response.status)
+            status = response.status
+            outcome = str(status)
     except urllib.error.HTTPError as error:
-        return str(error.code)
+        status = error.code
+        outcome = str(status)
     except OSError as error:
-        return f"error: {error}"
+        error_type = type(error).__name__
+        outcome = f"error: {error}"
+    spans.log(
+        "client",
+        trace_id=trace_id,
+        span_id=span_id,
+        **{
+            "service.name": SERVICE,
+            # The called service: the first label of `<service>.<env>.<project>`.
+            "peer.service": host.split(".")[0],
+            "server.address": host,
+            "server.port": port,
+            "http.request.method": "GET",
+            "http.route": "/",
+            "http.response.status_code": status,
+            "error.type": error_type,
+        },
+        duration_ms=timer.elapsed_ms(),
+        start_unix_ms=timer.start_unix_ms,
+    )
+    return outcome
 
 
 def main() -> None:

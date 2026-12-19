@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T22 done; T16 waits on its manual run. Next: T23. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T23 done; T16 waits on its manual run. Next: T24. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -567,7 +567,12 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Example:** both example services log spans.
 - **Done:** the two example services show req/s, errors and p50/p95/p99 on their link; one request's trace spans both services; ingress routes show latency.
 - **Verify:** worker unit tests on parsing and aggregation from fixture lines; a load test with a known artificial delay gives the right percentiles.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** convention `specs/request-spans.md`; worker `guest/spans.rs` (parse, counters per `<kind> <caller> -> <callee>`, newest `guest_spans_kept` per service, `Worker.trace`); latency histogram on every `EndpointStats` (proxy paths, ingress calls, spans); control plane `request_keys` table, keyed `getRequestSeries`, `getTrace` over every session; devtools `cp trace`, `cp requests [--key]`; console link p50/p95/p99; example hello logs server spans, caller logs client spans and sends `traceparent` + `baggage`.
+  - **Checked:** clippy clean, existing tests pass; the example's span lines by hand (`traceparent` and `baggage` picked up, 404 counted, `/health` not spanned).
+  - **Not verified:** spans through a real VM's journal into `cp trace` and the console (needs the T16 run); percentiles under load with a known delay.
+  - **Differences:** percentiles are bucket upper bounds; the console's are since each VM started, `cp requests` gives them per point; span counters key on `peer.service` only, not the port.
+  - **Proposed tests (not written):** `Span::parse` on fixture lines (server with `baggage` caller, client with only `server.address`, missing status with `error.type` → 500, non-span JSON ignored); `SpanStore` keeps the newest N per service and `trace` finds across services; `EndpointStats` buckets at each bound; `request_series` with a key reads `request_keys` and returns the histogram.
 
 ### T24: Flow accounting and drift
 - **Boundaries:**

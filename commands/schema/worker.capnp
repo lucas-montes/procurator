@@ -29,4 +29,6 @@ interface Worker(BackendConfig) {
   inventory @6 () -> (inventory :Common.Inventory);
   # The samples taken after `since` (0: the oldest kept).
   metrics @7 (since :UInt64) -> (batch :Common.MetricsBatch);
+  # The kept spans of `traceId` from every VM here, oldest first.
+  trace @8 (traceId :Text) -> (spans :List(Common.Span));
 }

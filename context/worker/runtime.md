@@ -88,7 +88,7 @@ and state lines, on one Tokio runtime; RPC, executor and heartbeat run on a
 - `heartbeat_interval_millis` — 5000.
 - `secrets_file` — optional.
 - `vmm`: `binary_path`, `virtiofsd_path`, `runtime_dir`, `state_dir`,
-  bridge and IP pool, `guest_log_bytes`, `hotplug_cpus` (8),
+  bridge and IP pool, `guest_log_bytes`, `guest_spans_kept` (256), `hotplug_cpus` (8),
   `hotplug_memory_mib` (16384).
 
 ## VM creation (`worker/src/ch/factory.rs`, `create_vm`)
@@ -158,10 +158,10 @@ The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `pa
 ## Guest channel: logs
 
 - **Guest side** (`nix/lib/vm/guest-agent.nix`, in every Procurator VM image; `procurator.vm.guestAgent.{enable,port}`): `journalctl --output=json --follow` piped to `socat VSOCK-CONNECT:2:1024`, cursor in `/run` so reconnects resume.
-- **Worker side** (`worker/src/guest/`): CH gets a vsock device (`cid 3`, `<vm_dir>/vsock.sock`, `dtos.rs`); `GuestChannel` listens on `<vm_dir>/vsock.sock_1024` and keeps, per VM, the newest `guest_log_bytes` of journal (default 1 MiB; NixOS `guestLogBytes`) . Owned by `ch::Handle`; aborted with it.
+- **Worker side** (`worker/src/guest/`): CH gets a vsock device (`cid 3`, `<vm_dir>/vsock.sock`, `dtos.rs`); `GuestChannel` listens on `<vm_dir>/vsock.sock_1024` and keeps, per VM, the newest `guest_log_bytes` of journal (default 1 MiB; NixOS `guestLogBytes`), and parses span lines out of it into a `SpanStore` (`guest/spans.rs`: counters per caller → callee, newest `guest_spans_kept` spans per service; `Worker.trace`). Convention: `specs/request-spans.md`. Owned by `ch::Handle`; aborted with it.
 - **Out of the worker:**
   - `Worker.readLogs(id, after, limit, service)` → entries with a seq, `next`, `dropped` (a seq from before a worker restart reads from the oldest kept); `service` keeps only the lines of its unit `<service>.service`, and when fewer than `limit` match, `next` is the newest seq.
-- **Proxy counters** (`guest/requests.rs`): the JWT proxy counts each forwarded request per VM and path (query dropped, 64 paths then `other`): requests, 4xx, 5xx/upstream failures, latency sum and max. App traffic does not pass through this proxy yet (no app ingress).
+- **Proxy counters** (`guest/requests.rs`): the JWT proxy counts each forwarded request per VM and path (query dropped, 64 paths then `other`): requests, 4xx, 5xx/upstream failures, latency sum and max, and a latency histogram (`LATENCY_BOUNDS_MS`; also on ingress calls and span counters). App traffic does not pass through this proxy yet (no app ingress).
 
 ## Tests
 

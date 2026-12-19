@@ -372,6 +372,9 @@ pub struct Observed {
     latency_ms_sum: u64,
     latency_ms_avg: u64,
     latency_ms_max: u64,
+    /// Count per latency bound (`common.capnp` `EndpointStats`), since the
+    /// VM started; empty when nothing reported one.
+    latency_buckets: Vec<u64>,
     /// Requests per second since the previous read; none on the first.
     requests_per_s: Option<f64>,
 }
@@ -390,8 +393,16 @@ impl Observed {
             latency_ms_sum,
             latency_ms_avg: latency_ms_sum.checked_div(requests).unwrap_or(0),
             latency_ms_max,
+            latency_buckets: Vec::new(),
             requests_per_s: None,
         }
+    }
+
+    /// The same counters with their latency histogram.
+    #[must_use]
+    pub fn with_buckets(mut self, latency_buckets: Vec<u64>) -> Self {
+        self.latency_buckets = latency_buckets;
+        self
     }
 
     pub fn requests(&self) -> u64 {
@@ -401,6 +412,15 @@ impl Observed {
     /// Both counts together.
     #[must_use]
     pub fn plus(&self, other: &Self) -> Self {
+        let (long, short) = if self.latency_buckets.len() >= other.latency_buckets.len() {
+            (&self.latency_buckets, &other.latency_buckets)
+        } else {
+            (&other.latency_buckets, &self.latency_buckets)
+        };
+        let mut buckets = long.clone();
+        for (sum, count) in buckets.iter_mut().zip(short) {
+            *sum += count;
+        }
         Self::new(
             self.requests + other.requests,
             (
@@ -412,6 +432,7 @@ impl Observed {
                 self.latency_ms_max.max(other.latency_ms_max),
             ),
         )
+        .with_buckets(buckets)
     }
 
     /// Sets the rate from the previous read's total, `elapsed_s` ago.

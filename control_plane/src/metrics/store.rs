@@ -12,6 +12,7 @@
 //! Columns added after a table was first made are in `COLUMNS`, added to an
 //! older file at open.
 
+use std::fmt::Write as _;
 use std::str::FromStr as _;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
@@ -22,7 +23,7 @@ use commands::history_capnp;
 use super::config::{MetricsConfig, Tier};
 use super::sample::{HostSample, ServiceSample, VmSample};
 
-const SCHEMA: [&str; 9] = [
+const SCHEMA: [&str; 10] = [
     "CREATE TABLE IF NOT EXISTS samples (
         tier INTEGER NOT NULL,
         scope TEXT NOT NULL,
@@ -81,10 +82,25 @@ const SCHEMA: [&str; 9] = [
         restarts INTEGER, result TEXT, exit_status INTEGER, oom_kills INTEGER,
         PRIMARY KEY (tier, worker, vm, service, bucket)
     )",
+    // Per key (span pairs `<kind> <caller> -> <callee>`, ingress calls
+    // `<service> <- <caller>`), the counters and latency histogram
+    // (cumulative counts per bound, comma-separated).
+    "CREATE TABLE IF NOT EXISTS request_keys (
+        tier INTEGER NOT NULL,
+        worker TEXT NOT NULL,
+        vm TEXT NOT NULL,
+        key TEXT NOT NULL,
+        bucket INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        requests INTEGER NOT NULL, client_errors INTEGER NOT NULL,
+        server_errors INTEGER NOT NULL, latency_ms_sum INTEGER NOT NULL,
+        latency_buckets TEXT NOT NULL,
+        PRIMARY KEY (tier, worker, vm, key, bucket)
+    )",
 ];
 
 /// `(table, column definition)` added since the table was first made.
-const COLUMNS: [(&str, &str); 12] = [
+const COLUMNS: [(&str, &str); 13] = [
     ("samples", "cpu_busy REAL"),
     ("samples", "disk_used INTEGER"),
     ("samples", "disk_total INTEGER"),
@@ -97,6 +113,7 @@ const COLUMNS: [(&str, &str); 12] = [
     ("samples", "tap_tx_bytes INTEGER"),
     ("samples", "tap_tx_dropped INTEGER"),
     ("samples", "tap_tx_errors INTEGER"),
+    ("requests", "latency_buckets TEXT"),
 ];
 
 /// Why the store failed.
@@ -154,6 +171,8 @@ pub struct RequestPoint {
     client_errors: i64,
     server_errors: i64,
     latency_ms_sum: i64,
+    /// Count per latency bound, comma-separated; empty: none recorded.
+    latency_buckets: String,
 }
 
 impl RequestPoint {
@@ -169,6 +188,15 @@ impl RequestPoint {
         out.set_client_errors(unsigned(self.client_errors));
         out.set_server_errors(unsigned(self.server_errors));
         out.set_latency_ms_sum(unsigned(self.latency_ms_sum));
+        let counts: Vec<u64> = self
+            .latency_buckets
+            .split(',')
+            .filter_map(|count| count.parse().ok())
+            .collect();
+        let mut buckets = out.init_latency_buckets(u32::try_from(counts.len()).unwrap_or(u32::MAX));
+        for (at, value) in (0..).zip(&counts) {
+            buckets.set(at, *value);
+        }
     }
 }
 
@@ -263,6 +291,19 @@ impl VmPoint {
 
 fn int(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// Counts as `1,2,3`, for a TEXT column.
+fn joined(counts: &[u64]) -> String {
+    let mut out = String::with_capacity(counts.len() * 4);
+    for (index, count) in counts.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        // Why `write!`: no String per count.
+        let _ = write!(out, "{count}");
+    }
+    out
 }
 
 /// `SQLite` keeps integers signed; counters are never negative.
@@ -370,8 +411,8 @@ impl Store {
                 sqlx::query(
                     "INSERT OR REPLACE INTO requests
                        (tier, worker, vm, bucket, at, requests, client_errors, server_errors,
-                        latency_ms_sum)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        latency_ms_sum, latency_buckets)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(int(tier.resolution_secs()))
                 .bind(worker)
@@ -382,6 +423,36 @@ impl Store {
                 .bind(int(totals.client_errors()))
                 .bind(int(totals.server_errors()))
                 .bind(int(totals.latency_ms_sum()))
+                .bind(joined(totals.buckets()))
+                .execute(&self.pool)
+                .await
+                .map_err(store_error)?;
+            }
+            // Why only calls and spans by key: paths are many and only
+            // their total has a series.
+            let keyed = vm
+                .requests()
+                .iter()
+                .filter(|path| path.path().contains(" <- "))
+                .chain(vm.spans());
+            for entry in keyed {
+                sqlx::query(
+                    "INSERT OR REPLACE INTO request_keys
+                       (tier, worker, vm, key, bucket, at, requests, client_errors,
+                        server_errors, latency_ms_sum, latency_buckets)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(int(tier.resolution_secs()))
+                .bind(worker)
+                .bind(vm.key())
+                .bind(entry.path())
+                .bind(bucket)
+                .bind(now)
+                .bind(int(entry.requests()))
+                .bind(int(entry.client_errors()))
+                .bind(int(entry.server_errors()))
+                .bind(int(entry.latency_ms_sum()))
+                .bind(joined(entry.buckets()))
                 .execute(&self.pool)
                 .await
                 .map_err(store_error)?;
@@ -554,6 +625,13 @@ impl Store {
                 .await
                 .map_err(store_error)?
                 .rows_affected();
+            removed += sqlx::query("DELETE FROM request_keys WHERE tier = ? AND at < ?")
+                .bind(int(tier.resolution_secs()))
+                .bind(now - int(tier.keep_secs()))
+                .execute(&self.pool)
+                .await
+                .map_err(store_error)?
+                .rows_affected();
             removed += sqlx::query("DELETE FROM services WHERE tier = ? AND at < ?")
                 .bind(int(tier.resolution_secs()))
                 .bind(now - int(tier.keep_secs()))
@@ -619,23 +697,36 @@ impl Store {
     /// When `SQLite` fails.
     pub async fn request_series(
         &self,
-        worker: &str,
-        vm: &str,
+        (worker, vm, key): (&str, &str, &str),
         since: i64,
         now: i64,
     ) -> Result<Vec<RequestPoint>, StoreError> {
-        let rows = sqlx::query(
-            "SELECT at, requests, client_errors, server_errors, latency_ms_sum
-             FROM requests WHERE tier = ? AND worker = ? AND vm = ? AND at >= ?
-             ORDER BY bucket",
-        )
-        .bind(self.tier_for(since, now))
-        .bind(worker)
-        .bind(vm)
-        .bind(since)
-        .fetch_all(&self.pool)
-        .await
-        .map_err(store_error)?;
+        // Why two queries: an empty key reads the VM's totals.
+        let query = if key.is_empty() {
+            sqlx::query(
+                "SELECT at, requests, client_errors, server_errors, latency_ms_sum,
+                        latency_buckets
+                 FROM requests WHERE tier = ? AND worker = ? AND vm = ? AND at >= ?
+                 ORDER BY bucket",
+            )
+        } else {
+            sqlx::query(
+                "SELECT at, requests, client_errors, server_errors, latency_ms_sum,
+                        latency_buckets
+                 FROM request_keys
+                 WHERE tier = ? AND worker = ? AND vm = ? AND at >= ? AND key = ?
+                 ORDER BY bucket",
+            )
+        };
+        let rows = query
+            .bind(self.tier_for(since, now))
+            .bind(worker)
+            .bind(vm)
+            .bind(since)
+            .bind(key)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(store_error)?;
         rows.iter()
             .map(|row| {
                 Ok(RequestPoint {
@@ -644,6 +735,10 @@ impl Store {
                     client_errors: row.try_get("client_errors").map_err(store_error)?,
                     server_errors: row.try_get("server_errors").map_err(store_error)?,
                     latency_ms_sum: row.try_get("latency_ms_sum").map_err(store_error)?,
+                    latency_buckets: row
+                        .try_get::<Option<String>, _>("latency_buckets")
+                        .map_err(store_error)?
+                        .unwrap_or_default(),
                 })
             })
             .collect()

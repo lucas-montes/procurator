@@ -439,6 +439,7 @@ binary_path = "/bin/cloud-hypervisor"
 bridge_gateway = "10.0.0.1"
 bridge_name = "br0"
 guest_log_bytes = 1048576
+guest_spans_kept = 256
 ip_netmask = "255.0.0.0"
 ip_pool_end = "10.255.255.254"
 ip_pool_start = "10.0.0.2"

@@ -28,7 +28,7 @@ interface Master(BackendConfig) {
   # A VM from `since` to now.
   getVmSeries @6 (workerId :Text, vmId :Text, since :Int64) -> (result :Common.Result(History.VmSeries, Text));
   # A VM's proxied requests from `since` to now.
-  getRequestSeries @7 (workerId :Text, vmId :Text, since :Int64) -> (result :Common.Result(History.RequestSeries, Text));
+  getRequestSeries @7 (workerId :Text, vmId :Text, since :Int64, key :Text) -> (result :Common.Result(History.RequestSeries, Text));
 
   # Schema 3 (context/specs/deployment-schema.md, "Worker commands"): a
   # worker registers on every connect, handing over its capability, which
@@ -64,6 +64,8 @@ interface Master(BackendConfig) {
   # What is published and where it runs: scopes with their VMs and
   # services, the machines, and the VMs missing or orphaned.
   getTopology @17 () -> (topology :Topology);
+  # One request's spans from every connected worker, oldest first.
+  getTrace @18 (traceId :Text) -> (result :Common.Result(List(Common.Span), Text));
 }
 
 # What a publish or rollback made current.

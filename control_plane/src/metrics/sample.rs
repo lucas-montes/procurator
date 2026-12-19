@@ -18,6 +18,8 @@ pub struct VmSample {
     health: Vec<HealthSample>,
     /// The worker proxy's counters per path, cumulative.
     requests: Vec<EndpointSample>,
+    /// Span counters from its logs, per `<kind> <caller> -> <callee>`.
+    spans: Vec<EndpointSample>,
     /// Its TAP as the host sees it, cumulative.
     tap: TapSample,
 }
@@ -39,6 +41,7 @@ impl VmSample {
             disk_write: 0,
             health: Vec::new(),
             requests: Vec::new(),
+            spans: Vec::new(),
             tap: TapSample::default(),
         }
     }
@@ -95,6 +98,13 @@ impl VmSample {
         self
     }
 
+    /// The same sample with the span counters from its logs.
+    #[must_use]
+    pub fn with_spans(mut self, spans: Vec<EndpointSample>) -> Self {
+        self.spans = spans;
+        self
+    }
+
     /// The same sample with what the guest and the proxy reported.
     #[must_use]
     pub fn with_guest(mut self, health: Vec<HealthSample>, requests: Vec<EndpointSample>) -> Self {
@@ -113,6 +123,11 @@ impl VmSample {
         &self.requests
     }
 
+    #[must_use]
+    pub fn spans(&self) -> &[EndpointSample] {
+        &self.spans
+    }
+
     /// The proxy's counters summed over paths.
     #[must_use]
     pub fn request_totals(&self) -> EndpointSample {
@@ -123,6 +138,12 @@ impl VmSample {
             total.server_errors += path.server_errors;
             total.latency_ms_sum = total.latency_ms_sum.saturating_add(path.latency_ms_sum);
             total.latency_ms_max = total.latency_ms_max.max(path.latency_ms_max);
+            if total.buckets.len() < path.buckets.len() {
+                total.buckets.resize(path.buckets.len(), 0);
+            }
+            for (sum, count) in total.buckets.iter_mut().zip(&path.buckets) {
+                *sum += count;
+            }
         }
         total
     }
@@ -349,6 +370,9 @@ pub struct EndpointSample {
     server_errors: u64,
     latency_ms_sum: u64,
     latency_ms_max: u64,
+    /// Count per latency bound (the worker's `LATENCY_BOUNDS_MS`, then
+    /// longer); empty from an older worker.
+    buckets: Vec<u64>,
 }
 
 impl EndpointSample {
@@ -368,7 +392,20 @@ impl EndpointSample {
             server_errors,
             latency_ms_sum,
             latency_ms_max,
+            buckets: Vec::new(),
         }
+    }
+
+    /// The same counters with their latency histogram.
+    #[must_use]
+    pub fn with_buckets(mut self, buckets: Vec<u64>) -> Self {
+        self.buckets = buckets;
+        self
+    }
+
+    #[must_use]
+    pub fn buckets(&self) -> &[u64] {
+        &self.buckets
     }
 
     #[must_use]

@@ -82,7 +82,8 @@ Log convention:
   Every change goes out as one `atlas` event (`delta.rs`: cards and links
   added or changed by id, removed ids, the rest whole when it changed).
   Each service card carries its effective facts (name, value, layer) and
-  tags from the topology. Not yet: spans and flows (T23, T24), hardware
+  tags from the topology. Links carry the latency histogram of their counters; the link panel shows
+  p50/p95/p99 (bucket bounds since each VM started). Not yet: flows (T24), hardware
   (T25).
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side

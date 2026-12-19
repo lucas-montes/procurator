@@ -45,6 +45,8 @@
     ip_pool_end = "10.255.255.254";
     ip_netmask = "255.0.0.0";
     guest_log_bytes = 1048576;
+    # Request spans each service keeps for traces (context/specs/request-spans.md).
+    guest_spans_kept = 256;
     # How far a VM may grow live (resizeVm); beyond it, a resize replaces the VM.
     hotplug_cpus = 8;
     hotplug_memory_mib = 16384;

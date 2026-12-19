@@ -7,6 +7,7 @@ use tracing::{debug, error, info, instrument, warn};
 
 use super::{
     executor::{Executor, Outcome},
+    guest::Span,
     msglog::logged,
     vmm::{Factory, Handle, Reader, Registry},
 };
@@ -285,6 +286,46 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
                     vm.set_mac(network.mac());
                     vm.set_bridge(network.bridge());
                 }
+            }
+            Ok(())
+        })
+    }
+
+    /// The kept spans of one trace from every VM here, oldest first.
+    fn trace(
+        &mut self,
+        request: commands::worker_capnp::worker::TraceParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::TraceResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("trace", self.peer, async move {
+            let trace_id = request.get()?.get_trace_id()?.to_str()?;
+            let data = state.get().await;
+            let mut found: Vec<(&str, Span)> = Vec::new();
+            let mut spans = Vec::new();
+            for (id, handle) in data.iter() {
+                handle.trace(trace_id, &mut spans);
+                found.extend(spans.drain(..).map(|span| (id.as_str(), span)));
+            }
+            found.sort_by_key(|(_, span)| span.start_unix_ms());
+            let mut list = response
+                .get()
+                .init_spans(u32::try_from(found.len()).unwrap_or(u32::MAX));
+            for (index, (vm, span)) in (0..).zip(&found) {
+                let mut out = list.reborrow().get(index);
+                out.set_trace_id(span.trace_id());
+                out.set_span_id(span.span_id());
+                out.set_parent_span_id(span.parent_span_id());
+                out.set_kind(span.kind());
+                out.set_service(span.service());
+                out.set_peer(span.peer());
+                out.set_method(span.method());
+                out.set_route(span.route());
+                out.set_status(span.status());
+                out.set_error_type(span.error_type());
+                out.set_duration_ms(span.duration_ms());
+                out.set_start_unix_ms(span.start_unix_ms());
+                out.set_vm(*vm);
             }
             Ok(())
         })
