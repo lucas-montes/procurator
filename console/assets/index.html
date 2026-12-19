@@ -6,12 +6,14 @@
 <title>Procurator console</title>
 <link rel="stylesheet" href="/assets/ui.css">
 <link rel="stylesheet" href="/assets/app.css">
+<link rel="stylesheet" href="/assets/atlas/atlas.css">
 </head>
 <body>
 <header class="app-bar">
   <a class="brand" href="/" data-link><b>procurator</b> console</a>
   <nav>
-    <a href="/" data-link data-nav="map">Map</a>
+    <a href="/" data-link data-nav="atlas">Atlas</a>
+    <a href="/messages" data-link data-nav="map">Messages</a>
     <a href="/machines" data-link data-nav="machines">Machines</a>
     <a href="/placement" data-link data-nav="placement">Placement</a>
     <a href="/sources" data-link data-nav="sources">Sources</a>
@@ -19,6 +21,7 @@
   <span class="end"><span class="live" id="live" title="Connection to the console">connecting…</span></span>
 </header>
 <main class="page" id="view"></main>
+<script type="module" src="/assets/atlas/main.js"></script>
 <script src="/assets/app.js"></script>
 </body>
 </html>

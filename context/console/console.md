@@ -61,7 +61,8 @@ Log convention:
   Messages and logs are live only (older than `LIVE_SLACK_MS` = 2 s are not
   fanned out, so the bootstrap doesn't replay old traffic).
 - `src/http.rs`: `/` and page routes serve one HTML shell; `/assets/app.js`,
-  `/assets/app.css`; `GET /api/model` snapshot; `GET /api/atlas` snapshot;
+  `/assets/app.css`, `/assets/atlas/<file>` (the atlas modules, embedded;
+  404 for other names); `GET /api/model` snapshot; `GET /api/atlas` snapshot;
   **one** SSE `/api/stream` with `state`, `message`, `log`, `atlas`, `lagged`
   events.
 - `src/atlas/` (T19): a thread (`client.rs`, Cap'n Proto on a `LocalSet`)
@@ -79,8 +80,57 @@ Log convention:
   added or changed by id, removed ids, the rest whole when it changed).
   Not yet: declared calls (T21), spans and flows (T23, T24), effective
   facts and zones (T22), hardware (T25).
-- `assets/app.js`: client routing, SVG map with pulses per message kind,
-  machine/unit/VM/sources pages, client-side filtering.
+- `assets/app.js`: client routing, the message map (`/messages`: SVG with
+  pulses per message kind), machine/unit/VM/sources pages, client-side
+  filtering. It hands the stream's `atlas` events to the atlas page and
+  switches the page to the dark theme and full width while the atlas shows.
+- `assets/atlas/` (T20): the atlas page at `/`, ES modules loaded by
+  `index.html` (`main.js` mounts into the shell through
+  `window.procuratorAtlas`).
+  - **Graph** (`graph.js`): server cards become map nodes per detail level
+    (Projects: one card per scope; Apps: per scope and service set; VMs;
+    Services: VM cards with one row per service port, links attach to the
+    port) and group (None, Project, Machine, Network = the machine's
+    subnet, Owner = a directory team named after the project, Zone = DMZ
+    for ingress, App tier for VMs, Management for machines; Internet and
+    physical network always apart; spread apps in "several machines" or
+    "several subnets"). Links aggregate per node pair and layer and keep
+    their flows. Layers: app calls (`route`, `ingress`, `call`), physical
+    (machine to what it hosts), and the spec's other layers, empty until
+    their data exists.
+  - **Layout** (`layout.js`): flow (longest-path depth from the Internet;
+    cards without links sit with their group; groups packed per depth rank,
+    wrapping into columns; columns of over 24 cards wrap) or radial (rings
+    by hops from the selected card or the Internet). Pins per level win.
+  - **Canvas** (`canvas.js`): 2D canvas; draws only what is on screen and
+    only on request; compact cards (name and status dot) below zoom 0.45;
+    link labels (protocol and port number, req/s when measured) from zoom
+    0.8, on "label every link", on hover, on the selection and on query
+    matches; undeclared links dotted; minimap with the viewport, click or
+    drag to move. Colours from the Ledger tokens.
+  - **Input** (`select.js`): a press that moves under 4 px is a click; cards
+    win over links (8 px hit band, or the label), links over groups (header
+    or empty space inside; the header's right end collapses). Dragging a
+    card or a group header moves and pins it; dragging elsewhere pans; the
+    wheel zooms at the cursor; Escape clears the selection.
+  - **Inspectors** (`inspect.js`): card (Overview, Links, Hardware, Owner),
+    link (Flow, Latency, Security, Route with hops per flow), group
+    (Summary, traffic across the boundary, machine or project facts,
+    members, inbound, outbound, Collapse); nothing selected shows live
+    generations, convergence and drift. Every value is tagged `declared`,
+    `observed`, `directory` or `new collector · T<n>`.
+  - **Query** (`query.js`): `upstream:` `downstream:` `near:` `path:a>b`
+    (`*` for any), filters `owner:` `status:` `kind:` `on:` `port:` `auth:`
+    `project:` (exact name) `data:` `change:` `tag:`, `undeclared` and
+    `declared`, plain words on names; one answer line; non-matches fade or
+    hide, and "fit" then fits the matches.
+  - **Settings** (level, grouping, card colour, layout, layers, pins,
+    collapsed groups, query, environment) persist in localStorage
+    (`procurator.atlas`); "Re-layout" drops pins and collapses. The view
+    fits on every layout change until the user pans or zooms.
+  - Not yet: overlays and label fields (T29), views and the dock (T30),
+    commands (T31, T32); `auth:`, `data:`, `change:` and `tag:` match
+    nothing until their facts exist (T22, T29).
 
 ## Nix
 - `nix/modules/console.nix` (`services.procurator.console`): `settings` is the

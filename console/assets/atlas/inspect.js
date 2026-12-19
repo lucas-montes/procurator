@@ -1,0 +1,240 @@
+// The three read-only inspectors (card, link, group). Every value carries
+// where it comes from: `declared`, `directory`, `observed`, or
+// `new collector` (not collected yet; the plan task is named).
+
+import { teamOf } from "./graph.js";
+
+const el = (tag, attrs = {}, ...children) => {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined || child === false) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+};
+
+const bytes = (n) => {
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${value < 10 && unit > 0 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
+};
+const duration = (s) => (s < 60 ? `${s} s` : s < 3600 ? `${Math.floor(s / 60)} min` : s < 86400 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} d`);
+const rate = (r) => `${r >= 10 ? Math.round(r) : Math.round(r * 10) / 10} req/s`;
+
+// One "key value tag" row.
+const row = (key, value, source, warn) => el("div", { class: "ai-row" },
+  el("span", { class: "ai-key" }, key),
+  el("span", { class: `ai-value${warn ? " warn" : ""}` }, value),
+  el("span", { class: `ai-tag src-${source.split(" ")[0]}` }, source));
+const later = (key, task) => row(key, "—", `new collector · ${task}`);
+const section = (title, ...rows) => el("section", { class: "ai-section" }, el("h3", {}, title), ...rows);
+
+function tabs(names, current, onPick, body) {
+  return [
+    el("nav", { class: "ai-tabs" }, names.map((name) =>
+      el("button", { class: name === current ? "active" : "", onclick: () => onPick(name) }, name))),
+    body,
+  ];
+}
+
+// ctx: {atlas, graph, selected, tab, setTab(name), select(target), toggleCollapse(group), groupBy}
+export function render(container, ctx) {
+  const { selected, graph } = ctx;
+  let content;
+  if (!selected) content = empty(ctx);
+  else if (selected.type === "card" && graph.byId.has(selected.id)) content = card(ctx, graph.byId.get(selected.id));
+  else if (selected.type === "link") content = link(ctx, graph.edges.find((e) => e.id === selected.id));
+  else if (selected.type === "group") content = group(ctx, selected.id);
+  container.replaceChildren(...[content ?? empty(ctx)].flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+}
+
+function empty(ctx) {
+  const { atlas } = ctx;
+  return [
+    el("h2", {}, "Cluster"),
+    el("p", { class: "ai-hint" }, "Click a card, a link or a group to inspect it. Drag to move, wheel to zoom."),
+    section("Live",
+      atlas.live.length ? atlas.live.map((l) => row(`${l.project}/${l.environment}`, `generation ${l.generation} · ${l.revision}`, "declared")) : el("p", { class: "ai-hint" }, "Nothing published yet."),
+      row("convergence", atlas.convergence === 0 ? "converged" : `${atlas.convergence} steps to go`, "observed", atlas.convergence > 0)),
+    section("Drift",
+      atlas.drift.length ? atlas.drift.map((d) => row(`${d.vm}`, `${d.kind} on ${d.worker}`, "observed", true)) : el("p", { class: "ai-hint" }, "No drift.")),
+  ];
+}
+
+function card(ctx, node) {
+  const tab = ["Overview", "Links", "Hardware", "Owner"].includes(ctx.tab) ? ctx.tab : "Overview";
+  const body = { Overview: overview, Links: links, Hardware: hardware, Owner: owner }[tab](ctx, node);
+  return [
+    el("p", { class: "ai-eyebrow" }, node.kind),
+    el("h2", {}, node.name),
+    el("p", { class: "ai-sub" }, node.sub),
+    tabs(["Overview", "Links", "Hardware", "Owner"], tab, ctx.setTab, el("div", {}, body)),
+    commands(),
+  ];
+}
+
+function overview(ctx, node) {
+  const vms = node.units.filter((u) => u.kind === "vm");
+  const first = node.units[0];
+  const out = [section("State",
+    row("health", node.status, "observed", node.status !== "healthy"),
+    vms.length ? row("replicas", `${vms.filter((u) => u.health === "healthy" || u.health === "degraded").length} up of ${vms.length}`, "observed") : null,
+    !vms.length ? row("state", first.state, "observed") : null,
+    node.load ? row("memory", bytes(node.load.memory), "observed") : null,
+    node.load ? row("CPU time", `${Math.round(node.load.cpuMs / 1000)} s`, "observed") : null,
+    node.load ? row("network", `${bytes(node.load.rx)} in · ${bytes(node.load.tx)} out`, "observed") : null,
+    vms.length === 1 && vms[0].state === "running" && vms[0].load ? row("uptime", duration(vms[0].load.uptime_s), "observed") : null,
+    later("cost", "T27"),
+    later("data class", "T22"))];
+  if (vms.length) {
+    const declared = vms[0].facts.filter((f) => f.source === "declared");
+    out.push(section(vms.length === 1 ? "Declared" : `Declared (first of ${vms.length})`,
+      declared.map((f) => row(f.key.replace("_", " "), f.value, "declared · VM"))));
+    const services = [];
+    for (const vm of vms.slice(0, 20)) {
+      for (const service of vm.services) {
+        services.push(el("div", { class: "ai-service" },
+          el("b", {}, service.name), vms.length > 1 ? el("span", { class: "ai-sub" }, ` on ${vm.name}`) : null,
+          row("package", service.package.replace(/^\/nix\/store\/[a-z0-9]{32}-/, ""), "declared · service"),
+          row("ports", service.ports.map((p) => `${p.name} :${p.number}`).join(", ") || "none", "declared · service"),
+          row("reload", service.reload, "declared · service"),
+          service.health_endpoint ? row("health check", service.health_endpoint, "declared · service") : null,
+          row("health", service.health_state || "not checked", "observed", service.health_state === "failing"),
+          later("auth", "T22")));
+      }
+    }
+    if (vms.length > 20) services.push(el("p", { class: "ai-hint" }, `${vms.length - 20} more VMs; switch to VM level to see each.`));
+    out.push(section("Services and ports", services));
+  } else if (first.facts.length) {
+    out.push(section("Facts", first.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source))));
+  }
+  return out;
+}
+
+function links(ctx, node) {
+  const { graph } = ctx;
+  const item = (edge, other, direction) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "link", id: edge.id }) },
+    `${direction === "in" ? "← " : "→ "}${graph.byId.get(other).name}`,
+    el("span", { class: "ai-sub" }, ` ${[...edge.protocols].join("/")}${edge.ports.size ? ` ${[...edge.ports].join(",")}` : ""}${edge.observed ? ` · ${rate(edge.rps)}` : " · no data yet"}`));
+  const incoming = graph.edges.filter((e) => e.b === node.id);
+  const outgoing = graph.edges.filter((e) => e.a === node.id);
+  return [
+    section(`Callers (${incoming.length})`, incoming.length ? incoming.map((e) => item(e, e.a, "in")) : el("p", { class: "ai-hint" }, "None")),
+    section(`Callees (${outgoing.length})`, outgoing.length ? outgoing.map((e) => item(e, e.b, "out")) : el("p", { class: "ai-hint" }, "None")),
+  ];
+}
+
+function hardware(ctx, node) {
+  const first = node.units[0];
+  if (first.kind === "machine") {
+    return section("Host",
+      first.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source)),
+      later("CPU model, NIC, firmware", "T25"), later("uplink, disks", "T25"));
+  }
+  const vms = node.units.filter((u) => u.kind === "vm");
+  if (!vms.length) return el("p", { class: "ai-hint" }, "No hardware facts for this card.");
+  const network = ["ip", "mac", "tap", "bridge"];
+  return vms.slice(0, 10).map((vm) => section(vm.name,
+    network.map((key) => {
+      const f = vm.facts.find((x) => x.key === key);
+      return f ? row(key, f.value, f.source) : row(key, "unknown", "observed");
+    }),
+    row("host", vm.machine ?? "unplaced", "declared · VM"),
+    later("hypervisor firmware, disk", "T25")));
+}
+
+function owner(ctx, node) {
+  const { atlas } = ctx;
+  const projects = [...new Set(node.units.map((u) => u.project).filter(Boolean))];
+  if (!projects.length) return el("p", { class: "ai-hint" }, "Platform part: owned by the platform team.");
+  return projects.map((project) => {
+    const team = atlas.directory.teams.find((t) => t.name === teamOf(atlas, project));
+    if (!team) return section(project, row("team", "none in the directory", "directory", true), later("open incident", "T28"));
+    const name = (id) => atlas.directory.users.find((u) => u.id === id)?.name ?? id;
+    return section(project,
+      row("team", team.name, "directory"),
+      row("on call now", team.on_call_now.map(name).join(", ") || "nobody", "directory", !team.on_call_now.length),
+      row("members", team.everyone.map(name).join(", "), "directory"),
+      team.runbooks.map(([title, url]) => el("div", { class: "ai-row" }, el("span", { class: "ai-key" }, "runbook"),
+        el("a", { href: url, target: "_blank", rel: "noreferrer" }, title), el("span", { class: "ai-tag src-directory" }, "directory"))),
+      later("open incident", "T28"));
+  });
+}
+
+function link(ctx, edge) {
+  if (!edge) return empty(ctx);
+  const { graph } = ctx;
+  const a = graph.byId.get(edge.a);
+  const b = graph.byId.get(edge.b);
+  const flows = edge.links.slice(0, 30).map((l) => el("div", { class: "ai-route" },
+    el("b", {}, `${l.from.replace(/^[a-z]+:/, "")} → ${l.to.replace(/^[a-z]+:/, "")}`),
+    l.host ? el("span", { class: "ai-sub" }, ` host ${l.host}`) : null,
+    el("ol", {}, l.hops.map((h) => el("li", {}, `${h.kind} · ${h.name}${h.machine ? ` @ ${h.machine}` : ""}`))),
+    l.hops.length < 3 ? el("p", { class: "ai-hint" }, "Hops past the ingress appear once the VM's network identity is reported.") : null));
+  return [
+    el("p", { class: "ai-eyebrow" }, `link · ${edge.layer}${edge.undeclared ? " · undeclared" : ""}`),
+    el("h2", {}, `${a.name} → ${b.name}`),
+    section("Flow",
+      row("protocol", [...edge.protocols].join(", "), "declared"),
+      row("port", [...edge.ports].join(", ") || "—", "declared"),
+      edge.observed ? row("requests", `${rate(edge.rps)} · ${edge.requests} total`, "observed") : row("requests", "no data yet", "observed"),
+      edge.observed ? row("errors", `${edge.errors4} 4xx · ${edge.errors5} 5xx (${edge.errorRate.toFixed(1)} %)`, "observed", edge.errors5 > 0) : null,
+      later("bit-rate, connections", "T24")),
+    section("Latency",
+      edge.observed ? row("average", `${Math.round(edge.latencyAvg)} ms`, "observed") : row("average", "no data yet", "observed"),
+      edge.observed ? row("max", `${edge.latencyMax} ms`, "observed") : null,
+      later("p50 / p95 / p99", "T23")),
+    section("Security", later("auth", "T22"), later("encryption", "T22"), later("data carried", "T22")),
+    section(`Route (${edge.links.length} flow${edge.links.length === 1 ? "" : "s"})`, flows,
+      edge.links.length > 30 ? el("p", { class: "ai-hint" }, `${edge.links.length - 30} more flows.`) : null),
+    commands(),
+  ];
+}
+
+function group(ctx, name) {
+  const { graph, atlas, groupBy } = ctx;
+  const members = graph.nodes.filter((n) => n.group === name);
+  const inside = new Set(members.map((n) => n.id));
+  const inbound = graph.edges.filter((e) => !inside.has(e.a) && inside.has(e.b));
+  const outbound = graph.edges.filter((e) => inside.has(e.a) && !inside.has(e.b));
+  const internal = graph.edges.filter((e) => inside.has(e.a) && inside.has(e.b));
+  const sum = (list) => rate(list.reduce((acc, e) => acc + e.rps, 0));
+  const worstLatency = Math.max(0, ...inbound.concat(outbound, internal).map((e) => e.latencyMax));
+  const health = {};
+  for (const n of members) health[n.status] = (health[n.status] ?? 0) + 1;
+  const teams = [...new Set(members.map((n) => n.team).filter((t) => t !== "—"))];
+  const details = atlas.groups.find((g) => (groupBy === "Machine" && g.kind === "machine" && g.name === name)
+    || (groupBy === "Project" && g.kind === "project" && g.name === name));
+  const list = (edges, pick) => edges.length ? edges.slice(0, 40).map((e) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "link", id: e.id }) },
+    `${graph.byId.get(e.a).name} → ${graph.byId.get(e.b).name}`)) : el("p", { class: "ai-hint" }, pick);
+  return [
+    el("p", { class: "ai-eyebrow" }, `group · ${groupBy.toLowerCase()}`),
+    el("h2", {}, name),
+    section("Summary",
+      row("members", `${members.length} cards · ${members.reduce((a, n) => a + n.units.length, 0)} components`, "declared"),
+      row("health", Object.entries(health).map(([k, v]) => `${v} ${k}`).join(", "), "observed", Boolean(health.failed || health.missing)),
+      row("teams", teams.join(", ") || "—", "directory"),
+      later("cost", "T27"), later("data held", "T22")),
+    section("Traffic across the boundary",
+      row("in", `${inbound.length} links · ${sum(inbound)}`, "observed"),
+      row("out", `${outbound.length} links · ${sum(outbound)}`, "observed"),
+      row("inside", `${internal.length} links · ${sum(internal)}`, "observed"),
+      row("worst latency", worstLatency ? `${worstLatency} ms max` : "no data yet", "observed"),
+      later("worst p95", "T23")),
+    details ? section(details.kind === "machine" ? "Machine host" : "Project", details.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source))) : null,
+    section(`Members (${members.length})`, members.slice(0, 60).map((n) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "card", id: n.id }) }, n.name))),
+    section(`Inbound (${inbound.length})`, list(inbound, "None")),
+    section(`Outbound (${outbound.length})`, list(outbound, "None")),
+    el("div", { class: "ai-commands" }, el("button", { class: "chipbtn", onclick: () => ctx.toggleCollapse(name) }, "Collapse")),
+  ];
+}
+
+const commands = () => el("p", { class: "ai-hint" }, "Commands come with console login (T31, T32). The atlas is read-only for now.");

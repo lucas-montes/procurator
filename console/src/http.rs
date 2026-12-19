@@ -1,5 +1,5 @@
-//! HTTP surface: one HTML shell (the UI routes by URL in `app.js`), its two
-//! assets, the model and atlas snapshots, and one live SSE stream carrying
+//! HTTP surface: one HTML shell (the UI routes by URL in `app.js`), its
+//! assets (`app.js`, `app.css`, the atlas modules under `/assets/atlas/`), the model and atlas snapshots, and one live SSE stream carrying
 //! `state`, `message`, `log` and `atlas` (map changes) events. One stream per page matters: browsers allow
 //! only six HTTP/1.1 connections per host. Read-only: there is no route that
 //! changes anything.
@@ -8,10 +8,10 @@ use std::{convert::Infallible, net::SocketAddr};
 
 use axum::{
     Router,
-    extract::State,
-    http::header,
+    extract::{Path, State},
+    http::{StatusCode, header},
     response::{
-        Html, IntoResponse,
+        Html, IntoResponse, Response,
         sse::{Event, KeepAlive, Sse},
     },
     routing::get,
@@ -23,6 +23,22 @@ use tokio::sync::{broadcast, watch};
 const INDEX: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
+
+const JS: &str = "text/javascript; charset=utf-8";
+const CSS: &str = "text/css; charset=utf-8";
+
+/// The atlas page's ES modules and stylesheet (`assets/atlas/`): file name,
+/// content type, content.
+const ATLAS: [(&str, &str, &str); 8] = [
+    ("main.js", JS, include_str!("../assets/atlas/main.js")),
+    ("graph.js", JS, include_str!("../assets/atlas/graph.js")),
+    ("layout.js", JS, include_str!("../assets/atlas/layout.js")),
+    ("canvas.js", JS, include_str!("../assets/atlas/canvas.js")),
+    ("select.js", JS, include_str!("../assets/atlas/select.js")),
+    ("inspect.js", JS, include_str!("../assets/atlas/inspect.js")),
+    ("query.js", JS, include_str!("../assets/atlas/query.js")),
+    ("atlas.css", CSS, include_str!("../assets/atlas/atlas.css")),
+];
 
 #[derive(Clone)]
 struct AppState {
@@ -59,6 +75,7 @@ pub async fn serve(
         .route("/api/stream", get(live_stream))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
+        .route("/assets/atlas/{file}", get(atlas_asset))
         .route(ui::STYLESHEET_PATH, get(ui_css))
         .fallback(get(index))
         .with_state(state);
@@ -72,22 +89,24 @@ async fn index() -> Html<&'static str> {
 }
 
 async fn app_js() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        APP_JS,
-    )
+    ([(header::CONTENT_TYPE, JS)], APP_JS)
 }
 
 async fn app_css() -> impl IntoResponse {
-    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
+    ([(header::CONTENT_TYPE, CSS)], APP_CSS)
+}
+
+/// One file of the atlas page; 404 for any other name.
+async fn atlas_asset(Path(file): Path<String>) -> Response {
+    let Some((_, kind, body)) = ATLAS.iter().find(|(name, _, _)| *name == file) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    ([(header::CONTENT_TYPE, *kind)], *body).into_response()
 }
 
 /// The shared design system (`ui/css/`).
 async fn ui_css() -> impl IntoResponse {
-    (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-        ui::STYLESHEET,
-    )
+    ([(header::CONTENT_TYPE, CSS)], ui::STYLESHEET)
 }
 
 async fn model(State(state): State<AppState>) -> impl IntoResponse {

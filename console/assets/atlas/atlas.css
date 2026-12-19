@@ -1,0 +1,61 @@
+/* The atlas page. Ledger tokens (/assets/ui.css); the page runs in the dark
+ * theme (app.js sets it while the atlas shows). */
+
+.page.full { max-width: none; padding: 0; }
+.atlas { display: flex; flex-direction: column; height: calc(100vh - 49px); min-height: 480px; }
+.atlas-top { display: flex; gap: var(--space-3); align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.atlas-top select, .atlas-query { font: inherit; font-size: var(--text-sm); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 6px 10px; }
+.atlas-query { flex: 1; min-width: 200px; font-family: var(--font-data); }
+.atlas-query:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.atlas-live { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.atlas-answer { padding: 6px 16px; font-size: var(--text-sm); background: var(--accent-soft); color: var(--ink); border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-answer span { color: var(--muted); }
+.atlas-body { flex: 1; display: grid; grid-template-columns: 236px minmax(0, 1fr) 360px; min-height: 0; }
+.atlas-body > .panel { border-radius: 0; margin: 0; overflow-y: auto; border-top: 0; border-bottom: 0; }
+.atlas-controls { padding: 12px 14px; font-size: var(--text-sm); }
+.atlas-controls h3 { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 14px 0 6px; }
+.atlas-controls h3:first-child { margin-top: 0; }
+.atlas-seg { display: flex; flex-wrap: wrap; gap: 4px; }
+.atlas-seg button { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius-pill); background: transparent; color: var(--ink); cursor: pointer; }
+.atlas-seg button.active { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+.atlas-check { display: flex; gap: 6px; align-items: center; padding: 2px 0; cursor: pointer; }
+.atlas-none { color: var(--muted); font-size: 11px; }
+.atlas-actions { margin-top: 10px; }
+.atlas-legend { display: grid; gap: 4px; color: var(--muted); }
+.atlas-legend > span { display: flex; align-items: center; gap: 6px; }
+.atlas-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.atlas-line { width: 18px; height: 0; border-top: 2px solid var(--muted); display: inline-block; }
+.atlas-line.dotted { border-top-style: dotted; }
+.atlas-stage { position: relative; min-width: 0; min-height: 0; }
+.atlas-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; outline: none; }
+.atlas-tooltip { position: absolute; pointer-events: none; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 8px; font: 12px var(--font-data); color: var(--ink); white-space: nowrap; z-index: 2; }
+.atlas-corner { position: absolute; right: 12px; bottom: 12px; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.atlas-minimap { width: 200px; height: 130px; border: 1px solid var(--line); border-radius: var(--radius); cursor: crosshair; }
+.atlas-zoom { display: flex; gap: 4px; }
+.atlas-inspector { padding: 14px 16px; font-size: var(--text-sm); }
+.atlas-inspector h2 { font-size: var(--text-lg); margin: 2px 0; overflow-wrap: anywhere; }
+.ai-eyebrow { margin: 0; font: 600 var(--text-xs) var(--font-data); text-transform: uppercase; color: var(--muted); letter-spacing: 0.06em; }
+.ai-sub, .ai-hint { color: var(--muted); }
+.ai-hint { margin: 6px 0; }
+.ai-tabs { display: flex; gap: 2px; margin: 12px 0 4px; border-bottom: 1px solid var(--line); }
+.ai-tabs button { font: inherit; font-size: 12.5px; padding: 6px 10px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); cursor: pointer; }
+.ai-tabs button.active { color: var(--ink); border-bottom-color: var(--accent); }
+.ai-section { margin: 14px 0; }
+.ai-section h3 { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 6px; }
+.ai-row { display: grid; grid-template-columns: 96px minmax(0, 1fr) auto; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--line); align-items: baseline; }
+.ai-key { color: var(--muted); }
+.ai-value { font-family: var(--font-data); font-size: 12px; overflow-wrap: anywhere; }
+.ai-value.warn { color: var(--pend); }
+.ai-tag { font-size: 10.5px; white-space: nowrap; }
+.src-declared { color: var(--accent); }
+.src-observed { color: var(--cached); }
+.src-directory { color: var(--k-publish); }
+.src-new { color: var(--pend); }
+.ai-service { margin: 8px 0; }
+.ai-link { display: block; width: 100%; text-align: left; font: inherit; font-size: 12.5px; padding: 4px 6px; margin: 2px 0; border: 1px solid var(--line); border-radius: var(--radius-pill); background: transparent; color: var(--ink); cursor: pointer; }
+.ai-link:hover { border-color: var(--accent); }
+.ai-route ol { margin: 4px 0 8px; padding-left: 20px; font: 12px var(--font-data); }
+.ai-commands { margin-top: 12px; }
+@media (max-width: 1100px) {
+  .atlas-body { grid-template-columns: 200px minmax(0, 1fr) 300px; }
+}

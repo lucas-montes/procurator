@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T19 done; T16 waits on its manual run. Next: T20. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T20 done; T16 waits on its manual run. Next: T21. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -484,7 +484,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - Every interaction in the spec's "Layout", "Selection and inspectors" and "Query bar" sections works on live data.
   - 1000 generated VMs at App level pan at 60 fps on a mid-range laptop, and VM level inside one group stays responsive.
 - **Verify:** a puppeteer script (load, select a card, a link and a group, query, collapse, drag; no JS errors), and a perf trace on the generated 1000-VM fixture.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** `console/assets/atlas/` (`main.js`, `graph.js`, `layout.js`, `canvas.js`, `select.js`, `inspect.js`, `query.js`, `atlas.css`), served from `/assets/atlas/<file>`. The atlas is `/` (dark theme, full width); the message map moved to `/messages`. Settings, pins and collapsed groups persist in localStorage.
+  - **Checked** (2026-12-19, headless Chromium 158 driven over the DevTools protocol by a Node script, against this tree's console on 127.0.0.1:17095 reading the T18 scratch control plane, and against a generated 1000-VM / 50-machine / 20-project /api/atlas fixture served by request interception): load; click a card (4 inspector tabs, source tags), a link (on the line, away from cards), a group header; collapse from the group inspector (3 members: 111 → 109 cards) and by the header button; re-layout drops pins and collapses; click on empty canvas clears; dragging a card moves and pins it and does not select; 14 queries with their answer lines (`upstream:` `downstream:` `near:` `path:` `status:` `on:` `project:` `undeclared` `declared` `owner:` `kind:` `port:` `tag:` and a plain word); every level, grouping, card colour and layout; the physical layer; no JavaScript errors. A rollback of alpha/dev while the page was open reached it as an SSE `atlas` delta (top bar g2 → g1, no reload). Perf: panning for 3 s drew 60 frames/s at Apps level (111 cards, 251 links; 1.4 ms per frame) and at VM level with all 1051 cards (4.8 ms per frame); with a `project:` filter and the rest hidden, 1.6 ms per frame. Machine: this laptop, not a mid-range reference. Screenshots reviewed: flow at Apps level, VM level behind a filter, Services level, radial.
+  - **Gaps:** overlays and label fields (T29), views (T30) and commands (T31, T32) are other tasks. `auth:`, `data:`, `change:` and `tag:` match nothing until those facts exist (T22, T29); data store and queue kinds need T22 tags. Owner is a directory team named after the project: there is no project-to-team mapping yet.
+  - **No tests written** (rule). The check scripts (DevTools driver, fixture generator) stay outside the repo. Proposed: add them under `console/checks/` as a manual check run with `nix shell nixpkgs#nodejs nixpkgs#chromium`.
 
 ### T21: Dependencies: calls through the ingress
 - **Boundaries:**

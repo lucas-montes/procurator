@@ -1,0 +1,270 @@
+// Aggregation: the server's cards (`/api/atlas` nodes) become map nodes for
+// the chosen detail level and grouping, and its links become map edges, one
+// per node pair and layer, each keeping the links it stands for.
+
+export const LEVELS = ["Projects", "Apps", "VMs", "Services"];
+export const GROUP_BY = ["None", "Project", "Machine", "Network", "Owner", "Zone"];
+export const HEALTH_ORDER = ["healthy", "unknown", "degraded", "missing", "failed"];
+
+// Connection layers, as the spec names them. `kinds` are the server's link
+// kinds drawn in that layer; a layer with no kinds has no data yet.
+export const LAYERS = [
+  { id: "app", name: "App calls", kinds: ["route", "ingress", "call"] },
+  { id: "data", name: "Database access", kinds: ["data"] },
+  { id: "async", name: "Queues", kinds: ["async"] },
+  { id: "external", name: "External APIs", kinds: ["external"] },
+  { id: "phys", name: "Physical network", kinds: ["hosts"] },
+  { id: "control", name: "Platform control", kinds: ["control"] },
+  { id: "telemetry", name: "Telemetry", kinds: ["telemetry"] },
+];
+const LAYER_OF = new Map(LAYERS.flatMap((layer) => layer.kinds.map((kind) => [kind, layer.id])));
+export const layerOf = (kind) => LAYER_OF.get(kind) ?? "app";
+
+const fact = (unit, key) => unit.facts.find((f) => f.key === key)?.value;
+const scopeOf = (unit) => (unit.project ? `${unit.project}/${unit.environment}` : null);
+
+// An app is a package: the VMs of one scope running the same services.
+const appOf = (unit) => {
+  const names = unit.services.map((s) => s.name).sort();
+  return names.length ? names.join("+") : unit.name.split(".")[0];
+};
+
+// The display kind of a server card.
+const kindOf = (unit) => {
+  if (unit.kind === "vm") return "service";
+  if (unit.kind === "ingress" || unit.kind === "control_plane") return "platform";
+  if (unit.kind === "external") return unit.id === "external:internet" ? "internet" : "external";
+  if (unit.kind === "machine") return "machine";
+  return unit.kind;
+};
+
+const worst = (a, b) => (HEALTH_ORDER.indexOf(b) > HEALTH_ORDER.indexOf(a) ? b : a);
+
+// The team owning a scope: a directory team named after the project.
+export const teamOf = (atlas, project) => {
+  if (!project) return "—";
+  const team = atlas.directory.teams.find((t) => t.id === project || t.name === project);
+  return team ? team.name : "—";
+};
+
+// Builds the map's nodes and edges.
+// settings: {level, groupBy, layers: {id: bool}, collapsed: {key: bool}}
+export function build(atlas, settings) {
+  const { level, groupBy, layers } = settings;
+  const subnet = new Map();
+  for (const group of atlas.groups) {
+    if (group.kind !== "machine") continue;
+    const value = group.facts.find((f) => f.key === "subnet" || f.key === "bridge")?.value;
+    subnet.set(group.name, value ?? group.name);
+  }
+
+  const units = atlas.nodes.filter((u) => u.kind !== "machine" || layers.phys);
+  const keyOf = (unit) => {
+    if (unit.kind !== "vm") return unit.id;
+    if (level === "Projects") return `p:${scopeOf(unit)}`;
+    if (level === "Apps") return `a:${scopeOf(unit)}:${appOf(unit)}`;
+    return unit.id;
+  };
+
+  // Machines each aggregate spans, to place spread apps in "several machines".
+  const spread = new Map();
+  for (const unit of units) {
+    if (unit.kind !== "vm") continue;
+    const key = keyOf(unit);
+    if (!spread.has(key)) spread.set(key, new Set());
+    spread.get(key).add(unit.machine);
+  }
+
+  const groupOf = (unit) => {
+    if (groupBy === "None") return "";
+    if (unit.kind === "external") return unit.id === "external:internet" ? "Internet" : "External APIs";
+    if (unit.kind === "machine") return groupBy === "Machine" ? unit.name : "Physical network";
+    if (groupBy === "Project") return level === "Projects" ? "" : scopeOf(unit) ?? "Platform";
+    if (groupBy === "Owner") return teamOf(atlas, unit.project);
+    if (groupBy === "Zone") return unit.kind === "ingress" ? "DMZ" : unit.kind === "vm" ? "App tier" : "Management";
+    const several = unit.kind === "vm" && (spread.get(keyOf(unit))?.size ?? 1) > 1;
+    if (groupBy === "Machine") return several ? "several machines" : unit.machine ?? "";
+    if (groupBy === "Network") return several ? "several subnets" : subnet.get(unit.machine) ?? unit.machine ?? "";
+    return "";
+  };
+
+  const byKey = new Map();
+  for (const unit of units) {
+    const group = groupOf(unit);
+    const collapsed = group && settings.collapsed[`${groupBy}:${group}`];
+    const key = collapsed ? `g:${group}` : keyOf(unit);
+    let node = byKey.get(key);
+    if (!node) {
+      node = { id: key, units: [], group: collapsed ? "" : group, collapsedGroup: collapsed ? group : null };
+      byKey.set(key, node);
+    }
+    node.units.push(unit);
+  }
+
+  const nodes = [...byKey.values()].map((node) => describe(atlas, node, level));
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const nodeOfUnit = new Map();
+  for (const node of nodes) for (const unit of node.units) nodeOfUnit.set(unit.id, node.id);
+
+  const links = layers.phys ? atlas.links.concat(hostLinks(atlas)) : atlas.links;
+  const unitById = new Map(atlas.nodes.map((u) => [u.id, u]));
+  // A link names its target port; the label shows the number.
+  const portNumber = (link) => unitById.get(link.to)?.services.flatMap((s) => s.ports).find((p) => p.name === link.port)?.number;
+  const edgeMap = new Map();
+  for (const link of links) {
+    const layer = layerOf(link.kind);
+    if (!layers[layer]) continue;
+    const a = nodeOfUnit.get(link.from);
+    const b = nodeOfUnit.get(link.to);
+    if (!a || !b || a === b) continue;
+    const key = `${a}>${b}:${layer}`;
+    let edge = edgeMap.get(key);
+    if (!edge) {
+      edge = {
+        id: key, a, b, layer, links: [], protocols: new Set(), ports: new Set(),
+        declared: false, observed: false, requests: 0, rps: 0, errors4: 0, errors5: 0,
+        latencyMax: 0, latencySum: 0, rowA: -1, rowB: -1,
+      };
+      edgeMap.set(key, edge);
+    }
+    edge.links.push(link);
+    edge.protocols.add(link.protocol);
+    if (link.port) edge.ports.add(portNumber(link) ?? link.port);
+    if (link.declared) edge.declared = true;
+    const seen = link.observed;
+    if (seen) {
+      edge.observed = true;
+      edge.requests += seen.requests;
+      edge.rps += seen.requests_per_s ?? 0;
+      edge.errors4 += seen.client_errors;
+      edge.errors5 += seen.server_errors;
+      edge.latencyMax = Math.max(edge.latencyMax, seen.latency_ms_max);
+      edge.latencySum += seen.latency_ms_avg * seen.requests;
+    }
+    if (level === "Services") {
+      const target = byId.get(b);
+      const row = target.rows.findIndex((r) => r.unit === link.to && r.port === link.port);
+      if (row >= 0) edge.rowB = row;
+    }
+  }
+  const edges = [...edgeMap.values()];
+  for (const edge of edges) {
+    edge.errorRate = edge.requests ? (edge.errors5 / edge.requests) * 100 : 0;
+    edge.latencyAvg = edge.requests ? edge.latencySum / edge.requests : 0;
+    // Measured without a declaration, or declared with nothing measured.
+    edge.undeclared = edge.observed && !edge.declared;
+    edge.quiet = edge.declared && !edge.observed;
+  }
+  return { nodes, edges, byId };
+}
+
+// "hosts" links of the physical layer: each machine to what runs on it.
+function hostLinks(atlas) {
+  const out = [];
+  for (const unit of atlas.nodes) {
+    if (unit.kind === "machine" || !unit.machine) continue;
+    out.push({
+      id: `hosts:machine:${unit.machine}>${unit.id}`, from: `machine:${unit.machine}`, to: unit.id,
+      kind: "hosts", protocol: "virtio", port: null, host: null, declared: true, observed: null, hops: [],
+    });
+  }
+  return out;
+}
+
+function describe(atlas, node, level) {
+  const first = node.units[0];
+  const vms = node.units.filter((u) => u.kind === "vm");
+  const status = node.units.reduce((acc, u) => worst(acc, u.health), "healthy");
+  const projects = [...new Set(node.units.map(scopeOf).filter(Boolean))];
+  const machines = [...new Set(node.units.map((u) => u.machine).filter(Boolean))];
+  const teams = [...new Set(node.units.filter((u) => u.project).map((u) => teamOf(atlas, u.project)))];
+  const up = vms.filter((u) => u.health === "healthy" || u.health === "degraded").length;
+  let kind;
+  let name;
+  let sub;
+  if (node.collapsedGroup) {
+    kind = "group";
+    name = node.collapsedGroup;
+    sub = `${node.units.length} components · collapsed`;
+  } else if (first.kind !== "vm") {
+    kind = kindOf(first);
+    name = first.name;
+    sub = first.kind === "machine" ? `${fact(first, "cpus") ?? "?"} CPU · ${first.state}`
+      : first.kind === "ingress" ? `ingress · ${first.machine}`
+      : first.kind === "external" ? "outside Procurator" : first.state;
+  } else if (level === "Projects") {
+    kind = "project";
+    name = scopeOf(first);
+    sub = `${vms.length} VMs · ${new Set(vms.map(appOf)).size} apps`;
+  } else if (level === "Apps") {
+    kind = "service";
+    name = appOf(first);
+    sub = `${scopeOf(first)} · ${up}/${vms.length} VMs`;
+  } else {
+    kind = "service";
+    name = first.name;
+    sub = `${fact(first, "ip") ?? first.state} · ${first.machine ?? "unplaced"}`;
+  }
+  const rows = level === "Services" && !node.collapsedGroup ? serviceRows(node.units) : [];
+  return Object.assign(node, {
+    kind, name, sub, status, projects, machines, rows, vms: vms.length,
+    team: teams.length === 1 ? teams[0] : teams.length ? "mixed" : "—",
+    load: loadOf(vms),
+  });
+}
+
+// One row per service port (or per service without ports), so links attach
+// to the exact port.
+function serviceRows(units) {
+  const rows = [];
+  for (const unit of units) {
+    for (const service of unit.services) {
+      if (!service.ports.length) rows.push({ unit: unit.id, service: service.name, port: null, number: null, health: service.health_state });
+      for (const port of service.ports) {
+        rows.push({ unit: unit.id, service: service.name, port: port.name, number: port.number, health: service.health_state });
+      }
+    }
+  }
+  return rows;
+}
+
+// Memory in use and CPU time, summed; the inspector shows them.
+function loadOf(vms) {
+  let memory = 0;
+  let cpuMs = 0;
+  let rx = 0;
+  let tx = 0;
+  let seen = false;
+  for (const vm of vms) {
+    if (!vm.load || vm.state !== "running") continue;
+    seen = true;
+    memory += vm.load.memory_bytes;
+    cpuMs += vm.load.cpu_ms;
+    rx += vm.load.net_rx_bytes;
+    tx += vm.load.net_tx_bytes;
+  }
+  return seen ? { memory, cpuMs, rx, tx } : null;
+}
+
+// Applies one SSE `atlas` delta to the snapshot, in place.
+export function applyDelta(atlas, delta) {
+  atlas.generated_at = delta.generated_at;
+  const replace = (list, changed, removed) => {
+    const gone = new Set(removed);
+    const fresh = new Map(changed.map((item) => [item.id, item]));
+    const out = [];
+    for (const item of list) {
+      if (gone.has(item.id)) continue;
+      if (fresh.has(item.id)) {
+        out.push(fresh.get(item.id));
+        fresh.delete(item.id);
+      } else {
+        out.push(item);
+      }
+    }
+    return out.concat([...fresh.values()]);
+  };
+  atlas.nodes = replace(atlas.nodes, delta.nodes, delta.removed_nodes);
+  atlas.links = replace(atlas.links, delta.links, delta.removed_links);
+  if (delta.rest) Object.assign(atlas, delta.rest);
+}

@@ -1,5 +1,6 @@
-// Procurator console UI. Read-only: everything comes from /api/model and
-// three live SSE streams (state, messages, logs) that the console server
+// Procurator console UI. Read-only. The atlas (/, in /assets/atlas/) reads
+// /api/atlas and the stream's `atlas` events; the other pages read /api/model
+// and the `state`, `message` and `log` events, which the console server
 // derives from the services' own logs.
 "use strict";
 
@@ -97,7 +98,8 @@ const allVms = () => {
 function route() {
   const parts = location.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const [first, second, third] = parts;
-  if (!first) return mapPage();
+  if (!first) return atlasPage();
+  if (first === "messages") return mapPage();
   if (first === "machines" && second) return machinePage(second);
   if (first === "machines") return machinesPage();
   if (first === "placement") return placementPage();
@@ -113,6 +115,11 @@ function navigate(path) {
 
 function show() {
   app.page = route();
+  // The atlas runs in the dark theme and full width; the other pages follow the OS.
+  const atlas = app.page.name === "atlas";
+  if (atlas) document.documentElement.dataset.theme = "dark";
+  else delete document.documentElement.dataset.theme;
+  document.getElementById("view").classList.toggle("full", atlas);
   for (const link of document.querySelectorAll("[data-nav]")) {
     link.classList.toggle("active", link.dataset.nav === app.page.name);
   }
@@ -122,7 +129,7 @@ function show() {
 function render() {
   const view = document.getElementById("view");
   if (!app.page) return;
-  if (!app.model) {
+  if (!app.model && !app.page.standalone) {
     view.replaceChildren(el("p", { class: "empty" }, "Waiting for the console…"));
     return;
   }
@@ -174,6 +181,20 @@ on("log", (data) => {
   if (app.logs.length > MAX_LOGS) app.logs.length = MAX_LOGS;
   app.page?.onLog?.(log);
 });
+on("atlas", (data) => window.procuratorAtlas?.delta(data));
+
+// The atlas (/), an ES module in /assets/atlas/: it renders itself and keeps
+// its own state; this page only mounts it.
+function atlasPage() {
+  return {
+    name: "atlas",
+    standalone: true,
+    render(view) {
+      if (window.procuratorAtlas) window.procuratorAtlas.mount(view);
+      else window.addEventListener("procurator-atlas-ready", () => app.page?.name === "atlas" && window.procuratorAtlas.mount(view), { once: true });
+    },
+  };
+}
 
 // Metric history since the page opened, one point per new sample.
 function recordSamples() {
@@ -898,7 +919,7 @@ function notFoundPage() {
   return {
     name: null,
     render(view) {
-      view.replaceChildren(el("h1", {}, "Not found"), el("p", {}, link("/", "Back to the map")));
+      view.replaceChildren(el("h1", {}, "Not found"), el("p", {}, link("/", "Back to the atlas")));
     },
   };
 }

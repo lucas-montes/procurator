@@ -104,7 +104,8 @@ Read-only web UI. Log pages from the services' own JSON logs; the atlas from the
 - `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, snapshot JSON
 - `console/src/http.rs` - axum: UI shell, `/api/model`, `/api/atlas`, one SSE `/api/stream` (`state`, `message`, `log`, `atlas` delta events)
 - `console/src/atlas/` - the map's data (T19): `client.rs` (thread reading `getTopology`, `getClusterStatus`, `getDirectory`, `listGenerations` and `getPlan` every `[atlas] refresh_millis`; snapshot + deltas), `graph.rs` (cards, links with hops, groups, drift, directory, history), `model.rs` (the JSON), `delta.rs` (SSE `atlas` event)
-- `console/assets/` - `index.html`, `app.js` (routing, map, pages), `app.css` (console-only rules; shared look from `ui/`)
+- `console/assets/` - `index.html`, `app.js` (routing; the message map at `/messages` and the log pages), `app.css` (console-only rules; shared look from `ui/`)
+- `console/assets/atlas/` - the atlas page at `/` (T20), ES modules served from `/assets/atlas/<file>`: `main.js` (state, controls, top bar, settings in localStorage), `graph.js` (aggregation per level and group, collapse, layers, delta apply), `layout.js` (flow and radial, pins, group boxes), `canvas.js` (2D canvas drawing, pan, zoom, fit, minimap, only what is on screen), `select.js` (hit tests, click versus drag), `inspect.js` (card, link and group inspectors with source tags), `query.js` (tokens and the answer line), `atlas.css`
 - Service side: `control_plane/src/{logging,msglog}.rs`, `worker/src/{logging,msglog,metrics}.rs` write the convention lines; `nix/modules/console.nix`
 
 ### Cache (`cache/`)

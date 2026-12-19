@@ -1,10 +1,11 @@
-# Console — read-only cluster view from logs
+# Console — read-only cluster view
 
 ## What
 
 A small web server and UI that shows the cluster live:
 
-- **Map:** machines with their VMs, and the messages between services as they happen. Polls, heartbeats, publishes, RPCs and Cloud Hypervisor calls animate along the edges, and failures show in red.
+- **Atlas** (`/`): the cluster map. Projects, apps, VMs or service ports as cards, grouped by project, machine, network, owner or zone, with the routes between them; pan, zoom, drag, collapse groups, select a card, link or group to inspect it, and query it (`upstream:web`, `path:internet>web`, `status:failed`, `undeclared`, …).
+- **Messages** (`/messages`): machines with their VMs, and the messages between services as they happen. Heartbeats, publishes, RPCs and Cloud Hypervisor calls animate along the edges, and failures show in red.
 - **Machine, unit and VM pages:** status, live metrics, logs and messages.
 - **Sources page:** the health of every log source.
 
@@ -86,7 +87,9 @@ services.procurator.console = {
 
 | Route | Content |
 |---|---|
-| `/`, `/machines[/<id>]`, `/units[/<unit>]`, `/vms/<worker>/<key>`, `/sources` | The UI (one HTML shell, routed in `assets/app.js`) |
+| `/` | The atlas: the cluster map (`assets/atlas/`, dark theme) |
+| `/messages`, `/machines[/<id>]`, `/placement`, `/units[/<unit>]`, `/vms/<worker>/<key>`, `/sources` | The log pages (one HTML shell, routed in `assets/app.js`) |
+| `/assets/atlas/<file>` | The atlas page's ES modules and stylesheet |
 | `GET /api/model` | Current snapshot (JSON) |
 | `GET /api/atlas` | The map's snapshot (JSON): scopes, cards, links with hops and ingress counters, groups, drift, directory, history (`src/atlas/model.rs`) |
 | `GET /api/stream` | SSE: `state` (snapshot on change), `message`, `log`, `atlas` (map changes: cards and links added or changed, removed ids, the rest when it changed), `lagged` |
@@ -97,7 +100,7 @@ There is one stream per page because browsers allow only six HTTP/1.1 connection
 
 Not done yet:
 
-- **The atlas page** (T20): `/api/atlas` and its events are served, nothing draws them yet.
+- **The atlas has no overlays, views or commands yet** (plan T29, T30, T32). Its settings and pins are kept per browser (localStorage).
 
 - **No authentication or TLS.** It binds to loopback by default. journal-gatewayd has no authentication either.
 - **Deployment units are not published yet.** VMs are grouped by a `unit` field only if their logs carry one, so everything is "ungrouped" for now.
