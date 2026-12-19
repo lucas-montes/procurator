@@ -111,4 +111,16 @@ pub trait Service {
 
     #[zbus(property, name = "NRestarts")]
     fn n_restarts(&self) -> zbus::Result<u32>;
+
+    #[zbus(property, name = "IPIngressPackets")]
+    fn ip_ingress_packets(&self) -> zbus::Result<u64>;
+
+    #[zbus(property, name = "IPEgressPackets")]
+    fn ip_egress_packets(&self) -> zbus::Result<u64>;
+
+    #[zbus(property)]
+    fn result(&self) -> zbus::Result<String>;
+
+    #[zbus(property)]
+    fn exec_main_status(&self) -> zbus::Result<i32>;
 }

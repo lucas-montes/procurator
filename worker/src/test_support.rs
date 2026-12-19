@@ -209,5 +209,6 @@ pub fn executor(
         tx,
         crate::applied::Applied::new(std::env::temp_dir().join("procurator-worker-tests-none")),
         None,
+        crate::observe::Observer::new(1 << 20),
     )
 }

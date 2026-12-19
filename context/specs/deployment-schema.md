@@ -2,7 +2,7 @@
 
 The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md).
 
-Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, publishing by store path with generations per scope, and the reconciler (`../control-plane/node-state.md`) and the worker executor (`../worker/runtime.md`) are built.
+Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, publishing by store path with generations per scope, and the reconciler (`../control-plane/node-state.md`), the worker executor and observation (`../worker/runtime.md`), and the metrics pull are built.
 
 Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 
@@ -163,7 +163,7 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 **Control plane → worker (calls on the registered `Worker` capability, over the worker's connection):**
 - **Commands** through one call, `execute(Command)`, where `Command` is a union with one variant per command (one encoder, one reply). Each is self-contained and idempotent, carrying its target state, and names its VM by `Labels`: `createVm(VmSpec)`, `deleteVm(vm)`, `resizeVm(vm, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, ports, routes, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`. Encoded only by `deployment` (`Step::encode`).
 - `inventory()`: each VM's network identity (tap, MAC, IP, bridge), with room for the host's hardware. Pulled after `register` and whenever `inventoryVersion` changes.
-- `metrics(since)`: the samples taken after `since`: host, VM, unit accounting, app `/metrics`, health, request counters. Pulled every `metrics.pull_interval`. The worker samples every `metrics.collect_interval` and keeps a bounded buffer, so samples survive a disconnect; counters are cumulative.
+- `metrics(since)`: the samples taken after `since`: host, VM, unit accounting, app `/metrics`, health, request counters. Pulled every `metrics_pull_interval_millis` (control plane). The worker samples every `metrics.collect_interval_millis`, scrapes app pages at most every `metrics.app_scrape_interval_millis`, and keeps `metrics.buffer_bytes` of samples, so they survive a disconnect; counters are cumulative. Each sample also carries the worker's events since the one before.
 - **Operator calls** (`readLogs`, `pauseVm`, `resumeVm`, and the commands): through the control plane on the registered capability (the console, `pcr-test cp`), or directly on the worker's own `Worker` RPC listener for testing a worker on its own (`pcr-test worker`). The listener has no auth, so it stays on trusted networks.
 
 **The caller keeps track:**

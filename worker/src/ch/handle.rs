@@ -11,7 +11,7 @@ use tracing::{debug, error, warn};
 use crate::{
     ch::ip_allocator::IpAllocator,
     ch::tap::{Persisted, Tap},
-    guest::{EndpointStats, GuestChannel, LogPage, RequestCounters, ServiceHealth},
+    guest::{EndpointStats, GuestChannel, LogPage, RequestCounters},
     ingress::IngressRoute,
     metrics,
     vmm::{Handle as VmHandle, HandleError, Labels, Network, VmStats},
@@ -237,15 +237,15 @@ impl VmHandle for Handle {
         kept.extend(routes);
     }
 
-    fn service_health(&self) -> Vec<ServiceHealth> {
-        self.guest
-            .as_ref()
-            .map_or_else(Vec::new, GuestChannel::health)
-    }
-
-    fn with_logs<R>(&self, after: u64, limit: usize, read: impl FnOnce(LogPage<'_>) -> R) -> R {
+    fn with_logs<R>(
+        &self,
+        after: u64,
+        limit: usize,
+        service: Option<&str>,
+        read: impl FnOnce(LogPage<'_>) -> R,
+    ) -> R {
         match &self.guest {
-            Some(guest) => guest.with_logs(after, limit, read),
+            Some(guest) => guest.with_logs(after, limit, service, read),
             None => read(LogPage::empty(after)),
         }
     }

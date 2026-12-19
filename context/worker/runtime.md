@@ -37,10 +37,9 @@ and state lines, on one Tokio runtime; RPC, executor and heartbeat run on a
   - `execute(Command)`: the executor (below);
   - `inventory()`: each VM's key, labels, IP, TAP, MAC and bridge, with the
     same version;
-  - `metrics(since)`: one sample taken now (no buffer until T14; `seq` and
-    `next` are `since + 1`): host memory, load and CPUs; per VM `uptime`,
-    cumulative `cpuMs`, RSS, network rx/tx, disk read/write bytes, each
-    service's last health result, and the proxy's counters per path.
+  - `metrics(since)`: the buffered samples after `since` (Observation,
+    below), with `next` and `dropped`;
+  - `listVms`: each VM with what the newest sample measured of it.
 - **The worker's own listener** (`rpc_listen_addr`, no auth, trusted
   networks only) serves the same `Worker`, for `pcr-test worker …`.
 
@@ -137,14 +136,29 @@ The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `pa
 - `VmStatus.contentHash`/`drifted` (`listVms`) stay empty/false: drift is
   the control plane's (ledger and heartbeat).
 
-## Guest channel: logs and health checks
+## Observation (`observe/`, `metrics.rs`)
+
+- **`Observer`** (`Rc<RefCell>`, on the `LocalSet`), shared by the executor, the prober and the collector: startup timings, probe state, last unit state per service, pending events, and the sample buffer.
+- **Collector** (`collector.rs`): every `metrics.collect_interval_millis` (Nix default 15 s) one `MetricsSample`:
+  - host: memory, load, CPUs, CPU busy fraction (`/proc/stat` delta), used/total bytes of the applied-spec dir's filesystem (`statvfs`), uptime;
+  - per VM: uptime, VMM CPU time and RSS, CH net/disk counters, its TAP's counters (`/sys/class/net/<tap>/statistics`, host view), startup timings of its last `createVm` (download with the count of paths fetched, boot, ready), health, proxy counters per path;
+  - per service of its applied spec: package and config paths, unit state, CPU, memory (current, peak), IO, IP bytes and packets, tasks, restarts, `Result`, main exit status, OOM kills seen (systemd over vsock); the app's `/metrics` page (≤ 256 KiB, 5 s timeout) at most every `metrics.app_scrape_interval_millis` (Nix 30 s), only in the sample that scraped it;
+  - the events since the last sample.
+- **Buffer** (`buffer.rs`): serialized samples, seq from 1, the newest within `metrics.buffer_bytes` (Nix 4 MiB; oldest dropped first, newest always kept); survives a disconnect, not a worker restart (a `since` it never gave reads from the oldest, as dropped).
+- **Prober** (`prober.rs`): every `health.interval_millis` (Nix 10 s) a GET to `http://<vm ip>:<port><path>` of each service declaring `health`, within `health.timeout_millis` (Nix 2 s); 2xx passes. Status `passing`, `retrying` (fewer than `health.retries` failures in a row, Nix 3) or `failing`; output ≤ 256 bytes; time to the first pass from the service's (re)start by a command, or from the first check.
+- **Events** (`WorkerEvent`: at, kind, VM key, service, detail):
+  - executor: `vm_created` (timings), `vm_deleted`, `vm_resized`, `service_reloaded`, `service_updated`, `service_stopped`;
+  - collector, comparing each unit with the last sample (not systemd signals): `service_started`, `service_restarted` (restarts grew), `service_crashed` (failed, or restarted with a `Result` other than `success`), `service_oom_killed` (`Result` `oom-kill`);
+  - prober: `health_passing`, `health_failing`, on a change to either.
+- `register` carries `collectIntervalMs`.
+- **Not measured:** per-VM pressure (VMs run in the worker's cgroup, none of their own) and balloon figures (memory grows by virtio-mem, no balloon).
+
+## Guest channel: logs
 
 - **Guest side** (`nix/lib/vm/guest-agent.nix`, in every Procurator VM image; `procurator.vm.guestAgent.{enable,port}`): `journalctl --output=json --follow` piped to `socat VSOCK-CONNECT:2:1024`, cursor in `/run` so reconnects resume.
-- **Health checks** (the guest side was in `nix/lib/system/vm.nix`, deleted 2026-12-04; `plans/platform-local.md` T12 brings it back): each service with a `healthcheck` gets `pcr-health-<svc>` (oneshot + timer every `interval_secs`, `timeout_secs`, `retries`; Compose test forms `CMD`, `CMD-SHELL`, string, `NONE`). Each run logs `PROCURATOR_HEALTH_{SERVICE,STATUS,FAILURES,OUTPUT}` with `logger --journald`. Status: `passing`, `retrying` (fewer than `retries` consecutive failures), `failing`.
-- **Worker side** (`worker/src/guest/`): CH gets a vsock device (`cid 3`, `<vm_dir>/vsock.sock`, `dtos.rs`); `GuestChannel` listens on `<vm_dir>/vsock.sock_1024` and keeps, per VM, the newest `guest_log_bytes` of journal (default 1 MiB; NixOS `guestLogBytes`) plus the last health result per service. Owned by `ch::Handle`; aborted with it.
+- **Worker side** (`worker/src/guest/`): CH gets a vsock device (`cid 3`, `<vm_dir>/vsock.sock`, `dtos.rs`); `GuestChannel` listens on `<vm_dir>/vsock.sock_1024` and keeps, per VM, the newest `guest_log_bytes` of journal (default 1 MiB; NixOS `guestLogBytes`) . Owned by `ch::Handle`; aborted with it.
 - **Out of the worker:**
-  - `metrics(since)`: each VM's `health` (per service) and `requests` (proxy counters per path), pulled by the control plane;
-  - `Worker.readLogs(id, after, limit)` → entries with a seq, `next`, `dropped` (a seq from before a worker restart reads from the oldest kept).
+  - `Worker.readLogs(id, after, limit, service)` → entries with a seq, `next`, `dropped` (a seq from before a worker restart reads from the oldest kept); `service` keeps only the lines of its unit `<service>.service`, and when fewer than `limit` match, `next` is the newest seq.
 - **Proxy counters** (`guest/requests.rs`): the JWT proxy counts each forwarded request per VM and path (query dropped, 64 paths then `other`): requests, 4xx, 5xx/upstream failures, latency sum and max. App traffic does not pass through this proxy yet (no app ingress).
 
 ## Tests

@@ -16,8 +16,9 @@ interface Worker(BackendConfig) {
   # The VM's journal as the worker keeps it (its last `guest_log_bytes`):
   # up to `limit` entries after `after` (0: the oldest kept), oldest first.
   # `next` is the seq to pass as `after` next time; `dropped` is true when
-  # entries after `after` were already evicted.
-  readLogs @4 (id :Text, after :UInt64, limit :UInt32)
+  # entries after `after` were already evicted. `service`: only its unit's
+  # lines; empty: all.
+  readLogs @4 (id :Text, after :UInt64, limit :UInt32, service :Text)
       -> (entries :List(Common.LogEntry), next :UInt64, dropped :Bool);
 
   # Schema 3 (context/specs/deployment-schema.md, "Worker commands"). The

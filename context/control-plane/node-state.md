@@ -76,9 +76,10 @@ Only broken framing or a lost node channel becomes a `Promise` failure.
 | `Install(Installed)` | `Installed` | Replaces the scope's current file; logs the change and the state lines |
 | `Preview{file}` | `Plan(text)` or `NodeError::Invalid` | `Cluster::plan` with an empty ledger (the ledger is T09) |
 | `Register{worker_id, registration}` | `Reported` or `UnknownWorker` | Keeps the registration bytes |
-| `Heartbeat{worker_id, heartbeat, report}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes, merges the report (liveness, convergence), records it in history |
+| `Heartbeat{worker_id, heartbeat, report}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes, merges the report (liveness, convergence) with the last measured counters, records VM status events |
+| `Measured{worker_id, samples, latest}` | `Reported` or `UnknownWorker` | Records each pulled sample in history; the report keeps the newest |
 | `GetClusterStatus` | `Cluster(ClusterSnapshot)` | Read-only snapshot |
-| `GetWorker{worker_id}` | `Worker(Option<View>)` | `None` when undeclared |
+| `GetWorker{worker_id}` | `Worker(Option<Box<View>>)` | `None` when undeclared |
 | `Redeclare{workers}` | `Declared` | Config reload |
 
 Every loop iteration replies exactly once.
@@ -87,7 +88,7 @@ Every loop iteration replies exactly once.
 
 - Per worker `up_to_date`: the heartbeat's running keys equal the desired keys (order-insensitive).
 - `convergence_percent`: up-to-date / declared workers, 0–100; 100 with no declared workers (vacuous).
-- Each heartbeat becomes an `ObservedReport{worker_id, running: [VmKey], healthy, vms: [VmSample], host}`; `healthy` means "sent a heartbeat".
+- Each heartbeat becomes an `ObservedReport{worker_id, running: [VmKey], healthy, vms: [VmSample], host, latest}`; `healthy` means "sent a heartbeat"; `latest` is the last pulled sample, serialized.
 - VM keys are `<id>.<environment>.<project>` (`deployment::VmId`).
 
 ## Inventory seeding
@@ -128,18 +129,19 @@ With `[deployments]` set, the deployments are loaded once the node runs.
 ## Reads and metric history
 
 - **Reads go through `Master`** (no HTTP API; `../decisions/control-plane-reads-capnp.md`):
-  - `getClusterStatus`: each scope's current generation, each worker (heartbeat seen, up to date, host memory, load, CPUs) and every VM a worker should run (`pending` until reported) or reports (`desired = false`), with status, IP, uptime and counters. Written by `server.rs` `write_cluster`.
+  - `getClusterStatus`: each scope's current generation, each worker (heartbeat seen, up to date, host memory, load, CPUs, CPU busy, disk, uptime) and every VM a worker should run (`pending` until reported) or reports (`desired = false`), with status, IP, uptime, counters, health and, copied from the last pulled sample, its services (with generation and revision), TAP and startup timings. Written by `server.rs` `write_cluster`.
   - History, from the metrics store (`Server::with_history`); each answers `err` when `[metrics]` is unset: `getGenerations(limit)` (scope, revision, file path; newest first), `getEvents(since, limit)`, `getWorkerSeries(workerId, since)`, `getVmSeries(workerId, vmId, since)`. Wire types in `commands/schema/history.capnp`; the store's row types write themselves (`write`).
   - Readers: repohub's client (`repohub/src/adapters/cluster/`), devtools `cp`.
 - **Metrics module** (`src/metrics/`, its own SQLite file, extractable into a service later at the user's request):
   - **Config:** `[metrics] database` plus `[[metrics.retention]] resolution_secs, keep_secs` tiers.
   - **Recorder:** `Recorder::spawn(store)` gives the node a channel, so it never waits on disk.
-  - **Tables:** `samples` per tier and bucket (last heartbeat wins), `published` (scope, generation, revision, path), `events`.
+  - **Tables:** `samples` per tier and bucket (last pulled sample wins; hosts with CPU busy, disk and uptime, VMs with TAP counters), `services` per tier and bucket (unit counters, restarts, result, exit status, OOM kills, generation, revision), `requests`, `published` (scope, generation, revision, path), `events`. Columns added later (`COLUMNS`) are added to an older file at open.
   - **Pruning:** every 5 minutes, per tier.
   - **Reads:** the finest tier covering the range.
 - **Node:**
-  - `Node::with_recorder` records each new generation and each heartbeat.
-  - Events from VM status changes between heartbeats: `worker_seen`, `vm_started`, `vm_failed`, `vm_recovered`, `vm_gone`. Health transitions: `health_failing` (detail `<service>: <output>`), `health_recovered`.
+  - `Node::with_recorder` records each new generation and each pulled sample (`NodeEvent::Measured`, at the worker's time).
+  - Events from VM status changes between heartbeats: `worker_seen`, `vm_started`, `vm_failed`, `vm_recovered`, `vm_gone`.
+  - The worker's own events, as pulled (detail `<service>: <detail>`), and the control plane's reading of them: `service_healthy` on `health_passing`, `service_unhealthy` on `health_failing`.
 - **Guest data:** `VmSample` carries health (`HealthSample`) and proxy counters (`EndpointSample`); `getClusterStatus` returns both per VM; the store keeps request totals per VM in `requests` (per tier), read by `getRequestSeries`.
 - **State lines:** `cluster` carries the scope count; one `deployment` line per scope (project, environment, generation, revision, path, VM count), read by the console.
 - **Wiring:** `embedded::start` and the standalone `main` both open the store, spawn the recorder and give the store to the server. NixOS: `services.procurator.control-plane.metrics.*`.
@@ -153,7 +155,8 @@ Decision: `../decisions/deployment-pipeline.md` P2. Wire: `commands/schema/maste
   - `getWorker` answers with the session; a worker without one answers "not connected".
 - **`heartbeat(heartbeat)`:** read with `deployment::Status::read` (blank id or partial labels refused). Then `server.rs` `observe` calls back on the worker's session, when it has one:
   - `inventory()` when the heartbeat's `inventoryVersion` differs from the one kept on the session (`Sessions::remember`); the session keeps each VM's IP;
-  - `metrics(0)`, every heartbeat (its own interval is T14); the newest sample gives the host and each VM's counters, health and proxy counters.
-  - A failed pull is logged; the report then carries what runs and nothing measured. A blank VM id is refused.
+  - A blank VM id is refused. The report says what runs; each VM keeps the counters of the last pulled sample (`ObservedReport::carry`).
+- **Metrics pull** (`pull.rs`): every `metrics_pull_interval_millis` (Nix 15 s) `metrics(since)` on each session, from where its last pull ended (`Sessions::pulls`/`pulled`; a new session starts at 0, all the worker keeps). Each service gets the generation and revision its package resolves to through the label index (T08), in a copy of the sample; the node gets every sample mapped (`Measured`) and the newest serialized, which `getClusterStatus` copies from. Evicted samples are logged.
+- **`register`** also warns when the history's finest tier is finer than the worker's `collectIntervalMs` (its points would repeat).
 - **Storage:** `NodeState.runtime` keeps each worker's last registration and heartbeat as serialized messages, read again by the reconciler (T09); the mapped report feeds liveness, `getClusterStatus` and the history.
 - **Not yet:** nothing calls `execute` on a session (T09).

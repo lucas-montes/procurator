@@ -37,10 +37,10 @@ included (D6). Project pages include only readable repos. Private repos answer 4
 
 ## Insights rules (`domain/insights.rs`, config `[insights]`)
 `missing_grace_secs`, `failure_window_secs`, `error_rate_threshold`. A deploy
-failed on `vm_failed`/`health_failing` within the window and before the next
+failed on `vm_failed`/`service_unhealthy` within the window and before the next
 deploy, a 5xx share over the threshold, VMs pending past the grace period (the
 active deploy), or a rollback (a commit replaced earlier). Restored at the
-matching `vm_recovered`/`health_recovered`. No `[insights]`: the page says so.
+matching `vm_recovered`/`service_healthy`. No `[insights]`: the page says so.
 
 ## Scopes
 - **Which scopes a repo has:** those its CI deployment records name (project, environment), newest first.

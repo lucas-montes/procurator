@@ -57,6 +57,9 @@ pub struct LogsArgs {
     /// Entries per request.
     #[arg(long, default_value_t = 500)]
     limit: u32,
+    /// Only this service's lines (its unit `<service>.service`).
+    #[arg(long)]
+    service: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -172,7 +175,8 @@ async fn list(client: worker::Client<vm_config::Owned>, json: bool) -> Result<()
             requests.to_string(),
         ]);
     }
-    table.print(json)
+    table.print(json)?;
+    crate::measured::print(vms, json)
 }
 
 /// Sends this worker each `createVm` the deployment file plans for it.
@@ -259,6 +263,9 @@ async fn logs(
         request.get().set_id(&args.id);
         request.get().set_after(after);
         request.get().set_limit(args.limit);
+        request
+            .get()
+            .set_service(args.service.as_deref().unwrap_or_default());
         let response = request.send().promise.await?;
         let reply = response.get()?;
         if reply.get_dropped() {

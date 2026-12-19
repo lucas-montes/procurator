@@ -76,6 +76,8 @@ pub struct ServiceRef<'a> {
     config: Option<&'a str>,
     reload_signal: Option<&'a str>,
     secrets: Vec<&'a str>,
+    health: Option<EndpointRef<'a>>,
+    metrics: Option<EndpointRef<'a>>,
 }
 
 impl<'a> ServiceRef<'a> {
@@ -107,6 +109,16 @@ impl<'a> ServiceRef<'a> {
             config: non_empty(service.get_config()?.to_str()?),
             reload_signal: non_empty(service.get_reload_signal()?.to_str()?),
             secrets,
+            health: if service.has_health() {
+                Some(EndpointRef::read(service.get_health()?)?)
+            } else {
+                None
+            },
+            metrics: if service.has_metrics() {
+                Some(EndpointRef::read(service.get_metrics()?)?)
+            } else {
+                None
+            },
         })
     }
 
@@ -132,6 +144,14 @@ impl<'a> ServiceRef<'a> {
 
     pub fn secrets(&self) -> &[&'a str] {
         &self.secrets
+    }
+
+    pub fn health(&self) -> Option<EndpointRef<'a>> {
+        self.health
+    }
+
+    pub fn metrics(&self) -> Option<EndpointRef<'a>> {
+        self.metrics
     }
 }
 
@@ -170,5 +190,37 @@ impl<'a> RouteRef<'a> {
     #[must_use]
     pub fn port(&self) -> u16 {
         self.port
+    }
+}
+
+/// An HTTP endpoint of a service on its VM: health or metrics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndpointRef<'a> {
+    port: u16,
+    path: &'a str,
+}
+
+impl<'a> EndpointRef<'a> {
+    /// Reads `endpoint`; an empty path is `/`.
+    ///
+    /// # Errors
+    ///
+    /// When the path is not UTF-8.
+    pub fn read(
+        endpoint: commands::common_capnp::endpoint::Reader<'a>,
+    ) -> Result<Self, capnp::Error> {
+        let path = endpoint.get_path()?.to_str()?;
+        Ok(Self {
+            port: endpoint.get_port(),
+            path: if path.is_empty() { "/" } else { path },
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn path(&self) -> &'a str {
+        self.path
     }
 }

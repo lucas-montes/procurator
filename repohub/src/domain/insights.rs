@@ -4,7 +4,8 @@
 //!
 //! A deploy failed (spec `context/specs/observability-ui.md`, settled
 //! 2026-12-01) when, before the next deploy and within `failure_window_secs`:
-//! - a VM failed (`vm_failed`) or a health check failed (`health_failing`);
+//! - a VM failed (`vm_failed`) or a service turned unhealthy
+//!   (`service_unhealthy`, its health checks failing);
 //! - the proxy's 5xx share passed `error_rate_threshold`;
 //! - or, for the active deploy, a VM it wants is still pending after
 //!   `missing_grace_secs`;
@@ -12,7 +13,7 @@
 //!   (a rollback).
 //!
 //! It is restored at the first recovery (`vm_recovered`,
-//! `health_recovered`) of what failed.
+//! `service_healthy`) of what failed.
 
 /// Thresholds for what counts as a failed deploy; from repohub's TOML.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
@@ -63,7 +64,7 @@ impl Deploy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Incident {
     at: i64,
-    /// `vm_started`, `vm_failed`, `vm_recovered`, `health_failing`, `health_recovered`…
+    /// `vm_started`, `vm_failed`, `vm_recovered`, `service_unhealthy`, `service_healthy`…
     kind: String,
     vm: String,
 }
@@ -75,11 +76,11 @@ impl Incident {
     }
 
     fn fails(&self) -> bool {
-        matches!(self.kind.as_str(), "vm_failed" | "health_failing")
+        matches!(self.kind.as_str(), "vm_failed" | "service_unhealthy")
     }
 
     fn recovers(&self) -> bool {
-        matches!(self.kind.as_str(), "vm_recovered" | "health_recovered")
+        matches!(self.kind.as_str(), "vm_recovered" | "service_healthy")
     }
 
     fn runs(&self) -> bool {
@@ -499,8 +500,8 @@ mod tests {
             .with_incidents(vec![
                 incident(10_030, "vm_started"),
                 incident(20_100, "vm_started"),
-                incident(20_500, "health_failing"),
-                incident(20_800, "health_recovered"),
+                incident(20_500, "service_unhealthy"),
+                incident(20_800, "service_healthy"),
                 incident(30_020, "vm_started"),
             ]);
         let insights = Insights::compute(&input, &config());

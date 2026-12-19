@@ -16,7 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use capnp::message::ReaderOptions;
@@ -27,9 +27,15 @@ use tokio::sync::{mpsc::Sender, oneshot};
 use crate::{
     applied::{self, Applied, Update},
     ingress::IngressRoute,
+    observe::{Observer, Settings, Startup},
     spec::{LabelsRef, RouteRef, ServiceRef},
     vmm::{Command, Factory, Handle, Reader, Registry, Spec as _},
 };
+
+/// Milliseconds since `since`.
+fn millis(since: Instant) -> u64 {
+    u64::try_from(since.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
 
 /// How long a guest may take to come up.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
@@ -130,14 +136,15 @@ fn reload_of(signal: Option<&str>) -> Result<Reload, Failure> {
 
 /// Makes `paths` exist in the worker's store, substituting the missing
 /// ones (and their closures) from its substituters.
-async fn realise(paths: &[&str]) -> Result<(), Failure> {
+/// Answers how many were missing.
+async fn realise(paths: &[&str]) -> Result<u32, Failure> {
     let missing: Vec<&str> = paths
         .iter()
         .copied()
         .filter(|path| !Path::new(path).exists())
         .collect();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let output = tokio::process::Command::new("nix-store")
         .arg("--realise")
@@ -146,7 +153,7 @@ async fn realise(paths: &[&str]) -> Result<(), Failure> {
         .await
         .map_err(|error| Failure::Failed(format!("cannot run nix-store: {error}")))?;
     if output.status.success() {
-        return Ok(());
+        return Ok(u32::try_from(missing.len()).unwrap_or(u32::MAX));
     }
     let said = String::from_utf8_lossy(&output.stderr);
     Err(Failure::Failed(format!(
@@ -193,21 +200,36 @@ pub struct Setup<F: Factory> {
     factory: F,
     applied: Applied,
     secrets: Option<PathBuf>,
+    observe: Settings,
 }
 
 impl<F: Factory> Setup<F> {
     #[must_use]
-    pub fn new(factory: F, applied: Applied, secrets: Option<PathBuf>) -> Self {
+    pub fn new(factory: F, applied: Applied, secrets: Option<PathBuf>, observe: Settings) -> Self {
         Self {
             factory,
             applied,
             secrets,
+            observe,
         }
     }
 
     #[must_use]
+    pub fn observe(&self) -> Settings {
+        self.observe
+    }
+
+    #[must_use]
     pub fn into_executor(self, state: Registry<F, Reader>, tx: Sender<Command<F>>) -> Executor<F> {
-        Executor::new(state, self.factory, tx, self.applied, self.secrets)
+        let observer = Observer::new(self.observe.metrics().buffer_bytes());
+        Executor::new(
+            state,
+            self.factory,
+            tx,
+            self.applied,
+            self.secrets,
+            observer,
+        )
     }
 }
 
@@ -219,6 +241,7 @@ pub struct Executor<F: Factory> {
     applied: Applied,
     secrets: Option<Rc<Path>>,
     claims: Claims,
+    observer: Observer,
 }
 
 impl<F: Factory> Clone for Executor<F> {
@@ -230,6 +253,7 @@ impl<F: Factory> Clone for Executor<F> {
             applied: self.applied.clone(),
             secrets: self.secrets.clone(),
             claims: self.claims.clone(),
+            observer: self.observer.clone(),
         }
     }
 }
@@ -242,6 +266,7 @@ impl<F: Factory> Executor<F> {
         tx: Sender<Command<F>>,
         applied: Applied,
         secrets: Option<PathBuf>,
+        observer: Observer,
     ) -> Self {
         Self {
             state,
@@ -250,12 +275,28 @@ impl<F: Factory> Executor<F> {
             applied,
             secrets: secrets.map(Rc::from),
             claims: Claims::default(),
+            observer,
         }
     }
 
     #[must_use]
     pub fn factory(&self) -> &F {
         &self.factory
+    }
+
+    #[must_use]
+    pub fn observer(&self) -> &Observer {
+        &self.observer
+    }
+
+    #[must_use]
+    pub fn applied(&self) -> &Applied {
+        &self.applied
+    }
+
+    #[must_use]
+    pub fn state(&self) -> &Registry<F, Reader> {
+        &self.state
     }
 
     /// Runs `command`.
@@ -325,6 +366,12 @@ impl<F: Factory> Executor<F> {
                     let vm = vms.get(&key).ok_or_else(|| not_running(&key))?;
                     vm.resize(cpus, memory_mib * MIB).await?;
                 }
+                self.observer.event(
+                    "vm_resized",
+                    &key,
+                    "",
+                    format!("cpus {cpus}, memory {memory_mib} MiB"),
+                );
                 Ok(self.applied.edit::<F::BackendConfig>(&key, |_, mut spec| {
                     F::resize_spec(spec.reborrow().get_spec()?, cpus, memory_mib)
                 })?)
@@ -343,6 +390,9 @@ impl<F: Factory> Executor<F> {
                 let name = command.get_service()?.to_str()?;
                 let _claim = self.claims.claim(key.clone())?;
                 self.services(&key).await?.stop(name).await?;
+                self.observer.service_stopped(&key, name);
+                self.observer
+                    .event("service_stopped", &key, name, String::new());
                 self.with_vm(&key, |vm| vm.set_routes(name, Vec::new()))
                     .await;
                 Ok(self.applied.edit::<F::BackendConfig>(&key, |old, spec| {
@@ -382,9 +432,12 @@ impl<F: Factory> Executor<F> {
         let volumes = parsed.volumes();
         let mut paths = parsed.store_paths();
         paths.extend(service_paths(&services));
-        realise(&paths).await?;
+        let downloading = Instant::now();
+        let fetched = realise(&paths).await?;
+        let download_ms = millis(downloading);
         drop(paths);
 
+        let booting = Instant::now();
         let (created, ready) = self.factory.create_vm(parsed).await?;
         let (reply, booted) = oneshot::channel();
         self.tx
@@ -394,6 +447,8 @@ impl<F: Factory> Executor<F> {
         booted
             .await
             .map_err(|_| Failure::Failed(String::from("the supervisor is down")))??;
+        let boot_ms = millis(booting);
+        let readying = Instant::now();
         if !ready.wait(READY_TIMEOUT).await {
             self.delete(&key).await;
             return Err(Failure::Failed(format!(
@@ -401,6 +456,17 @@ impl<F: Factory> Executor<F> {
                 READY_TIMEOUT.as_secs()
             )));
         }
+        let ready_ms = millis(readying);
+        self.observer
+            .created(&key, Startup::new(download_ms, fetched, boot_ms, ready_ms));
+        self.observer.event(
+            "vm_created",
+            &key,
+            "",
+            format!(
+                "download {download_ms}ms ({fetched} paths fetched), boot {boot_ms}ms, ready {ready_ms}ms"
+            ),
+        );
         let up = async {
             let systemd = self.services(&key).await?;
             for (serial, mount) in volumes {
@@ -408,6 +474,7 @@ impl<F: Factory> Executor<F> {
             }
             for service in &services {
                 start(&systemd, service, &secrets, Action::Start).await?;
+                self.observer.service_started(&key, service.name());
             }
             Ok::<_, Failure>(())
         };
@@ -435,6 +502,7 @@ impl<F: Factory> Executor<F> {
         realise(&service_paths(std::slice::from_ref(&service))).await?;
         let systemd = self.services(&key).await?;
         start(&systemd, &service, &secrets, action).await?;
+        self.observer.service_started(&key, service.name());
         Ok(self
             .applied
             .edit::<F::BackendConfig>(&key, |old, spec| applied::put_service(old, spec, wire))?)
@@ -469,6 +537,8 @@ impl<F: Factory> Executor<F> {
             .await?
             .apply(&unit, Action::Reload)
             .await?;
+        self.observer
+            .event("service_reloaded", &key, name, format!("config {config}"));
         Ok(self.applied.edit::<F::BackendConfig>(&key, |_, spec| {
             applied::reload_service(spec, name, config, signal)
         })?)
@@ -495,6 +565,8 @@ impl<F: Factory> Executor<F> {
         if !self.with_vm(&key, |vm| vm.set_routes(name, routes)).await {
             return Err(not_running(&key));
         }
+        self.observer
+            .event("service_updated", &key, name, String::new());
         Ok(self.applied.edit::<F::BackendConfig>(&key, |old, spec| {
             applied::update_service(old, spec, name, &update)
         })?)
@@ -515,6 +587,8 @@ impl<F: Factory> Executor<F> {
 
     /// Deletes the VM `key`, if it runs.
     async fn delete(&self, key: &str) {
+        self.observer.forget(key);
+        self.observer.event("vm_deleted", key, "", String::new());
         let (reply, deleted) = oneshot::channel();
         if self
             .tx

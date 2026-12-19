@@ -7,7 +7,6 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::channel;
@@ -80,7 +79,7 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
     let listener = std::net::TcpListener::bind(addr)
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
         .map_err(|e| PublishError(format!("bind {addr}: {e}")))?;
-    let interval = Duration::from_millis(config.state_log_interval_millis().get());
+    let intervals = config.intervals();
     let (sender, receiver) = channel(CHANNEL);
     let messenger = NodeMessenger::from(sender);
     let deployments = match config.deployments() {
@@ -91,7 +90,8 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
         None => None,
     };
     let for_server = deployments.clone();
-    let mut node = Node::new(receiver, Vec::new(), declared).with_state_log_interval(interval);
+    let mut node =
+        Node::new(receiver, Vec::new(), declared).with_state_log_interval(intervals.state_log());
     let mut dispatched = None;
     if let Some(section) = config.deployments() {
         let (reconciler, commands) =
@@ -137,6 +137,10 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
                     tracing::error!(%error, "deployments not loaded");
                 }
                 let server: Server<capnp::any_pointer::Owned> = Server::new(messenger)
+                    .with_pull(
+                        intervals.metrics_pull(),
+                        metrics.as_ref().map(crate::metrics::MetricsConfig::finest_secs),
+                    )
                     .with_history(store)
                     .with_deployments(for_server)
                     .with_executor(dispatched);

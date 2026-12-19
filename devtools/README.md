@@ -71,11 +71,11 @@ Example: `devtools/examples/spec.json` publishes one VM, `example-a`, from `vm-i
 | Command | Does |
 |---|---|
 | `read` | Id, health, generation, VM count |
-| `list` | VMs: id, worker, status, IP, uptime, drifted, health, requests |
+| `list` | VMs: id, worker, status, IP, uptime, drifted, health, requests; then, from the worker's newest sample, each service (unit state, health and time to first pass, CPU, memory, IO, IP traffic, restarts, result, exit status, OOM kills, app metrics size) and each VM's TAP counters and startup timings |
 | `apply <deployment.json> --worker <id> [--vm <vm>.<env>.<project>]` | Send the worker each `createVm` the deployment file (`lib.deployment`) places on it, through `execute`; prints `created <key>` or the worker's error |
 | `delete <vm>.<env>.<project>` | `execute(deleteVm)`; its volumes are kept |
 | `pause <id>` · `resume <id>` | Act on one VM |
-| `logs <id> [--after <seq>] [--limit 500]` | The VM's journal, oldest first. `--limit` is the page size: the command reads every page |
+| `logs <id> [--after <seq>] [--limit 500] [--service <name>]` | The VM's journal, oldest first; `--service` keeps only its unit's lines. `--limit` is the page size: the command reads every page |
 | `curl <vm> <path> --config <worker.toml> [--proxy 127.0.0.1:8443] -- <curl args>` | GET through the worker's TLS proxy; mints the JWT from the config |
 
 ```sh
@@ -95,10 +95,10 @@ cargo run -p devtools -- worker curl <vm-id> / --config "$CFG" -- -sS -w '%{http
 
 | Command | Does |
 |---|---|
-| `status` | Generation, commit, convergence; workers; VMs |
+| `status` | Convergence; each scope's generation; workers with CPUs, CPU busy, load, memory, disk and uptime; VMs with IP, uptime, CPU and RSS; then the services (with the generation and revision their package came from) and the TAP and startup tables, from each worker's last pulled sample |
 | `publish <spec.json> --netrc <file> [--cache http://127.0.0.1:8081/public]` | Copy the VM images to the cache, then publish generation + 1 |
 | `generations [--limit 20]` | Published generations, newest first |
-| `events [--since 0] [--limit 100]` | Cluster events (`worker_seen`, `vm_started`, …), oldest first |
+| `events [--since 0] [--limit 100]` | Cluster events, oldest first: the control plane's (`worker_seen`, `vm_started`, `service_unhealthy`, …) and the workers' (`vm_created` with its timings, `service_restarted`, `health_failing`, …) |
 | `cache-token <name> [--netrc ~/.config/nix/netrc]` | Mint a cache write token and write it to the netrc. The token is not printed |
 
 `generations` and `events` need `[metrics]` in the control plane's config.

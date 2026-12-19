@@ -6,6 +6,11 @@
 //! - `events`: VM and worker changes seen between heartbeats.
 //! - `requests`: per tier, the worker proxy's counters per VM, summed over
 //!   paths.
+//! - `services`: per tier, each service's unit counters, with the generation
+//!   and revision its package resolves to.
+//!
+//! Columns added after a table was first made are in `COLUMNS`, added to an
+//! older file at open.
 
 use std::str::FromStr as _;
 
@@ -15,9 +20,9 @@ use sqlx::{Row as _, SqlitePool};
 use commands::history_capnp;
 
 use super::config::{MetricsConfig, Tier};
-use super::sample::{HostSample, VmSample};
+use super::sample::{HostSample, ServiceSample, VmSample};
 
-const SCHEMA: [&str; 8] = [
+const SCHEMA: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS samples (
         tier INTEGER NOT NULL,
         scope TEXT NOT NULL,
@@ -62,6 +67,36 @@ const SCHEMA: [&str; 8] = [
         server_errors INTEGER NOT NULL, latency_ms_sum INTEGER NOT NULL,
         PRIMARY KEY (tier, worker, vm, bucket)
     )",
+    "CREATE TABLE IF NOT EXISTS services (
+        tier INTEGER NOT NULL,
+        worker TEXT NOT NULL,
+        vm TEXT NOT NULL,
+        service TEXT NOT NULL,
+        bucket INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        generation INTEGER NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL,
+        cpu_ns INTEGER, memory_bytes INTEGER, memory_peak INTEGER,
+        io_read INTEGER, io_write INTEGER, ip_in_bytes INTEGER, ip_out_bytes INTEGER,
+        ip_in_packets INTEGER, ip_out_packets INTEGER, tasks INTEGER,
+        restarts INTEGER, result TEXT, exit_status INTEGER, oom_kills INTEGER,
+        PRIMARY KEY (tier, worker, vm, service, bucket)
+    )",
+];
+
+/// `(table, column definition)` added since the table was first made.
+const COLUMNS: [(&str, &str); 12] = [
+    ("samples", "cpu_busy REAL"),
+    ("samples", "disk_used INTEGER"),
+    ("samples", "disk_total INTEGER"),
+    ("samples", "host_uptime_s INTEGER"),
+    ("samples", "tap_rx_packets INTEGER"),
+    ("samples", "tap_rx_bytes INTEGER"),
+    ("samples", "tap_rx_dropped INTEGER"),
+    ("samples", "tap_rx_errors INTEGER"),
+    ("samples", "tap_tx_packets INTEGER"),
+    ("samples", "tap_tx_bytes INTEGER"),
+    ("samples", "tap_tx_dropped INTEGER"),
+    ("samples", "tap_tx_errors INTEGER"),
 ];
 
 /// Why the store failed.
@@ -277,6 +312,22 @@ impl Store {
                 .await
                 .map_err(store_error)?;
         }
+        for (table, column) in COLUMNS {
+            let name = column.split_whitespace().next().unwrap_or(column);
+            let present: Option<i64> =
+                sqlx::query_scalar("SELECT 1 FROM pragma_table_info(?) WHERE name = ?")
+                    .bind(table)
+                    .bind(name)
+                    .fetch_optional(&pool)
+                    .await
+                    .map_err(store_error)?;
+            if present.is_none() {
+                sqlx::query(&format!("ALTER TABLE {table} ADD COLUMN {column}"))
+                    .execute(&pool)
+                    .await
+                    .map_err(store_error)?;
+            }
+        }
         Ok(Self { pool, tiers })
     }
 
@@ -289,11 +340,13 @@ impl Store {
     pub async fn record_vm(&self, worker: &str, vm: &VmSample, now: i64) -> Result<(), StoreError> {
         for tier in &self.tiers {
             let bucket = now - now.rem_euclid(int(tier.resolution_secs()));
-            sqlx::query(
+            let mut query = sqlx::query(
                 "INSERT OR REPLACE INTO samples
                    (tier, scope, worker, vm, bucket, at, status, uptime_s, cpu_ms, rss_bytes,
-                    net_rx, net_tx, disk_read, disk_write)
-                 VALUES (?, 'vm', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    net_rx, net_tx, disk_read, disk_write,
+                    tap_rx_packets, tap_rx_bytes, tap_rx_dropped, tap_rx_errors,
+                    tap_tx_packets, tap_tx_bytes, tap_tx_dropped, tap_tx_errors)
+                 VALUES (?, 'vm', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(int(tier.resolution_secs()))
             .bind(worker)
@@ -307,10 +360,11 @@ impl Store {
             .bind(int(vm.net_rx()))
             .bind(int(vm.net_tx()))
             .bind(int(vm.disk_read()))
-            .bind(int(vm.disk_write()))
-            .execute(&self.pool)
-            .await
-            .map_err(store_error)?;
+            .bind(int(vm.disk_write()));
+            for counter in vm.tap().counters() {
+                query = query.bind(int(counter));
+            }
+            query.execute(&self.pool).await.map_err(store_error)?;
             if !vm.requests().is_empty() {
                 let totals = vm.request_totals();
                 sqlx::query(
@@ -336,6 +390,52 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps `service` on `worker` at `now` in every tier (the last sample
+    /// of a bucket wins).
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn record_service(
+        &self,
+        worker: &str,
+        service: &ServiceSample,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        for tier in &self.tiers {
+            let bucket = now - now.rem_euclid(int(tier.resolution_secs()));
+            let mut query = sqlx::query(
+                "INSERT OR REPLACE INTO services
+                   (tier, worker, vm, service, bucket, at, generation, revision, state,
+                    cpu_ns, memory_bytes, memory_peak, io_read, io_write, ip_in_bytes,
+                    ip_out_bytes, ip_in_packets, ip_out_packets, tasks,
+                    restarts, result, exit_status, oom_kills)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(int(tier.resolution_secs()))
+            .bind(worker)
+            .bind(service.vm())
+            .bind(service.name())
+            .bind(bucket)
+            .bind(now)
+            .bind(int(service.generation()))
+            .bind(service.revision())
+            .bind(service.state());
+            for counter in service.counters() {
+                query = query.bind(int(counter));
+            }
+            query
+                .bind(i64::from(service.restarts()))
+                .bind(service.result())
+                .bind(service.exit_status())
+                .bind(i64::from(service.oom_kills()))
+                .execute(&self.pool)
+                .await
+                .map_err(store_error)?;
+        }
+        Ok(())
+    }
+
     /// Keeps `worker`'s host at `now` in every tier.
     ///
     /// # Errors
@@ -351,8 +451,9 @@ impl Store {
             let bucket = now - now.rem_euclid(int(tier.resolution_secs()));
             sqlx::query(
                 "INSERT OR REPLACE INTO samples
-                   (tier, scope, worker, vm, bucket, at, mem_total, mem_available, load1, cpus)
-                 VALUES (?, 'host', ?, '', ?, ?, ?, ?, ?, ?)",
+                   (tier, scope, worker, vm, bucket, at, mem_total, mem_available, load1, cpus,
+                    cpu_busy, disk_used, disk_total, host_uptime_s)
+                 VALUES (?, 'host', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(int(tier.resolution_secs()))
             .bind(worker)
@@ -362,6 +463,10 @@ impl Store {
             .bind(int(host.mem_available()))
             .bind(f64::from(host.load1()))
             .bind(i64::from(host.cpus()))
+            .bind(f64::from(host.cpu_busy()))
+            .bind(int(host.disk_used()))
+            .bind(int(host.disk_total()))
+            .bind(int(host.uptime_s()))
             .execute(&self.pool)
             .await
             .map_err(store_error)?;
@@ -443,6 +548,13 @@ impl Store {
                 .map_err(store_error)?
                 .rows_affected();
             removed += sqlx::query("DELETE FROM requests WHERE tier = ? AND at < ?")
+                .bind(int(tier.resolution_secs()))
+                .bind(now - int(tier.keep_secs()))
+                .execute(&self.pool)
+                .await
+                .map_err(store_error)?
+                .rows_affected();
+            removed += sqlx::query("DELETE FROM services WHERE tier = ? AND at < ?")
                 .bind(int(tier.resolution_secs()))
                 .bind(now - int(tier.keep_secs()))
                 .execute(&self.pool)

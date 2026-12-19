@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T13 done. Next: T14. T17 (directory) can run at any time. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T14 done. Next: T15. T17 (directory) can run at any time. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -360,7 +360,12 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **devtools:** `worker list`, `cp status` and `cp events` show them.
 - **Done:** each metric and event is visible in devtools on the T16 run, with the resolved generation and revision.
 - **Verify:** `cargo test -p worker -p control_plane -p devtools`, plus a prober test (pass, fail, recover) against a local HTTP server.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** worker `observe/` (collector, buffer, prober, events) and `metrics.rs` readers; `[metrics]` and `[health]` in the worker config (Nix defaults 15 s, 30 s, 4 MiB; 10 s, 2 s, 3); `readLogs` service filter and `worker logs --service`; `PROCURATOR_HEALTH_*` parsing removed; control plane `pull.rs` every `metrics_pull_interval_millis` (Nix 15 s), generation and revision per service through the label index, `services` table and new `samples` columns (added to older files at open), `service_healthy`/`service_unhealthy`; `cp status` and `worker list` print services, TAP and startup; repohub insights match `service_unhealthy`/`service_healthy`.
+  - **Changed from the boundaries:** systemd events are derived by comparing each unit between samples, not from signals (no long-lived bus connection per VM); a crash and restart within one interval shows as `service_restarted` + `service_crashed`. `vm_replaced` is not a worker event: the worker sees a replace as `vm_deleted` then `vm_created`. The tier warning is at `register` (the collect interval is known then), not at startup. Extra events: `vm_created` (with timings), `vm_deleted`, `service_stopped`.
+  - **Not done:** per-VM pressure (VMs share the worker cgroup) and balloon figures (virtio-mem, no balloon); no history read call for the `services` table (`getVmSeries` covers VMs).
+  - **Checked:** `cargo clippy --workspace --all-targets -D warnings` clean; tests pass (worker 66 + 2 ignored, control_plane 22, deployment 44, repohub 18 + 2, the rest unchanged); `nix build .#worker .#control_plane .#devtools`. Existing tests adapted to the buffer (`metrics(since)` answers nothing collected) and to history through pulled samples.
+  - **Not verified:** the prober, collector, systemd counters and every metric and event in devtools on a real VM (the done check), which needs the T16 run. No prober test was written (rule: ask first); proposed: a local HTTP server answering 200, then 500 three times, then 200, checking passing → retrying → failing → passing and one `health_failing` and two `health_passing` events, plus the first-pass time.
 
 ### T15: devtools
 - **Boundaries:**

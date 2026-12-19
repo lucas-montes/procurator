@@ -1,8 +1,8 @@
 //! The worker's end of a VM's guest channel. The guest agent
 //! (`nix/lib/vm/guest-agent.nix`) connects to the host over vsock;
 //! cloud-hypervisor turns that into a connection to the Unix socket
-//! `<vsock socket>_<port>`, where this listens. Each line is a journal entry:
-//! kept as the VM's logs, and read for health check results.
+//! `<vsock socket>_<port>`, where this listens. Each line is a journal entry,
+//! kept as the VM's logs.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,7 +12,6 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::task::{AbortHandle, JoinSet};
 use tracing::{debug, warn};
 
-use super::health::ServiceHealth;
 use super::journal;
 use super::logs::{LogBuffer, LogPage};
 
@@ -24,25 +23,6 @@ const MAX_LINE: usize = 64 * 1024;
 #[derive(Debug)]
 struct GuestState {
     logs: LogBuffer,
-    /// The last result per service.
-    health: Vec<ServiceHealth>,
-}
-
-impl GuestState {
-    fn keep(&mut self, line: journal::Line) {
-        let (entry, health) = line.into_parts();
-        if let Some(health) = health {
-            match self
-                .health
-                .iter_mut()
-                .find(|kept| kept.service() == health.service())
-            {
-                Some(kept) => *kept = health,
-                None => self.health.push(health),
-            }
-        }
-        self.logs.push(entry);
-    }
 }
 
 /// One VM's channel, for as long as the handle lives.
@@ -79,21 +59,20 @@ impl GuestChannel {
         let listener = UnixListener::bind(&path)?;
         let state = Arc::new(Mutex::new(GuestState {
             logs: LogBuffer::new(log_bytes),
-            health: Vec::new(),
         }));
         let task = tokio::spawn(accept(listener, Arc::clone(&state))).abort_handle();
         Ok(Self { state, task })
     }
 
-    /// Each checked service's last result.
-    #[must_use]
-    pub fn health(&self) -> Vec<ServiceHealth> {
-        lock(&self.state).health.clone()
-    }
-
     /// Hands `read` up to `limit` entries after `after`.
-    pub fn with_logs<R>(&self, after: u64, limit: usize, read: impl FnOnce(LogPage<'_>) -> R) -> R {
-        read(lock(&self.state).logs.page(after, limit))
+    pub fn with_logs<R>(
+        &self,
+        after: u64,
+        limit: usize,
+        service: Option<&str>,
+        read: impl FnOnce(LogPage<'_>) -> R,
+    ) -> R {
+        read(lock(&self.state).logs.page_of(after, limit, service))
     }
 }
 
@@ -138,7 +117,7 @@ async fn read(stream: UnixStream, state: Arc<Mutex<GuestState>>) {
             return;
         }
         if let Some(parsed) = journal::parse(&line) {
-            lock(&state).keep(parsed);
+            lock(&state).logs.push(parsed);
         }
     }
 }
@@ -168,7 +147,7 @@ mod tests {
     use super::{GUEST_PORT, GuestChannel};
 
     #[tokio::test]
-    async fn keeps_lines_and_health_from_the_guest() {
+    async fn keeps_lines_from_the_guest() {
         let dir = std::env::temp_dir().join(format!("pcr-guest-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let vsock = dir.join("vsock.sock");
@@ -182,9 +161,7 @@ mod tests {
                 concat!(
                     r#"{"_SYSTEMD_UNIT":"pcr-api.service","MESSAGE":"started"}"#,
                     "\n",
-                    r#"{"SYSLOG_IDENTIFIER":"procurator-health","MESSAGE":"health api passing: ok","PROCURATOR_HEALTH_SERVICE":"api","PROCURATOR_HEALTH_STATUS":"passing","PROCURATOR_HEALTH_FAILURES":"0"}"#,
-                    "\n",
-                    r#"{"SYSLOG_IDENTIFIER":"procurator-health","MESSAGE":"health api retrying","PROCURATOR_HEALTH_SERVICE":"api","PROCURATOR_HEALTH_STATUS":"retrying","PROCURATOR_HEALTH_FAILURES":"1"}"#,
+                    r#"{"_SYSTEMD_UNIT":"pcr-api.service","MESSAGE":"listening"}"#,
                     "\n",
                 )
                 .as_bytes(),
@@ -193,26 +170,20 @@ mod tests {
             .unwrap();
         guest.shutdown().await.unwrap();
 
-        let mut health = Vec::new();
+        let mut messages: Vec<String> = Vec::new();
         for _ in 0..100 {
-            health = channel.health();
-            if health.first().is_some_and(|h| h.failures() == 1) {
+            messages = channel.with_logs(0, 10, None, |page| {
+                page.entries()
+                    .iter()
+                    .map(|(_, entry)| entry.message().to_owned())
+                    .collect()
+            });
+            if messages.len() == 2 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-        assert_eq!(health.len(), 1);
-        assert_eq!(health[0].status(), "retrying");
-        let messages: Vec<String> = channel.with_logs(0, 10, |page| {
-            page.entries()
-                .iter()
-                .map(|(_, entry)| entry.message().to_owned())
-                .collect()
-        });
-        assert_eq!(
-            messages,
-            ["started", "health api passing: ok", "health api retrying"]
-        );
+        assert_eq!(messages, ["started", "listening"]);
         drop(channel);
         let _ = std::fs::remove_dir_all(dir);
     }

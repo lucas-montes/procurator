@@ -32,11 +32,14 @@ sequenceDiagram
   W->>C: register(registration, Worker capability)
   loop every heartbeat interval
     W->>C: heartbeat(VMs by id and state, inventory version)
-    C->>W: metrics(since)
     opt inventory version changed
       C->>W: inventory()
     end
     C-->>W: ok
+  end
+  loop every metrics pull interval
+    C->>W: metrics(since)
+    W-->>C: samples since, events, next
   end
   Note over C: liveness, getClusterStatus, history
 ```

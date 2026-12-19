@@ -5,7 +5,7 @@ use service_runtime::{RuntimeError, Systemd};
 use tokio::sync::watch;
 
 use super::{Error, supervisor::CreateCommand};
-use crate::guest::{EndpointStats, LogPage, ServiceHealth};
+use crate::guest::{EndpointStats, LogPage};
 use crate::ingress::IngressRoute;
 
 /// Creates VMs on one backend (cloud-hypervisor in production, a fake in tests).
@@ -300,16 +300,17 @@ where
     /// Resume a previously paused VM.
     fn resume(&self) -> impl Future<Output = Result<(), HandleError>> + Send;
 
-    /// Each checked service's last health result, from the guest channel.
-    /// Backends without one keep the default (none).
-    fn service_health(&self) -> Vec<ServiceHealth> {
-        Vec::new()
-    }
-
-    /// Hands `read` up to `limit` journal entries after `after`. Backends
-    /// without a guest channel keep the default (none).
-    fn with_logs<R>(&self, after: u64, limit: usize, read: impl FnOnce(LogPage<'_>) -> R) -> R {
-        let _ = limit;
+    /// Hands `read` up to `limit` journal entries after `after`, only of
+    /// `service` when given. Backends without a guest channel keep the
+    /// default (none).
+    fn with_logs<R>(
+        &self,
+        after: u64,
+        limit: usize,
+        service: Option<&str>,
+        read: impl FnOnce(LogPage<'_>) -> R,
+    ) -> R {
+        let _ = (limit, service);
         read(LogPage::empty(after))
     }
 

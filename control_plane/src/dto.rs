@@ -13,7 +13,7 @@ use tokio::sync::{
 };
 
 use super::{
-    metrics::{HostSample, VmSample},
+    metrics::{HostSample, Measured, VmSample},
     reconcile::Outcome,
     registry::{DeclaredWorker, WorkerId},
     store::VmKey,
@@ -31,6 +31,10 @@ pub struct ObservedReport {
     vms: Vec<VmSample>,
     /// The worker's host.
     host: HostSample,
+    /// The last sample pulled from the worker, serialized, with each
+    /// service's generation and revision: what `cp status` copies its
+    /// services, TAP and startup from.
+    latest: Option<Vec<u8>>,
 }
 
 impl ObservedReport {
@@ -43,7 +47,54 @@ impl ObservedReport {
             healthy,
             vms: Vec::new(),
             host: HostSample::default(),
+            latest: None,
         }
+    }
+
+    /// This heartbeat's report with what was measured before it: the
+    /// counters of each VM still running, the host and the last sample.
+    #[must_use]
+    pub fn carry(mut self, previous: Self) -> Self {
+        let mut measured = previous.vms;
+        self.vms = self
+            .vms
+            .into_iter()
+            .map(
+                |vm| match measured.iter().position(|old| old.key() == vm.key()) {
+                    Some(index) => vm.with_measured(measured.swap_remove(index)),
+                    None => vm,
+                },
+            )
+            .collect();
+        self.host = previous.host;
+        self.latest = previous.latest;
+        self
+    }
+
+    /// The same report with `measured`, the newest sample pulled, and its
+    /// serialized form `latest`.
+    #[must_use]
+    pub fn measured(mut self, measured: Vec<VmSample>, host: HostSample, latest: Vec<u8>) -> Self {
+        let mut measured = measured;
+        self.vms = self
+            .vms
+            .into_iter()
+            .map(
+                |vm| match measured.iter().position(|new| new.key() == vm.key()) {
+                    Some(index) => vm.with_measured(measured.swap_remove(index)),
+                    None => vm,
+                },
+            )
+            .collect();
+        self.host = host;
+        self.latest = Some(latest);
+        self
+    }
+
+    /// The last sample pulled, serialized.
+    #[must_use]
+    pub fn latest(&self) -> Option<&[u8]> {
+        self.latest.as_deref()
     }
 
     /// The same report with what the worker measured.
@@ -350,6 +401,16 @@ pub enum NodeEvent {
         /// The registration message.
         registration: Vec<u8>,
     },
+    /// Samples pulled from a worker's `metrics(since)`, oldest first, and
+    /// the newest serialized.
+    Measured {
+        /// The worker pulled.
+        worker_id: WorkerId,
+        /// Each sample, mapped.
+        samples: Vec<Measured>,
+        /// The newest sample as a `MetricsSample` message.
+        latest: Vec<u8>,
+    },
     /// A worker's runtime status: its `Common.Heartbeat`, already read by
     /// `deployment::Status::read`, as one serialized message, and the same
     /// heartbeat mapped with what was pulled back, for liveness and history.
@@ -388,7 +449,7 @@ pub enum NodeReply {
     /// Cluster-wide snapshot.
     Cluster(ClusterSnapshot),
     /// One worker's view, or `None` when undeclared.
-    Worker(Option<WorkerStatusView>),
+    Worker(Option<Box<WorkerStatusView>>),
     /// The declared inventory was replaced.
     Declared,
     /// A registration or heartbeat was kept.

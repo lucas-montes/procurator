@@ -1,7 +1,8 @@
 use std::{
     net::SocketAddr,
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -25,7 +26,62 @@ pub struct Config<F: Factory> {
     /// A TOML table of `name = "value"`: the secrets services get as
     /// credentials. None: services get none.
     secrets_file: Option<PathBuf>,
+    metrics: MetricsConfig,
+    health: HealthConfig,
     vmm: F::Config,
+}
+
+/// `[metrics]`: how often the worker samples and how much it keeps for the
+/// control plane to pull.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// How often host, VM and service metrics are sampled.
+    collect_interval_millis: NonZeroU64,
+    /// How often an app's `/metrics` page is read, at most.
+    app_scrape_interval_millis: NonZeroU64,
+    /// Bytes of samples kept for `metrics(since)`; the oldest go first.
+    buffer_bytes: usize,
+}
+
+impl MetricsConfig {
+    #[must_use]
+    pub fn collect_interval(&self) -> Duration {
+        Duration::from_millis(self.collect_interval_millis.get())
+    }
+    #[must_use]
+    pub fn app_scrape_interval(&self) -> Duration {
+        Duration::from_millis(self.app_scrape_interval_millis.get())
+    }
+    #[must_use]
+    pub fn buffer_bytes(&self) -> usize {
+        self.buffer_bytes
+    }
+}
+
+/// `[health]`: the prober of the services' health endpoints.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HealthConfig {
+    interval_millis: NonZeroU64,
+    timeout_millis: NonZeroU64,
+    /// Failed checks in a row before a service is failing.
+    retries: NonZeroU32,
+}
+
+impl HealthConfig {
+    #[must_use]
+    pub fn interval(&self) -> Duration {
+        Duration::from_millis(self.interval_millis.get())
+    }
+    #[must_use]
+    pub fn timeout(&self) -> Duration {
+        Duration::from_millis(self.timeout_millis.get())
+    }
+    #[must_use]
+    pub fn retries(&self) -> u32 {
+        self.retries.get()
+    }
 }
 
 /// Where the app ingress listens and the domain its hosts end in.
@@ -69,6 +125,14 @@ impl<F: Factory> Config<F> {
     #[must_use]
     pub fn health_tick_millis(&self) -> NonZeroU64 {
         self.health_tick_millis
+    }
+    #[must_use]
+    pub fn metrics(&self) -> MetricsConfig {
+        self.metrics
+    }
+    #[must_use]
+    pub fn health(&self) -> HealthConfig {
+        self.health
     }
     /// Moves out the secrets file, if any.
     pub fn take_secrets_file(&mut self) -> Option<PathBuf> {
@@ -219,6 +283,16 @@ health_tick_millis = 1000
 heartbeat_interval_millis = 7000
 {extra}
 
+[health]
+interval_millis = 10000
+retries = 3
+timeout_millis = 2000
+
+[metrics]
+app_scrape_interval_millis = 30000
+buffer_bytes = 4194304
+collect_interval_millis = 15000
+
 [proxy]
 public_listen_addr = "0.0.0.0:8443"
 tls_cert_path = "/tmp/cert.pem"
@@ -338,6 +412,16 @@ worker_id = "worker-1"
 [ingress]
 domain = "apps.local"
 listen_addr = "0.0.0.0:18100"
+
+[health]
+interval_millis = 10000
+retries = 3
+timeout_millis = 2000
+
+[metrics]
+app_scrape_interval_millis = 30000
+buffer_bytes = 4194304
+collect_interval_millis = 15000
 
 [proxy]
 base_domain = "vm.example.test"

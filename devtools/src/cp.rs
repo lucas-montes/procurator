@@ -102,28 +102,54 @@ async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<
         ]);
     }
     deployments.print(json)?;
-    let mut workers = Table::new(&["id", "healthy", "running_vms", "up_to_date"]);
+    let mut workers = Table::new(&[
+        "id",
+        "healthy",
+        "running_vms",
+        "up_to_date",
+        "cpus",
+        "cpu_busy",
+        "load1",
+        "mem_available",
+        "disk_used",
+        "disk_total",
+        "uptime_s",
+    ]);
     for worker in status.get_workers()? {
+        let host = worker.get_metrics()?;
         workers.row(vec![
             rpc::text(worker.get_id()?)?,
             worker.get_healthy().to_string(),
             worker.get_running_vms().to_string(),
             worker.get_up_to_date().to_string(),
+            host.get_cpus().to_string(),
+            format!("{:.2}", host.get_cpu_busy()),
+            format!("{:.2}", host.get_load1()),
+            host.get_mem_available().to_string(),
+            host.get_disk_usage().to_string(),
+            host.get_disk_total().to_string(),
+            host.get_uptime().to_string(),
         ]);
     }
     workers.print(json)?;
-    let mut vms = Table::new(&["id", "worker", "status", "desired", "observed", "drifted"]);
+    let mut vms = Table::new(&[
+        "id", "worker", "status", "ip", "uptime_s", "cpu_ms", "rss", "drifted",
+    ]);
     for vm in status.get_vms()? {
+        let metrics = vm.get_metrics()?;
         vms.row(vec![
             rpc::text(vm.get_id()?)?,
             rpc::text(vm.get_worker_id()?)?,
             rpc::text(vm.get_status()?)?,
-            rpc::text(vm.get_desired_hash()?)?,
-            rpc::text(vm.get_observed_hash()?)?,
+            rpc::text(vm.get_ip()?)?,
+            vm.get_uptime().to_string(),
+            metrics.get_cpu_ms().to_string(),
+            metrics.get_memory_usage().to_string(),
             vm.get_drifted().to_string(),
         ]);
     }
-    vms.print(json)
+    vms.print(json)?;
+    crate::measured::print(status.get_vms()?, json)
 }
 
 async fn publish(client: master::Client<vm_config::Owned>, args: PublishArgs) -> Result<(), Error> {

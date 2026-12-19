@@ -52,6 +52,8 @@ struct WorkerMetrics {
   memAvailable @5 :UInt64;
   load1 @6 :Float32;                # One-minute load average
   cpus @7 :UInt32;                  # Online CPUs
+  cpuBusy @8 :Float32;              # Fraction of CPU time busy since the last sample
+  diskTotal @9 :UInt64;             # Bytes of the state dir's filesystem; diskUsage: used
 }
 
 struct WorkerStatus {
@@ -76,6 +78,9 @@ struct VmStatus {
   desired @9 :Bool;                 # Does the active generation want it here?
   health @10 :List(ServiceHealth);
   requests @11 :List(EndpointStats);
+  services @12 :List(ServiceSample);
+  tap @13 :TapCounters;
+  startup @14 :Startup;
 }
 
 struct Generation {
@@ -110,8 +115,7 @@ struct DeploymentStatus {
   vms @5 :UInt32;
 }
 
-# One service's health check, run inside the guest (nix/lib/system/vm.nix)
-# and reported over the guest channel.
+# One service's health check, by the worker's prober (`[health]` in its config).
 struct ServiceHealth {
   service @0 :Text;
   status @1 :Text;                  # "passing", "retrying" (failed fewer
@@ -119,6 +123,7 @@ struct ServiceHealth {
   failures @2 :UInt32;              # Consecutive failed checks
   checkedAt @3 :Int64;              # Unix seconds, the guest's clock
   output @4 :Text;                  # The check's last output (truncated)
+  firstPassMs @5 :UInt64;           # From the service's start to its first pass; 0: none yet
 }
 
 # Requests the worker's proxy forwarded to one VM path, cumulative since
@@ -249,6 +254,7 @@ struct Registration {
   workerId @0 :Text;
   capacity @1 :Capacity;            # the host
   ceiling @2 :Capacity;             # the most one VM can grow to live
+  collectIntervalMs @3 :UInt64;     # how often it samples metrics
 }
 
 struct Capacity {
@@ -313,6 +319,7 @@ struct MetricsSample {
   at @1 :Int64;                     # Unix seconds
   host @2 :WorkerMetrics;
   vms @3 :List(VmSample);
+  events @4 :List(WorkerEvent);    # what happened since the previous sample
 }
 
 struct VmSample {
@@ -322,4 +329,67 @@ struct VmSample {
   health @3 :List(ServiceHealth);
   requests @4 :List(EndpointStats);
   uptime @5 :UInt64;                # Seconds since the VM started
+  tap @6 :TapCounters;
+  startup @7 :Startup;
+  services @8 :List(ServiceSample);
+}
+
+# The VM's TAP as the host sees it, cumulative (/sys/class/net/<tap>/statistics):
+# rx is what the VM sent, tx what it received.
+struct TapCounters {
+  rxPackets @0 :UInt64;
+  rxBytes @1 :UInt64;
+  rxDropped @2 :UInt64;
+  rxErrors @3 :UInt64;
+  txPackets @4 :UInt64;
+  txBytes @5 :UInt64;
+  txDropped @6 :UInt64;
+  txErrors @7 :UInt64;
+}
+
+# How long the VM's last createVm took, by phase.
+struct Startup {
+  downloadMs @0 :UInt64;            # realising its store paths
+  fetchedPaths @1 :UInt32;          # how many were missing; 0: all local
+  bootMs @2 :UInt64;                # creation and boot, to the boot call returning
+  readyMs @3 :UInt64;               # from boot to the guest's READY=1
+}
+
+# One service of a VM, from its unit in the guest's systemd. Counters are
+# cumulative since the unit started; the reader derives rates.
+struct ServiceSample {
+  name @0 :Text;
+  package @1 :Text;                 # store path: with config, resolves generation and revision
+  config @2 :Text;                  # store path; empty: none
+  state @3 :UnitState;
+  cpuNs @4 :UInt64;
+  memoryBytes @5 :UInt64;
+  memoryPeak @6 :UInt64;
+  ioReadBytes @7 :UInt64;
+  ioWriteBytes @8 :UInt64;
+  ipIngressBytes @9 :UInt64;
+  ipEgressBytes @10 :UInt64;
+  ipIngressPackets @11 :UInt64;
+  ipEgressPackets @12 :UInt64;
+  tasks @13 :UInt64;
+  restarts @14 :UInt32;
+  result @15 :Text;                 # systemd's Result: success, exit-code, oom-kill, …
+  exitStatus @16 :Int32;            # the main process's last exit status
+  oomKills @17 :UInt32;             # seen by this worker since the VM was created
+  appMetrics @18 :Text;             # the app's last /metrics page (truncated); empty: none
+  # Filled by the control plane from its label index; workers leave them empty.
+  generation @19 :UInt64;          # 0: no kept generation names the package
+  revision @20 :Text;
+}
+
+# Something that happened on a worker.
+struct WorkerEvent {
+  at @0 :Int64;                     # Unix seconds
+  kind @1 :Text;                    # service_started, service_crashed, service_restarted,
+                                    # service_oom_killed, service_reloaded, service_updated,
+                                    # vm_resized, vm_created, vm_deleted, service_stopped,
+                                    # health_passing, health_failing
+  vm @2 :Text;                      # the VM's key
+  service @3 :Text;                 # empty: the VM itself
+  detail @4 :Text;
 }

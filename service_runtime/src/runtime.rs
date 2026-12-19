@@ -145,7 +145,7 @@ impl UnitStatus {
 /// systemd's accounting for one unit (`DefaultIPAccounting`,
 /// `DefaultMemoryAccounting` and `DefaultIOAccounting` on). A counter
 /// systemd does not track reads as `None`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UnitMetrics {
     cpu_nsec: Option<u64>,
     memory_bytes: Option<u64>,
@@ -156,6 +156,12 @@ pub struct UnitMetrics {
     io_write_bytes: Option<u64>,
     tasks: Option<u64>,
     restarts: u32,
+    ip_ingress_packets: Option<u64>,
+    ip_egress_packets: Option<u64>,
+    /// systemd's `Result`: `success`, `exit-code`, `signal`, `oom-kill`, …
+    result: String,
+    /// The main process's last exit status.
+    exit_status: i32,
 }
 
 impl UnitMetrics {
@@ -184,7 +190,49 @@ impl UnitMetrics {
             io_write_bytes: tracked(io_write_bytes),
             tasks: tracked(tasks),
             restarts,
+            ip_ingress_packets: None,
+            ip_egress_packets: None,
+            result: String::new(),
+            exit_status: 0,
         }
+    }
+
+    /// Adds the IP packet counters (`u64::MAX`: not tracked) and how the
+    /// main process last ended.
+    #[must_use]
+    pub fn with_outcome(
+        mut self,
+        ip_ingress_packets: u64,
+        ip_egress_packets: u64,
+        result: String,
+        exit_status: i32,
+    ) -> Self {
+        let tracked = |value: u64| (value != u64::MAX).then_some(value);
+        self.ip_ingress_packets = tracked(ip_ingress_packets);
+        self.ip_egress_packets = tracked(ip_egress_packets);
+        self.result = result;
+        self.exit_status = exit_status;
+        self
+    }
+
+    #[must_use]
+    pub fn ip_ingress_packets(&self) -> Option<u64> {
+        self.ip_ingress_packets
+    }
+
+    #[must_use]
+    pub fn ip_egress_packets(&self) -> Option<u64> {
+        self.ip_egress_packets
+    }
+
+    #[must_use]
+    pub fn result(&self) -> &str {
+        &self.result
+    }
+
+    #[must_use]
+    pub fn exit_status(&self) -> i32 {
+        self.exit_status
     }
 
     #[must_use]

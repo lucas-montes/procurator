@@ -122,10 +122,20 @@ impl LogBuffer {
         }
     }
 
-    /// Up to `limit` entries after `after`, oldest first. A seq this buffer
-    /// never gave (from before a worker restart) reads from the oldest kept.
+    /// Up to `limit` entries after `after`, oldest first.
+    #[cfg(test)]
     #[must_use]
     pub fn page(&self, after: u64, limit: usize) -> LogPage<'_> {
+        self.page_of(after, limit, None)
+    }
+
+    /// Up to `limit` entries after `after`, oldest first, only from the unit
+    /// `<service>.service` when `service` is given. A seq this buffer never
+    /// gave (from before a worker restart) reads from the oldest kept. When
+    /// fewer than `limit` match, `next` is the newest seq: the lines skipped
+    /// are not read again.
+    #[must_use]
+    pub fn page_of(&self, after: u64, limit: usize, service: Option<&str>) -> LogPage<'_> {
         let oldest = self.entries.front().map_or(self.next, |(seq, _)| *seq);
         let (after, restarted) = if after >= self.next {
             (0, true)
@@ -137,13 +147,18 @@ impl LogBuffer {
             .entries
             .iter()
             .skip(start)
+            .filter(|(_, entry)| {
+                service.is_none_or(|service| entry.unit().strip_suffix(".service") == Some(service))
+            })
             .take(limit)
             .map(|(seq, entry)| (*seq, entry))
             .collect();
+        let newest = self.next - 1;
         LogPage {
-            next: entries
-                .last()
-                .map_or(after.max(oldest - 1), |(seq, _)| *seq),
+            next: match entries.last() {
+                Some((seq, _)) if entries.len() == limit => *seq,
+                _ => newest,
+            },
             dropped: restarted || after + 1 < oldest,
             entries,
         }

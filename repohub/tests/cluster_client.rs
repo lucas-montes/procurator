@@ -21,7 +21,7 @@ async fn reads_status_and_history_over_capnp() {
         addr.port()
     ));
     let config: control_plane::config::Config = toml::from_str(&format!(
-        "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\n\n[metrics]\ndatabase = \"{}\"\n\
+        "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\n\n[metrics]\ndatabase = \"{}\"\n\
          [[metrics.retention]]\nresolution_secs = 60\nkeep_secs = 600\n\n\
          [[workers]]\nid = \"w1\"\nlabels = []\n",
         database.display()

@@ -5,6 +5,7 @@
 
 mod cp;
 mod error;
+mod measured;
 mod output;
 mod rpc;
 mod worker;

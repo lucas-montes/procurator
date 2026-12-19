@@ -58,7 +58,8 @@ impl<T: capnp::traits::Owned + Unpin + 'static> PushClient for master::Client<T>
 const MIB: u64 = 1024 * 1024;
 
 /// Registers `worker_id` with `capability`, the host's capacity and how
-/// far a VM may grow live here (`vmm.hotplug_*`).
+/// far a VM may grow live here (`vmm.hotplug_*`) and how often it samples
+/// metrics (`metrics.collect_interval`).
 ///
 /// # Errors
 /// [`PushError::Rejected`] when the control plane refuses the worker,
@@ -69,6 +70,7 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     capability: worker::Client<T>,
     host: &HostStats,
     ceiling: Ceiling,
+    collect_interval: std::time::Duration,
 ) -> Result<(), PushError> {
     let mut request = master.register_request();
     let mut registration = request.get().init_registration();
@@ -76,6 +78,8 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     let mut capacity = registration.reborrow().init_capacity();
     capacity.set_cpus(u32::try_from(host.cpus()).unwrap_or(u32::MAX));
     capacity.set_memory_mi_b(host.mem_total() / MIB);
+    registration
+        .set_collect_interval_ms(u64::try_from(collect_interval.as_millis()).unwrap_or(u64::MAX));
     let mut room = registration.init_ceiling();
     room.set_cpus(ceiling.cpus());
     room.set_memory_mi_b(ceiling.memory_mib());
@@ -203,7 +207,7 @@ mod tests {
             .and_then(|listener| listener.local_addr())
             .expect("free port");
         let config: control_plane::config::Config = toml::from_str(&format!(
-            "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\n\n[[workers]]\nid = \"w1\"\nlabels = []\n"
+            "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\n\n[[workers]]\nid = \"w1\"\nlabels = []\n"
         ))
         .expect("config");
         control_plane::start(&config).expect("control plane starts");
@@ -256,6 +260,7 @@ mod tests {
                     capnp_rpc::new_client(server),
                     &metrics::host().await,
                     crate::vmm::Ceiling::new(4, 4096),
+                    std::time::Duration::from_secs(15),
                 )
                 .await
                 .expect("w1 registers");
@@ -281,13 +286,10 @@ mod tests {
                 request.get().set_since(7);
                 let response = request.send().promise.await.expect("metrics");
                 let batch = response.get().unwrap().get_batch().unwrap();
-                assert_eq!(batch.get_next(), 8);
-                let samples = batch.get_samples().unwrap();
-                assert_eq!(samples.len(), 1, "one sample, taken now");
-                assert_eq!(samples.get(0).get_seq(), 8);
-                let vms = samples.get(0).get_vms().unwrap();
-                assert_eq!(vms.len(), 1);
-                assert_eq!(vms.get(0).get_id().unwrap(), "vm-a");
+                // Nothing collected yet, and seq 7 was never given.
+                assert_eq!(batch.get_next(), 0);
+                assert!(batch.get_dropped());
+                assert_eq!(batch.get_samples().unwrap().len(), 0);
 
                 let mut request = capability.execute_request();
                 let mut stop = request.get().init_command().init_stop_service();

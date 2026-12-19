@@ -19,6 +19,9 @@ let
     hostname = config.networking.hostName;
     workers = [ ];
     state_log_interval_millis = 10000;
+    # Pulls each worker's samples (metrics(since)): what cp status shows and
+    # the history keeps. No finer than the workers' collect interval.
+    metrics_pull_interval_millis = 15000;
     deployments = {
       profiles_dir = "/var/lib/procurator-control-plane/profiles";
       retention = 10;

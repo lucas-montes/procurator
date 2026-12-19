@@ -7,6 +7,23 @@
   health_tick_millis = 1000;
   heartbeat_interval_millis = 5000;
 
+  # Sampled every collect interval and kept (oldest dropped first) until the
+  # control plane pulls `metrics(since)`; app /metrics pages at most every
+  # app_scrape interval. 4 MiB is about an hour of a few VMs.
+  metrics = {
+    collect_interval_millis = 15000;
+    app_scrape_interval_millis = 30000;
+    buffer_bytes = 4194304;
+  };
+
+  # The prober of each service's declared health endpoint: failing after
+  # `retries` failed checks in a row.
+  health = {
+    interval_millis = 10000;
+    timeout_millis = 2000;
+    retries = 3;
+  };
+
   proxy = {
     public_listen_addr = "0.0.0.0:8443";
     tls_cert_path = "${stateDir}/tls/server.crt";

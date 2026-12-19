@@ -353,6 +353,12 @@ impl ServiceRuntime for Systemd {
             service.io_write_bytes().await?,
             service.tasks_current().await?,
             service.n_restarts().await?,
+        )
+        .with_outcome(
+            service.ip_ingress_packets().await?,
+            service.ip_egress_packets().await?,
+            service.result().await?,
+            service.exec_main_status().await?,
         ))
     }
 

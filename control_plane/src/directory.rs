@@ -5,7 +5,8 @@
 //! A session lives as long as its connection: a worker that registers again
 //! replaces it, and a closed connection drops the sessions it registered.
 //! It also keeps the worker's last pulled `inventory`, pulled again only
-//! when a heartbeat shows another inventory version.
+//! when a heartbeat shows another inventory version, and where the next
+//! `metrics(since)` pull starts.
 //!
 //! The capability type is fixed to `any_pointer::Owned`: the generated
 //! `get_worker_results` setter is branded that way regardless of the
@@ -42,6 +43,30 @@ struct Session {
     client: WorkerClient<capnp::any_pointer::Owned>,
     /// The last inventory pulled; none until the first pull.
     inventory: Option<Inventory>,
+    /// The `since` of the next metrics pull: 0 pulls all the worker keeps.
+    since: u64,
+}
+
+/// One session to pull metrics from.
+pub struct Pull {
+    worker: WorkerId,
+    connection: Connection,
+    client: WorkerClient<capnp::any_pointer::Owned>,
+    since: u64,
+}
+
+impl Pull {
+    pub fn worker(&self) -> &WorkerId {
+        &self.worker
+    }
+
+    pub fn client(&self) -> &WorkerClient<capnp::any_pointer::Owned> {
+        &self.client
+    }
+
+    pub fn since(&self) -> u64 {
+        self.since
+    }
 }
 
 /// What a worker's `inventory` answered, kept for its IPs.
@@ -73,6 +98,7 @@ impl Sessions {
             connection,
             client,
             inventory: None,
+            since: 0,
         });
     }
 
@@ -125,6 +151,31 @@ impl Sessions {
             .find(|session| &session.worker == worker)
         {
             session.inventory = Some(inventory);
+        }
+    }
+
+    /// Every session, to pull metrics from.
+    pub fn pulls(&self) -> Vec<Pull> {
+        self.sessions
+            .borrow()
+            .iter()
+            .map(|session| Pull {
+                worker: session.worker.clone(),
+                connection: session.connection,
+                client: session.client.clone(),
+                since: session.since,
+            })
+            .collect()
+    }
+
+    /// `pull` read up to `next`; ignored when its session was replaced.
+    pub fn pulled(&self, pull: &Pull, next: u64) {
+        if let Some(session) =
+            self.sessions.borrow_mut().iter_mut().find(|session| {
+                session.worker == pull.worker && session.connection == pull.connection
+            })
+        {
+            session.since = next;
         }
     }
 

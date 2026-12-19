@@ -93,6 +93,7 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
     ) -> capnp::capability::Promise<(), capnp::Error> {
         let state = self.state.clone();
         let worker_id = self.listen_addr.to_string();
+        let observer = self.executor.observer().clone();
         logged("listVms", self.peer, async move {
             let data = state.get().await;
 
@@ -118,11 +119,7 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
                 vm.set_status(status);
                 vm.set_drifted(false);
 
-                let mut metrics = vm.reborrow().init_metrics();
-                metrics.set_cpu_usage(0.0);
-                metrics.set_memory_usage(0);
-                metrics.set_network_rx_bytes(0);
-                metrics.set_network_tx_bytes(0);
+                observer.with_latest(|latest| measured(latest, vm_id, vm))?;
             }
 
             Ok(())
@@ -293,74 +290,34 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         })
     }
 
-    /// One sample taken now. The worker keeps no buffer until T14, so
-    /// `since` only numbers it: `seq` and `next` are `since + 1`.
+    /// The samples kept after `since` (see `observe::collect`).
     fn metrics(
         &mut self,
         request: commands::worker_capnp::worker::MetricsParams<F::BackendConfig>,
         mut response: commands::worker_capnp::worker::MetricsResults<F::BackendConfig>,
     ) -> capnp::capability::Promise<(), capnp::Error> {
-        let state = self.state.clone();
+        let observer = self.executor.observer().clone();
         logged("metrics", self.peer, async move {
-            let seq = request.get()?.get_since().saturating_add(1);
-            let host = super::metrics::host().await;
-            let data = state.get().await;
-            let mut batch = response.get().init_batch();
-            batch.set_next(seq);
-            let mut sample = batch.init_samples(1).get(0);
-            sample.set_seq(seq);
-            sample.set_at(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(i64::MAX)),
-            );
-            let mut metrics = sample.reborrow().init_host();
-            metrics.set_available_memory(host.mem_available());
-            metrics.set_mem_total(host.mem_total());
-            metrics.set_mem_available(host.mem_available());
-            #[allow(clippy::cast_possible_truncation)] // a load average fits an f32
-            metrics.set_load1(host.load1() as f32);
-            metrics.set_cpus(u32::try_from(host.cpus()).unwrap_or(u32::MAX));
-            let mut vms = sample.init_vms(u32::try_from(data.len()).unwrap_or(u32::MAX));
-            for (index, (id, handle)) in (0..).zip(data.iter()) {
-                let mut vm = vms.reborrow().get(index);
-                vm.set_id(id.as_str());
-                let counters = handle.stats().await;
-                vm.set_uptime(counters.uptime_s());
-                // Cumulative counters; the control plane derives rates.
-                let mut metrics = vm.reborrow().init_metrics();
-                metrics.set_cpu_ms(counters.cpu_ms());
-                metrics.set_memory_usage(counters.rss_bytes());
-                metrics.set_network_rx_bytes(counters.net_rx());
-                metrics.set_network_tx_bytes(counters.net_tx());
-                metrics.set_disk_read_bytes(counters.disk_read());
-                metrics.set_disk_write_bytes(counters.disk_write());
-                let checked = handle.service_health();
-                let mut health = vm
-                    .reborrow()
-                    .init_health(u32::try_from(checked.len()).unwrap_or(u32::MAX));
-                for (index, service) in (0..).zip(&checked) {
-                    let mut out = health.reborrow().get(index);
-                    out.set_service(service.service());
-                    out.set_status(service.status());
-                    out.set_failures(service.failures());
-                    out.set_checked_at(service.checked_at());
-                    out.set_output(service.output());
+            let since = request.get()?.get_since();
+            observer.with_samples(since, |kept| {
+                let mut batch = response.get().init_batch();
+                batch.set_next(kept.next());
+                batch.set_dropped(kept.dropped());
+                let count = u32::try_from(kept.samples().len()).unwrap_or(u32::MAX);
+                let mut samples = batch.init_samples(count);
+                for (index, sample) in (0..).zip(kept.samples()) {
+                    let mut bytes = *sample;
+                    let message = capnp::serialize::read_message_from_flat_slice(
+                        &mut bytes,
+                        capnp::message::ReaderOptions::new(),
+                    )?;
+                    samples.set_with_caveats(
+                        index,
+                        message.get_root::<commands::common_capnp::metrics_sample::Reader>()?,
+                    )?;
                 }
-                let counted = handle.requests();
-                let mut requests =
-                    vm.init_requests(u32::try_from(counted.len()).unwrap_or(u32::MAX));
-                for (index, (path, stats)) in (0..).zip(&counted) {
-                    let mut out = requests.reborrow().get(index);
-                    out.set_path(path);
-                    out.set_requests(stats.requests());
-                    out.set_client_errors(stats.client_errors());
-                    out.set_server_errors(stats.server_errors());
-                    out.set_latency_ms_sum(stats.latency_ms_sum());
-                    out.set_latency_ms_max(stats.latency_ms_max());
-                }
-            }
-            Ok(())
+                Ok(())
+            })
         })
     }
 
@@ -377,12 +334,14 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
                 .to_str()
                 .map_err(|err| capnp::Error::failed(format!("invalid utf-8 id: {err}")))?;
             let after = params.get_after();
+            let service = params.get_service()?.to_str()?;
+            let service = (!service.is_empty()).then_some(service);
             let limit = usize::try_from(params.get_limit().clamp(1, MAX_LOG_PAGE)).unwrap_or(1);
             let vms = state.get().await;
             let vm = vms
                 .get(id)
                 .ok_or_else(|| capnp::Error::failed(format!("unknown vm: {id}")))?;
-            vm.with_logs(after, limit, |page| {
+            vm.with_logs(after, limit, service, |page| {
                 let mut results = response.get();
                 results.set_next(page.next());
                 results.set_dropped(page.dropped());
@@ -404,3 +363,33 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
 
 /// Most entries one `readLogs` answers.
 const MAX_LOG_PAGE: u32 = 1000;
+
+/// Copies what the newest sample measured of VM `id` into its status row:
+/// counters, health, requests, services, TAP and startup.
+fn measured(
+    latest: Option<&[u8]>,
+    id: &str,
+    mut vm: commands::common_capnp::vm_status::Builder<'_>,
+) -> Result<(), capnp::Error> {
+    let Some(mut bytes) = latest else {
+        return Ok(());
+    };
+    let message = capnp::serialize::read_message_from_flat_slice(
+        &mut bytes,
+        capnp::message::ReaderOptions::new(),
+    )?;
+    let sample: commands::common_capnp::metrics_sample::Reader<'_> = message.get_root()?;
+    for measured in sample.get_vms()? {
+        if measured.get_id()? == id {
+            vm.set_uptime(measured.get_uptime());
+            vm.set_metrics(measured.get_metrics()?)?;
+            vm.set_health(measured.get_health()?)?;
+            vm.set_requests(measured.get_requests()?)?;
+            vm.set_services(measured.get_services()?)?;
+            vm.set_tap(measured.get_tap()?)?;
+            vm.set_startup(measured.get_startup()?)?;
+            break;
+        }
+    }
+    Ok(())
+}

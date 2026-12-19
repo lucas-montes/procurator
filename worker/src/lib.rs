@@ -9,6 +9,7 @@ mod ingress;
 pub mod logging;
 mod metrics;
 mod msglog;
+mod observe;
 mod proxy;
 mod server;
 mod session;
@@ -53,6 +54,7 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let master_addr = config.master_addr();
     let heartbeat_interval =
         std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
+    let observe = observe::Settings::new(config.metrics(), config.health());
     let ingress = config.take_ingress();
     let secrets = config.take_secrets_file();
     let (proxy, vmm, worker_id) = config.into_owned_parts();
@@ -68,8 +70,13 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
         proxy,
         ingress,
         health_tick_millis,
-        heartbeat::HeartbeatConfig::new(worker_id, master_addr, heartbeat_interval),
-        executor::Setup::new(factory, applied, secrets),
+        heartbeat::HeartbeatConfig::new(
+            worker_id,
+            master_addr,
+            heartbeat_interval,
+            observe.metrics().collect_interval(),
+        ),
+        executor::Setup::new(factory, applied, secrets, observe),
         db,
     )
     .await;
@@ -92,7 +99,10 @@ async fn run<F>(
 
     let (tx, rx) = mpsc::channel(100);
 
+    let observe = setup.observe();
     let executor = setup.into_executor(reader_registry.clone(), tx);
+    let collector = executor.clone();
+    let prober = executor.clone();
     let server = Server::new(reader_registry.clone(), executor, rpc_listen_addr);
     let supervisor = Supervisor::new(writer_registry, rx);
 
@@ -108,6 +118,8 @@ async fn run<F>(
 
     let local_set = task::LocalSet::new();
     let rpc_handle = local_set.spawn_local(server.clone().serve(rpc_listen_addr));
+    let collect_handle = local_set.spawn_local(observe::collect(collector, observe.metrics()));
+    let probe_handle = local_set.spawn_local(observe::probe(prober, observe.health()));
     let state_log_handle = local_set.spawn_local(heartbeat::run_state_log_loop(
         heartbeat_config.worker_id().to_owned(),
         heartbeat_config.interval(),
@@ -124,7 +136,13 @@ async fn run<F>(
         res = proxy_task      => tracing::error!(?res, "proxy exited"),
         res = ingress_task    => tracing::error!(?res, "ingress exited"),
         res = local_set.run_until(async {
-            let _ = tokio::join!(rpc_handle, heartbeat_handle, state_log_handle);
+            let _ = tokio::join!(
+                rpc_handle,
+                heartbeat_handle,
+                state_log_handle,
+                collect_handle,
+                probe_handle
+            );
         }) => tracing::error!(?res, "local tasks exited"),
     }
 }

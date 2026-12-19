@@ -35,6 +35,16 @@ impl MetricsConfig {
         &self.retention
     }
 
+    /// The finest tier's resolution, in seconds.
+    #[must_use]
+    pub fn finest_secs(&self) -> u64 {
+        self.retention
+            .iter()
+            .map(|tier| tier.resolution_secs)
+            .min()
+            .unwrap_or(0)
+    }
+
     /// Checks that every tier has a resolution and keeps at least one point.
     ///
     /// # Errors

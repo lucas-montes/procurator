@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
-use super::sample::{HostSample, VmSample};
+use super::sample::Measured;
 use super::store::Store;
 
 /// Records queued before new ones are dropped (with a warning).
@@ -17,10 +17,9 @@ const PRUNE_EVERY: Duration = Duration::from_secs(300);
 /// What the node reports.
 #[derive(Debug)]
 enum Record {
-    Heartbeat {
+    Measured {
         worker: String,
-        host: HostSample,
-        vms: Vec<VmSample>,
+        measured: Box<Measured>,
     },
     Generation {
         scope: String,
@@ -70,12 +69,11 @@ impl Recorder {
         }
     }
 
-    /// One heartbeat of `worker`.
-    pub fn heartbeat(&self, worker: &str, host: HostSample, vms: &[VmSample]) {
-        self.send(Record::Heartbeat {
+    /// One sample pulled from `worker`: its host, VMs, services and events.
+    pub fn measured(&self, worker: &str, measured: Measured) {
+        self.send(Record::Measured {
             worker: worker.to_owned(),
-            host,
-            vms: vms.to_vec(),
+            measured: Box::new(measured),
         });
     }
 
@@ -138,10 +136,27 @@ async fn run(store: Store, mut receiver: RecordReceiver) {
 async fn write(store: &Store, record: Record) -> Result<(), super::store::StoreError> {
     let at = now();
     match record {
-        Record::Heartbeat { worker, host, vms } => {
-            store.record_host(&worker, host, at).await?;
-            for vm in &vms {
+        Record::Measured { worker, measured } => {
+            // Why the worker's time: samples pulled late belong where taken.
+            let at = measured.at();
+            store.record_host(&worker, measured.host(), at).await?;
+            for vm in measured.vms() {
                 store.record_vm(&worker, vm, at).await?;
+            }
+            for service in measured.services() {
+                store.record_service(&worker, service, at).await?;
+            }
+            for event in measured.events() {
+                let detail = match (event.service(), event.detail()) {
+                    ("", detail) => String::from(detail),
+                    (service, "") => String::from(service),
+                    (service, detail) => format!("{service}: {detail}"),
+                };
+                let vm = (!event.vm().is_empty()).then_some(event.vm());
+                let detail = (!detail.is_empty()).then_some(detail.as_str());
+                store
+                    .record_event(event.kind(), &worker, vm, None, detail, event.at())
+                    .await?;
             }
         }
         Record::Generation {

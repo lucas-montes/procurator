@@ -13,6 +13,7 @@ pub mod logging;
 pub mod metrics;
 mod msglog;
 mod node;
+mod pull;
 mod reconcile;
 mod registry;
 mod reload;
@@ -26,14 +27,15 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     addr: SocketAddr,
     peers_addr: Vec<SocketAddr>,
     declared: Vec<DeclaredWorker>,
-    state_log_interval: std::time::Duration,
+    intervals: config::Intervals,
     metrics: Option<&metrics::MetricsConfig>,
     deployments: Option<&deployments::DeploymentsConfig>,
 ) {
     let (tx, rx) = channel(100);
     let reload_task = task::spawn(reload::watch(config_path, tx.clone(), addr));
 
-    let mut node = Node::new(rx, peers_addr, declared).with_state_log_interval(state_log_interval);
+    let mut node =
+        Node::new(rx, peers_addr, declared).with_state_log_interval(intervals.state_log());
     let store = match metrics {
         Some(metrics) => match metrics::Store::open(metrics).await {
             Ok(store) => Some(store),
@@ -77,6 +79,10 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
         tracing::error!(%error, "deployments not loaded");
     }
     let server: Server<T> = Server::new(tx)
+        .with_pull(
+            intervals.metrics_pull(),
+            metrics.map(metrics::MetricsConfig::finest_secs),
+        )
         .with_history(store)
         .with_deployments(deployments)
         .with_executor(dispatched);

@@ -34,15 +34,23 @@ pub struct HeartbeatConfig {
     master_addr: SocketAddr,
     /// Interval between heartbeats.
     interval: Duration,
+    /// How often metrics are sampled, told to the control plane at `register`.
+    collect_interval: Duration,
 }
 
 impl HeartbeatConfig {
     #[must_use]
-    pub fn new(worker_id: String, master_addr: SocketAddr, interval: Duration) -> Self {
+    pub fn new(
+        worker_id: String,
+        master_addr: SocketAddr,
+        interval: Duration,
+        collect_interval: Duration,
+    ) -> Self {
         Self {
             worker_id,
             master_addr,
             interval,
+            collect_interval,
         }
     }
     #[must_use]
@@ -196,11 +204,7 @@ async fn units<H: Handle>(handle: &H) -> Vec<(String, UnitState)> {
         .iter()
         .map(|unit| {
             let service = unit.name().strip_suffix(".service").unwrap_or(unit.name());
-            let state = match unit.active() {
-                "active" | "activating" | "reloading" => UnitState::Active,
-                "failed" => UnitState::Failed,
-                _ => UnitState::Inactive,
-            };
+            let state = crate::observe::unit_state(unit.active());
             (service.to_owned(), state)
         })
         .collect()
@@ -340,9 +344,16 @@ pub async fn run_heartbeat_loop<F>(
                 let capability = capnp_rpc::new_client(server.clone());
                 let host = metrics::host().await;
                 let ceiling = server.executor().factory().ceiling();
-                if let Err(error) =
-                    session::register(&master, config.worker_id(), capability, &host, ceiling).await
-                {
+                let registered = session::register(
+                    &master,
+                    config.worker_id(),
+                    capability,
+                    &host,
+                    ceiling,
+                    config.collect_interval,
+                )
+                .await;
+                if let Err(error) = registered {
                     tracing::warn!(worker = config.worker_id(), %error, "Registration failed");
                 }
                 heartbeat_loop(&master, config.worker_id(), config.interval(), &registry).await;
@@ -621,6 +632,7 @@ mod tests {
                 HeartbeatConfig::new(
                     "w1".to_string(),
                     "127.0.0.1:1".parse().expect("addr"),
+                    Duration::from_millis(5),
                     Duration::from_millis(5),
                 ),
                 reader,

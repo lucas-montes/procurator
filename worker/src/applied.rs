@@ -60,6 +60,12 @@ impl Applied {
         Self { dir }
     }
 
+    /// Where the specs are kept.
+    #[must_use]
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
     fn path(&self, key: &str) -> PathBuf {
         self.dir.join(format!("{key}.{EXTENSION}"))
     }

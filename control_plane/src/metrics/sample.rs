@@ -18,6 +18,8 @@ pub struct VmSample {
     health: Vec<HealthSample>,
     /// The worker proxy's counters per path, cumulative.
     requests: Vec<EndpointSample>,
+    /// Its TAP as the host sees it, cumulative.
+    tap: TapSample,
 }
 
 impl VmSample {
@@ -37,7 +39,37 @@ impl VmSample {
             disk_write: 0,
             health: Vec::new(),
             requests: Vec::new(),
+            tap: TapSample::default(),
         }
+    }
+
+    /// The same sample with its TAP counters.
+    #[must_use]
+    pub fn with_tap(mut self, tap: TapSample) -> Self {
+        self.tap = tap;
+        self
+    }
+
+    #[must_use]
+    pub fn tap(&self) -> TapSample {
+        self.tap
+    }
+
+    /// This sample's status and IP with what `measured` counted: a
+    /// heartbeat says what runs, the last pulled sample what it used.
+    #[must_use]
+    pub fn with_measured(mut self, measured: Self) -> Self {
+        self.uptime_s = measured.uptime_s;
+        self.cpu_ms = measured.cpu_ms;
+        self.rss_bytes = measured.rss_bytes;
+        self.net_rx = measured.net_rx;
+        self.net_tx = measured.net_tx;
+        self.disk_read = measured.disk_read;
+        self.disk_write = measured.disk_write;
+        self.health = measured.health;
+        self.requests = measured.requests;
+        self.tap = measured.tap;
+        self
     }
 
     /// The same sample with its counters.
@@ -146,13 +178,19 @@ impl VmSample {
     }
 }
 
-/// A worker's host at heartbeat time.
+/// A worker's host, as its last pulled sample saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct HostSample {
     mem_total: u64,
     mem_available: u64,
     load1: f32,
     cpus: u32,
+    /// Fraction of CPU time busy since the sample before.
+    cpu_busy: f32,
+    disk_used: u64,
+    disk_total: u64,
+    /// Seconds since the host booted.
+    uptime_s: u64,
 }
 
 impl HostSample {
@@ -163,7 +201,47 @@ impl HostSample {
             mem_available,
             load1,
             cpus,
+            cpu_busy: 0.0,
+            disk_used: 0,
+            disk_total: 0,
+            uptime_s: 0,
         }
+    }
+
+    /// The same sample with the CPU busy fraction, the state disk and uptime.
+    #[must_use]
+    pub fn with_usage(
+        mut self,
+        cpu_busy: f32,
+        disk_used: u64,
+        disk_total: u64,
+        uptime_s: u64,
+    ) -> Self {
+        self.cpu_busy = cpu_busy;
+        self.disk_used = disk_used;
+        self.disk_total = disk_total;
+        self.uptime_s = uptime_s;
+        self
+    }
+
+    #[must_use]
+    pub fn cpu_busy(&self) -> f32 {
+        self.cpu_busy
+    }
+
+    #[must_use]
+    pub fn disk_used(&self) -> u64 {
+        self.disk_used
+    }
+
+    #[must_use]
+    pub fn disk_total(&self) -> u64 {
+        self.disk_total
+    }
+
+    #[must_use]
+    pub fn uptime_s(&self) -> u64 {
+        self.uptime_s
     }
 
     #[must_use]
@@ -187,7 +265,7 @@ impl HostSample {
     }
 }
 
-/// One service's last health check, run in the guest.
+/// One service's last health check, by the worker's prober.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealthSample {
     service: String,
@@ -195,9 +273,11 @@ pub struct HealthSample {
     status: String,
     /// Consecutive failed checks.
     failures: u32,
-    /// Unix seconds, the guest's clock.
+    /// Unix seconds, the worker's clock.
     checked_at: i64,
     output: String,
+    /// From the service's start to its first pass; 0: none yet.
+    first_pass_ms: u64,
 }
 
 impl HealthSample {
@@ -215,7 +295,20 @@ impl HealthSample {
             failures,
             checked_at,
             output,
+            first_pass_ms: 0,
         }
+    }
+
+    /// The same result with the time to the first pass.
+    #[must_use]
+    pub fn with_first_pass(mut self, first_pass_ms: u64) -> Self {
+        self.first_pass_ms = first_pass_ms;
+        self
+    }
+
+    #[must_use]
+    pub fn first_pass_ms(&self) -> u64 {
+        self.first_pass_ms
     }
 
     #[must_use]
@@ -306,5 +399,286 @@ impl EndpointSample {
     #[must_use]
     pub fn latency_ms_max(&self) -> u64 {
         self.latency_ms_max
+    }
+}
+
+/// A VM's TAP as the host sees it, cumulative: rx is what the VM sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TapSample {
+    rx_packets: u64,
+    rx_bytes: u64,
+    rx_dropped: u64,
+    rx_errors: u64,
+    tx_packets: u64,
+    tx_bytes: u64,
+    tx_dropped: u64,
+    tx_errors: u64,
+}
+
+impl TapSample {
+    /// Reads the wire counters.
+    #[must_use]
+    pub fn read(tap: commands::common_capnp::tap_counters::Reader<'_>) -> Self {
+        Self {
+            rx_packets: tap.get_rx_packets(),
+            rx_bytes: tap.get_rx_bytes(),
+            rx_dropped: tap.get_rx_dropped(),
+            rx_errors: tap.get_rx_errors(),
+            tx_packets: tap.get_tx_packets(),
+            tx_bytes: tap.get_tx_bytes(),
+            tx_dropped: tap.get_tx_dropped(),
+            tx_errors: tap.get_tx_errors(),
+        }
+    }
+
+    /// Every counter, in the order of the `TapCounters` struct.
+    #[must_use]
+    pub fn counters(&self) -> [u64; 8] {
+        [
+            self.rx_packets,
+            self.rx_bytes,
+            self.rx_dropped,
+            self.rx_errors,
+            self.tx_packets,
+            self.tx_bytes,
+            self.tx_dropped,
+            self.tx_errors,
+        ]
+    }
+}
+
+/// One service of a VM in a pulled sample, with the generation and revision
+/// its package resolves to. Counters are cumulative since its unit started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServiceSample {
+    vm: String,
+    name: String,
+    generation: u64,
+    revision: String,
+    state: &'static str,
+    /// cpu ns, memory, memory peak, IO read, IO write, IP in bytes, IP out
+    /// bytes, IP in packets, IP out packets, tasks.
+    counters: [u64; 10],
+    restarts: u32,
+    result: String,
+    exit_status: i32,
+    oom_kills: u32,
+}
+
+impl ServiceSample {
+    /// Reads `service` of `vm`, resolved to `generation` and `revision`.
+    ///
+    /// # Errors
+    ///
+    /// When a text field is not UTF-8.
+    pub fn read(
+        vm: &str,
+        service: commands::common_capnp::service_sample::Reader<'_>,
+    ) -> Result<Self, capnp::Error> {
+        Ok(Self {
+            vm: String::from(vm),
+            name: String::from(service.get_name()?.to_str()?),
+            generation: service.get_generation(),
+            revision: String::from(service.get_revision()?.to_str()?),
+            state: match service.get_state() {
+                Ok(commands::common_capnp::UnitState::Active) => "active",
+                Ok(commands::common_capnp::UnitState::Failed) => "failed",
+                _ => "inactive",
+            },
+            counters: [
+                service.get_cpu_ns(),
+                service.get_memory_bytes(),
+                service.get_memory_peak(),
+                service.get_io_read_bytes(),
+                service.get_io_write_bytes(),
+                service.get_ip_ingress_bytes(),
+                service.get_ip_egress_bytes(),
+                service.get_ip_ingress_packets(),
+                service.get_ip_egress_packets(),
+                service.get_tasks(),
+            ],
+            restarts: service.get_restarts(),
+            result: String::from(service.get_result()?.to_str()?),
+            exit_status: service.get_exit_status(),
+            oom_kills: service.get_oom_kills(),
+        })
+    }
+
+    #[must_use]
+    pub fn vm(&self) -> &str {
+        &self.vm
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    #[must_use]
+    pub fn state(&self) -> &'static str {
+        self.state
+    }
+
+    #[must_use]
+    pub fn counters(&self) -> [u64; 10] {
+        self.counters
+    }
+
+    #[must_use]
+    pub fn restarts(&self) -> u32 {
+        self.restarts
+    }
+
+    #[must_use]
+    pub fn result(&self) -> &str {
+        &self.result
+    }
+
+    #[must_use]
+    pub fn exit_status(&self) -> i32 {
+        self.exit_status
+    }
+
+    #[must_use]
+    pub fn oom_kills(&self) -> u32 {
+        self.oom_kills
+    }
+}
+
+/// Something a worker reported happening, from a pulled sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerEvent {
+    at: i64,
+    kind: String,
+    vm: String,
+    service: String,
+    detail: String,
+}
+
+impl WorkerEvent {
+    /// An event of `vm`'s `service` at `at`, for tests.
+    #[cfg(test)]
+    #[must_use]
+    pub fn new(at: i64, kind: &str, vm: &str, service: &str) -> Self {
+        Self {
+            at,
+            kind: String::from(kind),
+            vm: String::from(vm),
+            service: String::from(service),
+            detail: String::new(),
+        }
+    }
+
+    /// Reads `event`.
+    ///
+    /// # Errors
+    ///
+    /// When a text field is not UTF-8.
+    pub fn read(
+        event: commands::common_capnp::worker_event::Reader<'_>,
+    ) -> Result<Self, capnp::Error> {
+        Ok(Self {
+            at: event.get_at(),
+            kind: String::from(event.get_kind()?.to_str()?),
+            vm: String::from(event.get_vm()?.to_str()?),
+            service: String::from(event.get_service()?.to_str()?),
+            detail: String::from(event.get_detail()?.to_str()?),
+        })
+    }
+
+    #[must_use]
+    pub fn at(&self) -> i64 {
+        self.at
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+
+    #[must_use]
+    pub fn vm(&self) -> &str {
+        &self.vm
+    }
+
+    #[must_use]
+    pub fn service(&self) -> &str {
+        &self.service
+    }
+
+    #[must_use]
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+/// One pulled sample of a worker, mapped for the node and the history.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Measured {
+    /// Unix seconds, the worker's clock.
+    at: i64,
+    host: HostSample,
+    vms: Vec<VmSample>,
+    services: Vec<ServiceSample>,
+    events: Vec<WorkerEvent>,
+}
+
+impl Measured {
+    #[must_use]
+    pub fn new(
+        at: i64,
+        host: HostSample,
+        vms: Vec<VmSample>,
+        services: Vec<ServiceSample>,
+        events: Vec<WorkerEvent>,
+    ) -> Self {
+        Self {
+            at,
+            host,
+            vms,
+            services,
+            events,
+        }
+    }
+
+    #[must_use]
+    pub fn at(&self) -> i64 {
+        self.at
+    }
+
+    #[must_use]
+    pub fn host(&self) -> HostSample {
+        self.host
+    }
+
+    #[must_use]
+    pub fn vms(&self) -> &[VmSample] {
+        &self.vms
+    }
+
+    /// Moves out the VM samples.
+    #[must_use]
+    pub fn into_vms(self) -> Vec<VmSample> {
+        self.vms
+    }
+
+    #[must_use]
+    pub fn services(&self) -> &[ServiceSample] {
+        &self.services
+    }
+
+    #[must_use]
+    pub fn events(&self) -> &[WorkerEvent] {
+        &self.events
     }
 }

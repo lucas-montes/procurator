@@ -22,7 +22,7 @@ use futures::AsyncReadExt;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{debug, info, instrument, warn};
 
-use crate::metrics::{EndpointSample, HealthSample, HostSample, Store, VmSample};
+use crate::metrics::{HostSample, Store, VmSample};
 use crate::{
     deployments::{DeployError, Deployments, Published},
     directory::{Connection, Inventory, Sessions},
@@ -54,6 +54,12 @@ pub struct Server<T> {
     /// The reconciler's dispatched commands, taken by `serve_on` to run
     /// the executor; none on per-connection copies.
     dispatched: Option<UnboundedReceiver<Dispatch>>,
+    /// How often each session's samples are pulled; none on per-connection
+    /// copies and when nothing pulls.
+    pull_every: Option<std::time::Duration>,
+    /// The history's finest tier, in seconds, checked against each
+    /// worker's collect interval.
+    finest_tier: Option<u64>,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -69,6 +75,8 @@ impl<T> Clone for Server<T> {
             peer: self.peer,
             connection: self.connection,
             dispatched: None,
+            pull_every: None,
+            finest_tier: self.finest_tier,
             _phantom: std::marker::PhantomData,
         }
     }
@@ -84,8 +92,19 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
             peer: None,
             connection: None,
             dispatched: None,
+            pull_every: None,
+            finest_tier: None,
             _phantom: std::marker::PhantomData,
         }
+    }
+
+    /// Pulls each registered worker's samples `every`; `finest_tier` is the
+    /// history's finest resolution, if it keeps one.
+    #[must_use]
+    pub fn with_pull(mut self, every: std::time::Duration, finest_tier: Option<u64>) -> Self {
+        self.pull_every = Some(every);
+        self.finest_tier = finest_tier;
+        self
     }
 
     /// Answers the history calls from `store`.
@@ -135,6 +154,14 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
                 dispatched,
                 Rc::clone(&self.directory),
                 self.messenger.clone(),
+            ));
+        }
+        if let Some(every) = self.pull_every.take() {
+            tokio::task::spawn_local(crate::pull::run(
+                Rc::clone(&self.directory),
+                self.messenger.clone(),
+                self.deployments.clone(),
+                every,
             ));
         }
         for number in 0_u64.. {
@@ -245,6 +272,10 @@ fn write_worker(
         metrics.set_mem_available(host.mem_available());
         metrics.set_load1(host.load1());
         metrics.set_cpus(host.cpus());
+        metrics.set_cpu_busy(host.cpu_busy());
+        metrics.set_disk_usage(host.disk_used());
+        metrics.set_disk_total(host.disk_total());
+        metrics.set_uptime(host.uptime_s());
     }
 }
 
@@ -271,6 +302,11 @@ fn write_vms(
         reported.and_then(|report| report.vms().iter().find(|vm| vm.key() == key.as_str()))
     };
     let running = |key: &VmKey| reported.is_some_and(|report| report.running().contains(key));
+    let latest = reported
+        .and_then(ObservedReport::latest)
+        .and_then(|mut bytes| {
+            capnp::serialize::read_message_from_flat_slice(&mut bytes, ReaderOptions::new()).ok()
+        });
     let extra = reported
         .map_or(&[][..], ObservedReport::running)
         .iter()
@@ -293,6 +329,9 @@ fn write_vms(
                 vm.set_ip(sample.ip());
                 vm.set_uptime(sample.uptime_s());
                 write_guest(sample, &mut vm);
+                if let Err(error) = write_measured(latest.as_ref(), key.as_str(), &mut vm) {
+                    warn!(vm = key.as_str(), %error, "sample unreadable; status without services");
+                }
                 let mut metrics = vm.init_metrics();
                 metrics.set_memory_usage(sample.rss_bytes());
                 metrics.set_network_rx_bytes(sample.net_rx());
@@ -315,10 +354,10 @@ fn text(reader: capnp::text::Reader<'_>) -> Result<&str, capnp::Error> {
         .map_err(|err| capnp::Error::failed(format!("invalid utf-8 text field: {err}")))
 }
 
-/// What `heartbeat` says runs on `worker`, with the counters, health and IPs
-/// pulled back over its session (`metrics`, and `inventory` when its version
-/// changed). Without a session, or when a pull fails, the report carries
-/// what runs and nothing measured. The inner error is a blank VM id.
+/// What `heartbeat` says runs on `worker`, with the IPs of its inventory,
+/// pulled again over its session when its version changed. What the VMs
+/// use comes from the metrics pulls (`pull`). The inner error is a blank
+/// VM id.
 async fn observe(
     worker: WorkerId,
     heartbeat: commands::common_capnp::heartbeat::Reader<'_>,
@@ -333,23 +372,6 @@ async fn observe(
             Err(error) => warn!(%worker, %error, "inventory pull failed"),
         }
     }
-    let pulled = match &client {
-        Some(client) => {
-            let mut request = client.metrics_request();
-            request.get().set_since(0);
-            request
-                .send()
-                .promise
-                .await
-                .inspect_err(|error| warn!(%worker, %error, "metrics pull failed"))
-                .ok()
-        }
-        None => None,
-    };
-    let sample = match &pulled {
-        Some(response) => latest(response)?,
-        None => None,
-    };
 
     let vms = heartbeat.get_vms()?;
     let mut running = Vec::with_capacity(vms.len() as usize);
@@ -361,47 +383,17 @@ async fn observe(
             Ok(commands::common_capnp::VmState::Failed) | Err(_) => "failed",
         };
         let ip = sessions.ip(&worker, &id).unwrap_or_default();
-        let mut observed = VmSample::new(id.clone(), String::from(status), ip);
-        if let Some(sample) = sample {
-            for measured in sample.get_vms()? {
-                if measured.get_id()? == id.as_str() {
-                    observed = with_measured(observed, measured)?;
-                    break;
-                }
-            }
-        }
-        samples.push(observed);
+        samples.push(VmSample::new(id.clone(), String::from(status), ip));
         match VmKey::new(id) {
             Ok(key) => running.push(key),
             Err(error) => return Ok(Err(error)),
         }
     }
-    let host = match sample {
-        Some(sample) => {
-            let host = sample.get_host()?;
-            HostSample::new(
-                host.get_mem_total(),
-                host.get_mem_available(),
-                host.get_load1(),
-                host.get_cpus(),
-            )
-        }
-        None => HostSample::default(),
-    };
+    let host = HostSample::default();
     // `healthy` means "sent a heartbeat": liveness only.
     Ok(Ok(
         ObservedReport::new(worker, running, true).with_samples(samples, host)
     ))
-}
-
-/// The newest sample of a pulled batch, if any.
-fn latest(
-    response: &capnp::capability::Response<
-        commands::worker_capnp::worker::metrics_results::Owned<capnp::any_pointer::Owned>,
-    >,
-) -> Result<Option<commands::common_capnp::metrics_sample::Reader<'_>>, capnp::Error> {
-    let samples = response.get()?.get_batch()?.get_samples()?;
-    Ok(samples.len().checked_sub(1).map(|last| samples.get(last)))
 }
 
 /// The worker's inventory: each VM's IP, at its version.
@@ -418,62 +410,6 @@ async fn pull_inventory(
     Ok(Inventory::new(inventory.get_version(), ips))
 }
 
-/// `observed` with what the worker measured for it.
-fn with_measured(
-    observed: VmSample,
-    measured: commands::common_capnp::vm_sample::Reader<'_>,
-) -> Result<VmSample, capnp::Error> {
-    let counters = measured.get_metrics()?;
-    Ok(observed
-        .with_counters(
-            measured.get_uptime(),
-            counters.get_cpu_ms(),
-            counters.get_memory_usage(),
-            counters.get_network_rx_bytes(),
-            counters.get_network_tx_bytes(),
-            counters.get_disk_read_bytes(),
-            counters.get_disk_write_bytes(),
-        )
-        .with_guest(
-            read_health(measured.get_health()?)?,
-            read_requests(measured.get_requests()?)?,
-        ))
-}
-/// The health results a worker reported for one VM.
-fn read_health(
-    list: capnp::struct_list::Reader<'_, commands::common_capnp::service_health::Owned>,
-) -> Result<Vec<HealthSample>, capnp::Error> {
-    list.iter()
-        .map(|health| {
-            Ok(HealthSample::new(
-                read_text(health.get_service()?)?,
-                read_text(health.get_status()?)?,
-                health.get_failures(),
-                health.get_checked_at(),
-                read_text(health.get_output()?)?,
-            ))
-        })
-        .collect()
-}
-
-/// The proxy counters a worker reported for one VM.
-fn read_requests(
-    list: capnp::struct_list::Reader<'_, commands::common_capnp::endpoint_stats::Owned>,
-) -> Result<Vec<EndpointSample>, capnp::Error> {
-    list.iter()
-        .map(|path| {
-            Ok(EndpointSample::new(
-                read_text(path.get_path()?)?,
-                path.get_requests(),
-                path.get_client_errors(),
-                path.get_server_errors(),
-                path.get_latency_ms_sum(),
-                path.get_latency_ms_max(),
-            ))
-        })
-        .collect()
-}
-
 /// Writes a VM's health results and proxy counters into its `VmStatus`.
 fn write_guest(sample: &VmSample, vm: &mut commands::common_capnp::vm_status::Builder<'_>) {
     let mut health = vm.reborrow().init_health(count(sample.health().len()));
@@ -484,6 +420,7 @@ fn write_guest(sample: &VmSample, vm: &mut commands::common_capnp::vm_status::Bu
         out.set_failures(service.failures());
         out.set_checked_at(service.checked_at());
         out.set_output(service.output());
+        out.set_first_pass_ms(service.first_pass_ms());
     }
     let mut requests = vm.reborrow().init_requests(count(sample.requests().len()));
     for (index, path) in (0..).zip(sample.requests()) {
@@ -495,6 +432,28 @@ fn write_guest(sample: &VmSample, vm: &mut commands::common_capnp::vm_status::Bu
         out.set_latency_ms_sum(path.latency_ms_sum());
         out.set_latency_ms_max(path.latency_ms_max());
     }
+}
+
+/// Copies the services, TAP and startup of VM `id` from the worker's
+/// latest pulled sample.
+fn write_measured(
+    latest: Option<&capnp::message::Reader<capnp::serialize::BufferSegments<&[u8]>>>,
+    id: &str,
+    vm: &mut commands::common_capnp::vm_status::Builder<'_>,
+) -> Result<(), capnp::Error> {
+    let Some(latest) = latest else {
+        return Ok(());
+    };
+    let sample: commands::common_capnp::metrics_sample::Reader<'_> = latest.get_root()?;
+    for measured in sample.get_vms()? {
+        if measured.get_id()? == id {
+            vm.set_services(measured.get_services()?)?;
+            vm.set_tap(measured.get_tap()?)?;
+            vm.set_startup(measured.get_startup()?)?;
+            break;
+        }
+    }
+    Ok(())
 }
 
 /// Seconds since the epoch.
@@ -876,6 +835,7 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         let messenger = self.messenger.clone();
         let sessions = Rc::clone(&self.directory);
         let connection = self.connection;
+        let finest_tier = self.finest_tier;
         let mut msg = Msg::start("register", "register", self.caller(), Endpoint::Myself);
         ::capnp::capability::Promise::from_future(async move {
             let params = params.get()?;
@@ -892,6 +852,11 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 }
             };
             msg.set_caller_worker(worker_id.as_str());
+            crate::pull::check_tiers(
+                worker_id.as_str(),
+                registration.get_collect_interval_ms(),
+                finest_tier,
+            );
             let Some(connection) = connection else {
                 return Err(capnp::Error::failed(String::from(
                     "register outside a served connection",

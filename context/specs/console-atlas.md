@@ -169,8 +169,8 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | Service facts: owner group, port protocol and auth, data classes, externals, zone, tags, **with provenance** | Owners, Auth, Data flow, Attack paths, zones, inspector | layered: cluster settings (defaults, tag definitions) → tags → VM → service, resolved in the `deployment` crate's `Cluster` | new | T22 |
 | Generation history per scope (Nix profiles), `diff` between generations, `Plan` previews | Change overlay, rollback | control plane | new | T08 |
 | Topology read (placement, missing/orphan VMs, inventory, effective facts with provenance) | the whole map | `Master.getTopology` | new | T18 |
-| VM state, health status, time in state | Health, Incident | worker heartbeat (state) and `metrics(since)` (health), pulled by the control plane | have (health prober: new) | T14 |
-| VM CPU, memory, net/disk counters; service CPU, memory, restarts | Load, inspector | worker `metrics(since)`, pulled by the control plane; `getVmSeries`; systemd accounting | have / new | T14 |
+| VM state, health status, time in state | Health, Incident | worker heartbeat (state) and `metrics(since)` (health, from the worker's prober), pulled by the control plane | have | T14 |
+| VM CPU, memory, net/disk counters; service CPU, memory, restarts | Load, inspector | worker `metrics(since)`, pulled by the control plane; `getVmSeries`; systemd accounting (history: `services` table, no read call yet) | have | T14 |
 | North-south req/s, status codes by Host | Traffic, Errors on ingress links | worker ingress, `getRequestSeries` | have | — |
 | Ingress latency histograms; per-caller requests on call links | Latency, Traffic on links | worker ingress (caller by source address) | new | T21, T23 |
 | Request spans (OpenTelemetry-style log lines: trace and span ids, parent, service, peer, route, status, duration) | req/s, errors and p50/p95/p99 per caller → callee; "trace a request" | app logs → guest journal → vsock → worker, aggregated per interval; recent spans kept | new | T23 |

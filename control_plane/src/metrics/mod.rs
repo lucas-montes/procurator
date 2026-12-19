@@ -11,5 +11,8 @@ mod store;
 
 pub use config::{MetricsConfig, Tier};
 pub use recorder::Recorder;
-pub use sample::{EndpointSample, HealthSample, HostSample, VmSample};
+pub use sample::{
+    EndpointSample, HealthSample, HostSample, Measured, ServiceSample, TapSample, VmSample,
+    WorkerEvent,
+};
 pub use store::{EventRow, GenerationRow, HostPoint, RequestPoint, Store, VmPoint};

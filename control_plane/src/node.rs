@@ -22,7 +22,7 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
-use crate::metrics::{HealthSample, Recorder, VmSample};
+use crate::metrics::{Measured, Recorder, VmSample};
 use crate::reconcile::{Inputs, Note, Reconciler};
 use crate::{
     dto::{
@@ -252,7 +252,23 @@ impl NodeState {
             report.worker_id(),
             ObservedState::new(report.is_healthy(), running),
         );
+        let report = match self.reports.remove(report.worker_id()) {
+            Some(previous) => report.carry(previous),
+            None => report,
+        };
         self.reports.insert(report.worker_id().clone(), report);
+    }
+
+    /// Samples pulled from `worker`: its report gets the newest.
+    fn measured(&mut self, worker: &WorkerId, newest: Option<Measured>, latest: Vec<u8>) {
+        let Some(newest) = newest else {
+            return;
+        };
+        if let Some(report) = self.reports.remove(worker) {
+            let host = newest.host();
+            let report = report.measured(newest.into_vms(), host, latest);
+            self.reports.insert(worker.clone(), report);
+        }
     }
 
     /// Replaces the declared inventory after a config reload. VMs placed on
@@ -490,9 +506,9 @@ impl Node {
             }
             NodeEvent::Preview { file } => Ok(NodeReply::Plan(self.state.preview(&file)?)),
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
-            NodeEvent::GetWorker { worker_id } => {
-                Ok(NodeReply::Worker(self.state.worker_snapshot(&worker_id)))
-            }
+            NodeEvent::GetWorker { worker_id } => Ok(NodeReply::Worker(
+                self.state.worker_snapshot(&worker_id).map(Box::new),
+            )),
             NodeEvent::Register {
                 worker_id,
                 registration,
@@ -521,6 +537,29 @@ impl Node {
                 self.state.observe(report);
                 self.state.runtime.entry(worker_id).or_default().heartbeat = Some(heartbeat);
                 self.replan = true;
+                Ok(NodeReply::Reported)
+            }
+            NodeEvent::Measured {
+                worker_id,
+                samples,
+                latest,
+            } => {
+                self.state.known(&worker_id)?;
+                let mut newest = None;
+                for sample in samples {
+                    if let Some(recorder) = &self.recorder {
+                        Self::record_measured(recorder, worker_id.as_str(), &sample);
+                        if let Some(previous) = newest.replace(sample) {
+                            recorder.measured(worker_id.as_str(), previous);
+                        }
+                    } else {
+                        newest = Some(sample);
+                    }
+                }
+                if let (Some(recorder), Some(sample)) = (&self.recorder, &newest) {
+                    recorder.measured(worker_id.as_str(), sample.clone());
+                }
+                self.state.measured(&worker_id, newest, latest);
                 Ok(NodeReply::Reported)
             }
             NodeEvent::Executed { id, outcome } => {
@@ -587,8 +626,8 @@ impl Node {
         }
     }
 
-    /// Hands a heartbeat to the metrics module, with an event for each VM
-    /// whose status changed since the worker's previous heartbeat.
+    /// Records an event for each VM whose status changed since the worker's
+    /// previous heartbeat.
     fn record(&self, recorder: &Recorder, report: &ObservedReport) {
         let worker = report.worker_id().as_str();
         // Why: generations are per scope; an event names its VM instead.
@@ -615,30 +654,6 @@ impl Node {
             if let Some(kind) = kind {
                 recorder.event(kind, worker, Some(vm.key()), generation, None);
             }
-            for health in vm.health() {
-                let before = previous.and_then(|p| {
-                    p.vms()
-                        .iter()
-                        .find(|old| old.key() == vm.key())
-                        .and_then(|old| {
-                            old.health()
-                                .iter()
-                                .find(|h| h.service() == health.service())
-                        })
-                        .map(HealthSample::status)
-                });
-                let kind = match (before, health.status()) {
-                    (Some("failing"), "failing") => None,
-                    (_, "failing") => Some("health_failing"),
-                    (Some("failing"), "passing") => Some("health_recovered"),
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    // The detail names the service: one VM runs several.
-                    let detail = format!("{}: {}", health.service(), health.output());
-                    recorder.event(kind, worker, Some(vm.key()), generation, Some(&detail));
-                }
-            }
         }
         if let Some(previous) = previous {
             for gone in previous
@@ -649,7 +664,24 @@ impl Node {
                 recorder.event("vm_gone", worker, Some(gone.key()), generation, None);
             }
         }
-        recorder.heartbeat(worker, report.host(), report.vms());
+    }
+
+    /// The control plane's own reading of a pulled sample: a service whose
+    /// checks turned passing is healthy, failing unhealthy. The worker's
+    /// events themselves are recorded with the sample.
+    fn record_measured(recorder: &Recorder, worker: &str, sample: &Measured) {
+        for event in sample.events() {
+            let kind = match event.kind() {
+                "health_passing" => "service_healthy",
+                "health_failing" => "service_unhealthy",
+                _ => continue,
+            };
+            let detail = match event.detail() {
+                "" => String::from(event.service()),
+                detail => format!("{}: {detail}", event.service()),
+            };
+            recorder.event(kind, worker, Some(event.vm()), None, Some(&detail));
+        }
     }
 }
 
@@ -844,6 +876,26 @@ mod tests {
         )
     }
 
+    /// A pulled sample, taken now: the VM served 5 requests and its
+    /// service turned failing.
+    fn pulled(host: crate::metrics::HostSample) -> crate::metrics::Measured {
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(0));
+        crate::metrics::Measured::new(
+            at,
+            host,
+            vec![sample("running", "failing", 5)],
+            Vec::new(),
+            vec![crate::metrics::WorkerEvent::new(
+                at,
+                "health_failing",
+                "hello.dev.python-server",
+                "hello",
+            )],
+        )
+    }
+
     #[tokio::test]
     async fn heartbeats_generations_and_vm_changes_reach_the_metrics_store() {
         use crate::dto::NodeMessenger;
@@ -875,6 +927,15 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+        messenger
+            .request(NodeEvent::Measured {
+                worker_id: worker_id("w1"),
+                samples: vec![pulled(host)],
+                latest: Vec::new(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
         let snapshot = match messenger
             .request(NodeEvent::GetClusterStatus)
             .await
@@ -899,16 +960,23 @@ mod tests {
                 .iter()
                 .map(|event| event.kind().to_owned())
                 .collect();
-            if kinds.len() >= 4 {
+            if kinds.len() >= 5 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
+        kinds.sort_unstable();
         assert_eq!(
             kinds,
-            ["worker_seen", "vm_started", "vm_failed", "health_failing"]
+            [
+                "health_failing",
+                "service_unhealthy",
+                "vm_failed",
+                "vm_started",
+                "worker_seen"
+            ]
         );
-        // One bucket: the last heartbeat's counters win.
+        // The pulled sample's counters.
         let requests = store
             .request_series("w1", "all", 0, i64::MAX / 2)
             .await
