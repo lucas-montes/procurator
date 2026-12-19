@@ -427,6 +427,8 @@ pub enum NodeEvent {
         /// control plane pull it again, as one serialized message.
         inventory: Option<Vec<u8>>,
     },
+    /// One round of device polls (`devices.rs`), every device configured.
+    Devices(Vec<crate::devices::Device>),
     /// A config reload replaces the declared worker inventory.
     Redeclare {
         /// The complete new inventory, already validated.

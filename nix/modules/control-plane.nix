@@ -34,6 +34,13 @@ let
     # Pulls each worker's samples (metrics(since)): what cp status shows and
     # the history keeps. No finer than the workers' collect interval.
     metrics_pull_interval_millis = 15000;
+    # Routers and switches polled over SNMP (control_plane/src/devices.rs):
+    # `{ name; address; credentials = "<file>"; }`, the file a TOML of
+    # `version = "2c"` and `community`, or `version = "3"`, `user`, `level`,
+    # `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`.
+    # Keep that file out of the Nix store (a secrets path).
+    devices = [ ];
+    devices_poll_interval_millis = 60000;
     deployments = {
       profiles_dir = "/var/lib/procurator-control-plane/profiles";
       retention = 10;
@@ -134,10 +141,15 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       reloadTriggers = [ configFile ];
-      # Why a restart: the directory and the facts are read once, at start.
-      restartTriggers = lib.optional (people != null) directoryFile ++ [ factsFile ];
-      # nix-store and nix-env: publishing realises files and sets profiles.
-      path = [ config.nix.package ];
+      # Why a restart: the directory, the facts and the devices are read once,
+      # at start.
+      restartTriggers = lib.optional (people != null) directoryFile ++ [
+        factsFile
+        (builtins.toJSON cfg.settings.devices)
+      ];
+      # nix-store and nix-env: publishing realises files and sets profiles;
+      # snmpget and snmpbulkwalk poll the devices.
+      path = [ config.nix.package ] ++ lib.optional (cfg.settings.devices != [ ]) pkgs.net-snmp;
 
       serviceConfig = {
         User = "procurator-control-plane";
@@ -147,6 +159,9 @@ in
         Restart = "on-failure";
         RestartSec = "10s";
         StateDirectory = "procurator-control-plane";
+        # Device credentials while a poll uses them (`snmp.conf`, mode 0600).
+        RuntimeDirectory = "procurator-control-plane";
+        RuntimeDirectoryMode = "0700";
 
         NoNewPrivileges = true;
         PrivateTmp = true;

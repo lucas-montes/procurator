@@ -120,6 +120,7 @@ pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
         None => None,
     };
     machines(topology, (&declared, workers), &mut nodes, &mut groups)?;
+    devices(topology, &mut nodes, &mut links)?;
     ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
 
     let mut drift = Vec::new();
@@ -874,6 +875,92 @@ fn hardware_facts(
     let power = text(hardware.get_power()?)?;
     if !power.is_empty() {
         facts.push(Fact::new("power source", power, "observed"));
+    }
+    Ok(())
+}
+
+/// A card per network device, and a `wire` link to each machine either
+/// side names as its LLDP neighbour (the device's port, or the machine's
+/// NIC naming the device's system name).
+fn devices(
+    topology: master_capnp::topology::Reader<'_>,
+    nodes: &mut Vec<Node>,
+    links: &mut Vec<Link>,
+) -> Result<(), capnp::Error> {
+    for device in topology.get_devices()? {
+        let name = text(device.get_name()?)?;
+        let id = format!("device:{name}");
+        let sys_name = device.get_sys_name()?.to_str()?;
+        let mut facts = vec![
+            Fact::new("address", text(device.get_address()?)?, "declared"),
+            Fact::new("model", text(device.get_descr()?)?, "observed"),
+        ];
+        let error = text(device.get_error()?)?;
+        if !error.is_empty() {
+            facts.push(Fact::new("error", error, "observed"));
+        }
+        let mut wired: Vec<(String, String)> = Vec::new();
+        for port in device.get_ports()? {
+            let port_name = port.get_name()?.to_str()?;
+            let neighbor = port.get_neighbor()?.to_str()?;
+            facts.push(Fact::new(
+                "port",
+                format!(
+                    "{port_name} {} {} Mb/s{}",
+                    port.get_status()?.to_str()?,
+                    port.get_speed_mbps(),
+                    if neighbor.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" → {neighbor} {}", port.get_neighbor_port()?.to_str()?)
+                    }
+                ),
+                "observed",
+            ));
+            if !neighbor.is_empty() {
+                wired.push((String::from(neighbor), String::from(port_name)));
+            }
+        }
+        for machine in topology.get_machines()? {
+            let machine_id = machine.get_id()?.to_str()?;
+            for nic in machine.get_hardware()?.get_nics()? {
+                if !sys_name.is_empty() && nic.get_neighbor()?.to_str()? == sys_name {
+                    wired.push((String::from(machine_id), text(nic.get_neighbor_port()?)?));
+                }
+            }
+        }
+        for (machine, port) in wired {
+            let to = format!("machine:{machine}");
+            let known = nodes.iter().any(|node| node.id() == to);
+            let id_taken = links
+                .iter()
+                .any(|link| link.id() == format!("wire:{id}>{to}"));
+            if known && !id_taken {
+                links.push(Link::new(
+                    ("wire", id.clone(), to),
+                    "ethernet",
+                    Some(port),
+                    None,
+                    true,
+                    None,
+                    Vec::new(),
+                ));
+            }
+        }
+        nodes.push(Node::new(
+            id,
+            "device",
+            name,
+            (None, None, None),
+            text(device.get_state()?)?,
+            if device.get_state()?.to_str()? == "up" {
+                "healthy"
+            } else {
+                "failed"
+            },
+            facts,
+            (Vec::new(), None),
+        ));
     }
     Ok(())
 }

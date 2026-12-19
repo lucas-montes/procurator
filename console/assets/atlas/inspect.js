@@ -134,10 +134,9 @@ function links(ctx, node) {
 
 function hardware(ctx, node) {
   const first = node.units[0];
-  if (first.kind === "machine") {
-    return section("Host",
-      first.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source)),
-      later("CPU model, NIC, firmware", "T25"), later("uplink, disks", "T25"));
+  if (first.kind === "machine" || first.kind === "device") {
+    return section(first.kind === "machine" ? "Host" : "Device",
+      first.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source)));
   }
   const vms = node.units.filter((u) => u.kind === "vm");
   if (!vms.length) return el("p", { class: "ai-hint" }, "No hardware facts for this card.");
@@ -147,8 +146,7 @@ function hardware(ctx, node) {
       const f = vm.facts.find((x) => x.key === key);
       return f ? row(key, f.value, f.source) : row(key, "unknown", "observed");
     }),
-    row("host", vm.machine ?? "unplaced", "declared · VM"),
-    later("hypervisor firmware, disk", "T25")));
+    row("host", vm.machine ?? "unplaced", "declared · VM")));
 }
 
 function owner(ctx, node) {

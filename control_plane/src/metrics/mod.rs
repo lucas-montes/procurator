@@ -15,4 +15,4 @@ pub use sample::{
     EndpointSample, FlowSample, HealthSample, HostSample, Measured, ServiceSample, TapSample, VmSample,
     WorkerEvent,
 };
-pub use store::{EventRow, FlowPoint, GenerationRow, HostPoint, RequestPoint, Store, VmPoint};
+pub use store::{DevicePoint, EventRow, FlowPoint, GenerationRow, HostPoint, RequestPoint, Store, VmPoint};

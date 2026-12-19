@@ -13,7 +13,7 @@ export const LAYERS = [
   { id: "data", name: "Database access", kinds: ["data"] },
   { id: "async", name: "Queues", kinds: ["async"] },
   { id: "external", name: "External APIs", kinds: ["external"] },
-  { id: "phys", name: "Physical network", kinds: ["hosts"] },
+  { id: "phys", name: "Physical network", kinds: ["hosts", "wire"] },
   { id: "control", name: "Platform control", kinds: ["control"] },
   { id: "telemetry", name: "Telemetry", kinds: ["telemetry"] },
 ];
@@ -34,7 +34,7 @@ const kindOf = (unit) => {
   if (unit.kind === "vm") return "service";
   if (unit.kind === "ingress" || unit.kind === "control_plane") return "platform";
   if (unit.kind === "external") return unit.id === "external:internet" ? "internet" : "external";
-  if (unit.kind === "machine") return "machine";
+  if (unit.kind === "machine" || unit.kind === "device") return "machine";
   return unit.kind;
 };
 
@@ -100,6 +100,7 @@ export function build(atlas, settings) {
     if (groupBy === "None") return "";
     if (unit.kind === "external") return unit.id === "external:internet" ? "Internet" : "External APIs";
     if (unit.kind === "machine") return groupBy === "Machine" ? unit.name : "Physical network";
+    if (unit.kind === "device") return "Physical network";
     if (groupBy === "Project") return level === "Projects" ? "" : scopeOf(unit) ?? "Platform";
     if (groupBy === "Owner") return ownerOf(atlas, unit);
     if (groupBy === "Zone") return factValue(unit, "zone") ?? (unit.kind === "ingress" ? "DMZ" : unit.kind === "vm" ? "App tier" : "Management");
@@ -234,7 +235,8 @@ function describe(atlas, node, level) {
     name = first.name;
     sub = first.kind === "machine" ? `${fact(first, "cpus") ?? "?"} CPU · ${first.state}`
       : first.kind === "ingress" ? `ingress · ${first.machine}`
-      : first.kind === "external" ? "outside Procurator" : first.state;
+      : first.kind === "external" ? "outside Procurator"
+      : first.kind === "device" ? `device · ${first.state}` : first.state;
   } else if (level === "Projects") {
     kind = "project";
     name = scopeOf(first);

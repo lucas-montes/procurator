@@ -87,7 +87,9 @@ Log convention:
   become `flow` (VM to VM directly) and `external` links with bytes,
   connections and verdicts; undeclared ones are dotted. Machine cards carry hardware facts from
   the last inventory (cpu, bios, each nic with its LLDP neighbour, each disk
-  with SMART, power source) and the power now from worker status.
+  with SMART, power source) and the power now from worker status. Network
+  devices (T26) get `device` cards (ports, model, state) and `wire` links
+  to the machines LLDP names.
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and

@@ -6,6 +6,7 @@ use crate::{node::Node, registry::DeclaredWorker, server::Server};
 
 pub mod config;
 pub mod deployments;
+pub mod devices;
 mod directory;
 mod dto;
 mod embedded;
@@ -77,6 +78,12 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
 
     tracing::info!(?addr, "Starting control plane server",);
 
+    let devices_task = task::spawn(devices::run(
+        config.devices().to_vec(),
+        intervals.devices_poll(),
+        snmp_dir(),
+        (tx.clone().into(), store.clone()),
+    ));
     let node_task = task::spawn(node.run());
     if let Some(deployments) = &deployments
         && let Err(error) = deployments.lock().await.load().await
@@ -106,7 +113,18 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
         .await;
 
     reload_task.abort();
+    devices_task.abort();
     if let Err(err) = node_task.await {
         tracing::error!(?err, "Node task panicked");
     }
+}
+
+/// Where device credentials sit while in use: the service's runtime
+/// directory, else one under the temporary directory.
+fn snmp_dir() -> std::path::PathBuf {
+    std::env::var_os("RUNTIME_DIRECTORY").map_or_else(
+        || std::env::temp_dir().join("procurator-control-plane"),
+        std::path::PathBuf::from,
+    )
+    .join("snmp")
 }

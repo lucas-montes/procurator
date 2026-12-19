@@ -123,6 +123,13 @@ returns a `Publisher` whose `publish(path)` runs `Deployments::publish`.
 With `[deployments]` set, the deployments are loaded once the node runs.
 `Config::read` loads the TOML config without exiting the process.
 
+## Network devices (`devices.rs`, plan T26)
+- **Config:** `devices = [{ name, address, credentials }]` and `devices_poll_interval_millis` (Nix defaults `[]` and 60 s). The credentials file is TOML: `version = "2c"` with `community`, or `version = "3"` with `user`, `level`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`. Read once at start; the module restarts the unit when the list changes. Empty: no task runs.
+- **Poll:** one task, every interval, all devices at once. It runs net-snmp's `snmpget` (sysDescr, sysName) and `snmpbulkwalk` (IF-MIB ifDescr/ifOperStatus/errors, ifXTable name/HC octets/high speed; LLDP-MIB local port descriptions and remote system name, port description and port id), numeric OIDs, no MIB files, 10 s timeout each. Credentials go into a per-device `snmp.conf` (mode 0600, dir 0700) under `$RUNTIME_DIRECTORY/snmp`, else the temp dir, pointed at by `SNMPCONFPATH` and removed after the poll. Never on the command line. A neighbour goes on the port whose ifIndex is its LLDP local port number, else whose name or description matches.
+- **State:** `up`, `unreachable` (a tool failed; its stderr in `error`), `misconfigured` (credentials unreadable or invalid).
+- **Out:** the node keeps the last round (`NodeEvent::Devices`), and `getTopology` answers it as `devices` (`DeviceNode` with `Common.DevicePort`s). The history keeps each port per tier (`device_ports`, at the poll time), read by `getDeviceSeries(since)`.
+- **Readers:** devtools `cp devices`, `cp device-series`; the console draws a `device` card per device and a `wire` link to each machine either side names as its LLDP neighbour.
+
 ## See also
 
 - [../worker/runtime.md](../worker/runtime.md) — the worker's side: register, heartbeat, what it serves back

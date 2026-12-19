@@ -98,3 +98,14 @@ struct FlowPoint {
 struct FlowSeries {
   points @0 :List(FlowPoint);
 }
+
+# One device port at one point.
+struct DevicePoint {
+  at @0 :Int64;
+  device @1 :Text;
+  port @2 :Common.DevicePort;
+}
+
+struct DeviceSeries {
+  points @0 :List(DevicePoint);
+}

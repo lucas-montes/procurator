@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T25 done; T16 waits on its manual run. Next: T26. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T26 done; T16 waits on its manual run. Next: T27. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -630,7 +630,20 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - Nothing runs when no devices are configured.
 - **Done:** one device simulated with snmpsim appears with its ports, linked to hosts through LLDP.
 - **Verify:** tests against snmpsim fixtures.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:**
+    - `control_plane/src/devices.rs`: config, credentials file (v2c/v3), poll with net-snmp tools and a private `snmp.conf`, IF-MIB and LLDP-MIB;
+    - `getTopology.devices`, the `device_ports` history and `getDeviceSeries`;
+    - devtools `cp devices`, `cp device-series`;
+    - console `device` cards and `wire` links;
+    - Nix: `devices`, `devices_poll_interval_millis`, net-snmp on PATH when devices exist, `RuntimeDirectory` 0700, a restart on device changes.
+  - **Checked:** clippy clean, 409 workspace tests pass (the config tests were adapted to the two new fields). A scratch `snmpd` (net-snmp 5.9.5.2) on 127.0.0.1:11161 stood in for the switch, with LLDP-MIB rows set by `override` (port 2 sees `w1` `eno1`). My scratch control plane polled it as `switch-v3` (v3 authPriv, SHA/AES) and `switch-v2c`, plus `gone` (no agent). `cp devices` showed both up with four ports, counters, and the neighbour on eno1, and `gone` unreachable with snmpget's timeout. `cp device-series` returned the stored points. `/api/atlas` had the device cards (`gone` failed) and `wire:device:switch-*>machine:w1`.
+  - **Differences:**
+    - snmpsim was replaced by net-snmp's own `snmpd`: snmpsim is Python, and the project avoids Python tooling;
+    - `sysDescr` stands for the firmware (no ENTITY-MIB);
+    - credentials are read at each poll, so a changed file applies at the next round;
+    - the device list itself needs a restart.
+  - **Proposed tests (not written):** `rows()` on `-On -Oq` output (quoted strings, "No Such Object", counters); `Credentials::conf` for 2c, 3 and the refusals; the neighbour placement by local port number and by description; `record_devices`/`device_series` round trip.
 
 ### T27: Cost model (D8)
 - **Boundaries:**

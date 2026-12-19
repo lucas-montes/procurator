@@ -499,3 +499,19 @@ struct WorkerEvent {
   service @3 :Text;                 # empty: the VM itself
   detail @4 :Text;
 }
+
+# One interface of a network device (plan T26), from IF-MIB and LLDP-MIB.
+# Octets and errors are the device's own cumulative counters.
+struct DevicePort {
+  index @0 :UInt32;              # ifIndex
+  name @1 :Text;                 # ifName, else ifDescr
+  descr @2 :Text;
+  status @3 :Text;               # ifOperStatus: up, down, testing, …
+  speedMbps @4 :UInt64;          # ifHighSpeed
+  inOctets @5 :UInt64;
+  outOctets @6 :UInt64;
+  inErrors @7 :UInt64;
+  outErrors @8 :UInt64;
+  neighbor @9 :Text;             # LLDP: the neighbour's system name
+  neighborPort @10 :Text;
+}

@@ -15,6 +15,7 @@ use std::{
 use serde::Deserialize;
 
 use super::deployments::DeploymentsConfig;
+use super::devices::DeviceEntry;
 use super::facts::{FactRules, FactRulesError};
 use super::metrics::MetricsConfig;
 use super::people::{Directory, DirectoryError};
@@ -80,6 +81,10 @@ pub struct Config {
     /// The cluster's fact settings (`src/facts.rs`, JSON from the Nix
     /// module): defaults and tag definitions; none: neither.
     facts: Option<std::path::PathBuf>,
+    /// Routers and switches polled over SNMP (`src/devices.rs`); empty: none.
+    devices: Vec<DeviceEntry>,
+    /// How often each device is polled.
+    devices_poll_interval_millis: std::num::NonZeroU64,
 }
 
 impl Config {
@@ -96,6 +101,7 @@ impl Config {
         Intervals {
             state_log: std::time::Duration::from_millis(self.state_log_interval_millis.get()),
             metrics_pull: std::time::Duration::from_millis(self.metrics_pull_interval_millis.get()),
+            devices_poll: std::time::Duration::from_millis(self.devices_poll_interval_millis.get()),
         }
     }
     #[must_use]
@@ -105,6 +111,10 @@ impl Config {
     #[must_use]
     pub fn metrics(&self) -> Option<&MetricsConfig> {
         self.metrics.as_ref()
+    }
+    #[must_use]
+    pub fn devices(&self) -> &[DeviceEntry] {
+        &self.devices
     }
     #[must_use]
     pub fn deployments(&self) -> Option<&DeploymentsConfig> {
@@ -252,12 +262,18 @@ impl std::error::Error for ConfigError {}
 pub struct Intervals {
     state_log: std::time::Duration,
     metrics_pull: std::time::Duration,
+    devices_poll: std::time::Duration,
 }
 
 impl Intervals {
     #[must_use]
     pub fn state_log(&self) -> std::time::Duration {
         self.state_log
+    }
+
+    #[must_use]
+    pub fn devices_poll(&self) -> std::time::Duration {
+        self.devices_poll
     }
 
     #[must_use]
@@ -273,7 +289,7 @@ mod tests {
     /// A config with the `[[workers]]` tables in `workers`.
     fn config_toml(workers: &str) -> String {
         format!(
-            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\n\n{workers}"
+            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\n\n{workers}"
         )
     }
 
@@ -346,7 +362,7 @@ labels = []
     #[test]
     fn rejects_empty_hostname() {
         let config: Config =
-            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\nworkers = []\n")
+            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\nworkers = []\n")
                 .expect("blank-hostname config still parses as TOML");
         let err = format!(
             "{}",

@@ -69,6 +69,9 @@ interface Master(BackendConfig) {
   # Every VM's flows since a unix time, oldest first; each flow once, from
   # the worker running its source VM (needs `[metrics]`).
   getFlowSeries @19 (since :Int64) -> (result :Common.Result(History.FlowSeries, Text));
+  # Every device port's counters since a unix time, oldest first (needs
+  # `[metrics]`).
+  getDeviceSeries @20 (since :Int64) -> (result :Common.Result(History.DeviceSeries, Text));
 }
 
 # What a publish or rollback made current.
@@ -145,6 +148,19 @@ struct Topology {
   scopes @0 :List(ScopeNode);
   machines @1 :List(Machine);
   drift @2 :List(Drift);
+  devices @3 :List(DeviceNode);   # routers and switches; none configured: empty
+}
+
+# A polled network device (plan T26).
+struct DeviceNode {
+  name @0 :Text;
+  address @1 :Text;
+  state @2 :Text;       # up, unreachable or misconfigured
+  error @3 :Text;
+  descr @4 :Text;       # sysDescr: model and firmware
+  sysName @5 :Text;
+  polledAt @6 :Int64;
+  ports @7 :List(Common.DevicePort);
 }
 
 struct ScopeNode {

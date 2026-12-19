@@ -180,7 +180,7 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | VM NIC: tap, MAC, IP, bridge | Hardware tab, routes | worker inventory report | have on the worker, not exported | T13, T14 |
 | Host NIC model, driver, firmware, link speed; BIOS; CPU; disks + SMART; LLDP switch port | Hardware tab, Physical view, routes | sysfs, ethtool, DMI, smartctl, lldpd on the worker, in the inventory report | have (SMART unknown under the worker sandbox) | T25 |
 | Power draw per machine | Cost | RAPL energy counters or IPMI DCMI, by the worker | have (RAPL needs `hardware.power`) | T25 |
-| Router / switch inventory, ports, errors, firmware, LLDP neighbours | network gear cards | SNMP polled by the control plane from devices in platform config | new, optional | T26 |
+| Router / switch inventory, ports, errors, firmware, LLDP neighbours | network gear cards | SNMP polled by the control plane from devices in platform config | have (`control-plane/node-state.md` Network devices) | T26 |
 | Machine prices (monthly, or purchase + lifetime + extras) and electricity price | Cost | platform config | new | T27 |
 | Incidents (open/closed, affected, start, owner group) | Incident | derived by the control plane from health transitions; owner from the directory | new | T28 |
 | Attack paths, blast radius, reachability, drift (undeclared links) | Attack paths, Incident, Data flow, link styling | computed from the graph | new (pure computation) | T19, T29 |

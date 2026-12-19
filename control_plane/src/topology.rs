@@ -9,6 +9,7 @@ use capnp::message::ReaderOptions;
 use commands::{common_capnp, master_capnp};
 use deployment::{Model, ServiceFacts, ServiceInfo, Value, VmInfo};
 
+use crate::devices::Device;
 use crate::dto::Installed;
 use crate::facts::FactRules;
 use crate::metrics::{FlowSample, VmSample};
@@ -60,7 +61,7 @@ fn message(
 pub fn build(
     scopes: &[&Installed],
     machines: &[MachineInput<'_>],
-    drift: &[Drift],
+    (drift, devices): (&[Drift], &[Device]),
     facts: &FactRules,
 ) -> Result<Vec<u8>, capnp::Error> {
     let inventories: Vec<_> = machines
@@ -111,6 +112,11 @@ pub fn build(
     let mut list = topology.reborrow().init_machines(len(machines.len())?);
     for (index, machine) in machines.iter().enumerate() {
         write_machine(machine, list.reborrow().get(len(index)?))?;
+    }
+
+    let mut list = topology.reborrow().init_devices(len(devices.len())?);
+    for (index, device) in devices.iter().enumerate() {
+        device.write(list.reborrow().get(len(index)?));
     }
 
     let mut list = topology.init_drift(len(drift.len())?);

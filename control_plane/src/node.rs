@@ -69,6 +69,8 @@ struct NodeState {
     runtime: HashMap<WorkerId, Runtime>,
     /// Cluster fact settings and directory groups (D4).
     facts: FactRules,
+    /// The last round of device polls.
+    devices: Vec<crate::devices::Device>,
 }
 
 /// One worker's last `register`, `heartbeat` and `inventory` messages
@@ -107,6 +109,7 @@ impl NodeState {
             registry,
             scopes: BTreeMap::new(),
             facts: FactRules::default(),
+            devices: Vec::new(),
             reports: HashMap::new(),
             runtime: HashMap::new(),
         }
@@ -283,6 +286,12 @@ impl NodeState {
         }
     }
 
+    /// Keeps the last round of device polls.
+    fn polled(&mut self, devices: Vec<crate::devices::Device>) -> NodeReply {
+        self.devices = devices;
+        NodeReply::Reported
+    }
+
     /// Samples pulled from `worker`: its report gets the newest.
     fn measured(&mut self, worker: &WorkerId, newest: Option<Measured>, latest: Vec<u8>) {
         let Some(newest) = newest else {
@@ -356,7 +365,7 @@ impl NodeState {
             ));
         }
         if let Some(drift) = drift {
-            return topology::build(&scopes, &machines, drift, &self.facts);
+            return topology::build(&scopes, &machines, (drift, &self.devices), &self.facts);
         }
         let mut found = Vec::new();
         for id in &ids {
@@ -380,7 +389,7 @@ impl NodeState {
                 ));
             }
         }
-        topology::build(&scopes, &machines, &found, &self.facts)
+        topology::build(&scopes, &machines, (&found, &self.devices), &self.facts)
     }
 
     /// Writes the `cluster`, per-scope `deployment` and per-worker `desired`
@@ -586,6 +595,7 @@ impl Node {
             NodeEvent::Preview { file } => Ok(NodeReply::Plan(self.state.preview(&file)?)),
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetTopology => self.topology(),
+            NodeEvent::Devices(devices) => Ok(self.state.polled(devices)),
             NodeEvent::GetWorker { worker_id } => Ok(NodeReply::Worker(
                 self.state.worker_snapshot(&worker_id).map(Box::new),
             )),

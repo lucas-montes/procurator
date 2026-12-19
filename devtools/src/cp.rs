@@ -66,6 +66,14 @@ pub enum CpCommand {
         #[arg(long, default_value_t = 100)]
         limit: u32,
     },
+    /// Network devices from their last poll: state, model, each port with
+    /// its counters and LLDP neighbour.
+    Devices,
+    /// Every device port's counters since a unix time (needs `[metrics]`).
+    DeviceSeries {
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+    },
     /// Each machine's hardware from its last inventory (BIOS, CPU, NICs
     /// with LLDP neighbours, disks with SMART) and its power now.
     Hardware,
@@ -167,6 +175,8 @@ pub async fn run(
         CpCommand::Topology => topology(client, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
         CpCommand::Hardware => hardware(client, json).await,
+        CpCommand::Devices => devices(client, json).await,
+        CpCommand::DeviceSeries { since } => device_series(client, since, json).await,
         CpCommand::Flows => flows(client, json).await,
         CpCommand::FlowSeries { since } => flow_series(client, since, json).await,
         CpCommand::Trace { trace_id } => trace(client, &trace_id, json).await,
@@ -1035,4 +1045,97 @@ async fn hardware(client: master::Client<vm_config::Owned>, json: bool) -> Resul
     hosts.print(json)?;
     nics.print(json)?;
     disks.print(json)
+}
+
+async fn devices(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.get_topology_request().send().promise.await?;
+    let topology = response.get()?.get_topology()?;
+    let mut devices = Table::new(&[
+        "device",
+        "address",
+        "state",
+        "sys_name",
+        "descr",
+        "polled_at",
+        "error",
+    ]);
+    let mut ports = Table::new(&[
+        "device",
+        "index",
+        "port",
+        "status",
+        "mbps",
+        "in_octets",
+        "out_octets",
+        "in_errors",
+        "out_errors",
+        "neighbor",
+        "neighbor_port",
+    ]);
+    for device in topology.get_devices()? {
+        let name = rpc::text(device.get_name()?)?;
+        devices.row(vec![
+            name.clone(),
+            rpc::text(device.get_address()?)?,
+            rpc::text(device.get_state()?)?,
+            rpc::text(device.get_sys_name()?)?,
+            rpc::text(device.get_descr()?)?,
+            device.get_polled_at().to_string(),
+            rpc::text(device.get_error()?)?,
+        ]);
+        for port in device.get_ports()? {
+            let mut row = vec![name.clone(), port.get_index().to_string()];
+            row.extend(port_row(port)?);
+            ports.row(row);
+        }
+    }
+    devices.print(json)?;
+    ports.print(json)
+}
+
+/// A port's columns after its device and index.
+fn port_row(port: common_capnp::device_port::Reader<'_>) -> Result<Vec<String>, Error> {
+    Ok(vec![
+        rpc::text(port.get_name()?)?,
+        rpc::text(port.get_status()?)?,
+        port.get_speed_mbps().to_string(),
+        port.get_in_octets().to_string(),
+        port.get_out_octets().to_string(),
+        port.get_in_errors().to_string(),
+        port.get_out_errors().to_string(),
+        rpc::text(port.get_neighbor()?)?,
+        rpc::text(port.get_neighbor_port()?)?,
+    ])
+}
+
+async fn device_series(
+    client: master::Client<vm_config::Owned>,
+    since: i64,
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.get_device_series_request();
+    request.get().set_since(since);
+    let response = request.send().promise.await?;
+    let points =
+        decode_result::<history_capnp::device_series::Owned>(response.get()?.get_result()?)?
+            .get_points()?;
+    let mut table = Table::new(&[
+        "at",
+        "device",
+        "port",
+        "status",
+        "mbps",
+        "in_octets",
+        "out_octets",
+        "in_errors",
+        "out_errors",
+        "neighbor",
+        "neighbor_port",
+    ]);
+    for point in points {
+        let mut row = vec![point.get_at().to_string(), rpc::text(point.get_device()?)?];
+        row.extend(port_row(point.get_port()?)?);
+        table.row(row);
+    }
+    table.print(json)
 }

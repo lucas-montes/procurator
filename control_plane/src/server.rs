@@ -1165,6 +1165,32 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
+    fn get_device_series(
+        &mut self,
+        params: commands::master_capnp::master::GetDeviceSeriesParams<T>,
+        mut results: commands::master_capnp::master::GetDeviceSeriesResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let history = self.history.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let since = params.get()?.get_since();
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.device_series(since, now()).await {
+                Ok(points) => {
+                    let mut items = result.init_ok().init_points(count(points.len()));
+                    for (index, point) in (0..).zip(&points) {
+                        point.write(items.reborrow().get(index));
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
     fn get_flow_series(
         &mut self,
         params: commands::master_capnp::master::GetFlowSeriesParams<T>,

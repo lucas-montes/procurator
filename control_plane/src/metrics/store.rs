@@ -22,8 +22,9 @@ use commands::history_capnp;
 
 use super::config::{MetricsConfig, Tier};
 use super::sample::{FlowSample, HostSample, ServiceSample, VmSample};
+use crate::devices::Device;
 
-const SCHEMA: [&str; 11] = [
+const SCHEMA: [&str; 12] = [
     "CREATE TABLE IF NOT EXISTS samples (
         tier INTEGER NOT NULL,
         scope TEXT NOT NULL,
@@ -113,6 +114,19 @@ const SCHEMA: [&str; 11] = [
         opened INTEGER NOT NULL, connections INTEGER NOT NULL,
         PRIMARY KEY (tier, worker, vm, destination, port, protocol, bucket)
     )",
+    // Each network device port (`devices.rs`), the device's own counters.
+    "CREATE TABLE IF NOT EXISTS device_ports (
+        tier INTEGER NOT NULL,
+        device TEXT NOT NULL,
+        port TEXT NOT NULL,
+        bucket INTEGER NOT NULL,
+        at INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        speed_mbps INTEGER NOT NULL,
+        in_octets INTEGER NOT NULL, out_octets INTEGER NOT NULL,
+        in_errors INTEGER NOT NULL, out_errors INTEGER NOT NULL,
+        PRIMARY KEY (tier, device, port, bucket)
+    )",
 ];
 
 /// `(table, column definition)` added since the table was first made.
@@ -180,6 +194,33 @@ pub struct HostPoint {
     cpus: i64,
     /// None: unknown, or recorded before power was.
     power_watts: Option<f64>,
+}
+
+/// One device port at one point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePoint {
+    at: i64,
+    device: String,
+    port: String,
+    status: String,
+    counters: [i64; 5],
+}
+
+impl DevicePoint {
+    /// Writes the point as `Master.getDeviceSeries` answers it.
+    pub fn write(&self, mut out: history_capnp::device_point::Builder<'_>) {
+        out.set_at(self.at);
+        out.set_device(&self.device);
+        let mut port = out.init_port();
+        port.set_name(&self.port);
+        port.set_status(&self.status);
+        let [speed, in_octets, out_octets, in_errors, out_errors] = self.counters.map(unsigned);
+        port.set_speed_mbps(speed);
+        port.set_in_octets(in_octets);
+        port.set_out_octets(out_octets);
+        port.set_in_errors(in_errors);
+        port.set_out_errors(out_errors);
+    }
 }
 
 /// One VM's flow to one destination at one point.
@@ -704,6 +745,13 @@ impl Store {
                 .await
                 .map_err(store_error)?
                 .rows_affected();
+            removed += sqlx::query("DELETE FROM device_ports WHERE tier = ? AND at < ?")
+                .bind(int(tier.resolution_secs()))
+                .bind(now - int(tier.keep_secs()))
+                .execute(&self.pool)
+                .await
+                .map_err(store_error)?
+                .rows_affected();
             removed += sqlx::query("DELETE FROM flows WHERE tier = ? AND at < ?")
                 .bind(int(tier.resolution_secs()))
                 .bind(now - int(tier.keep_secs()))
@@ -825,6 +873,87 @@ impl Store {
                         .try_get::<Option<String>, _>("latency_buckets")
                         .map_err(store_error)?
                         .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// Keeps one round of device polls in every tier, at each device's poll
+    /// time (the last of a bucket wins).
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn record_devices(&self, devices: &[Device]) -> Result<(), StoreError> {
+        for tier in &self.tiers {
+            for device in devices {
+                let now = device.polled_at();
+                let bucket = now - now.rem_euclid(int(tier.resolution_secs()));
+                for port in device.ports() {
+                    sqlx::query(
+                        "INSERT OR REPLACE INTO device_ports
+                           (tier, device, port, bucket, at, status, speed_mbps, in_octets,
+                            out_octets, in_errors, out_errors)
+                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    )
+                    .bind(int(tier.resolution_secs()))
+                    .bind(device.name())
+                    .bind(port.name())
+                    .bind(bucket)
+                    .bind(now)
+                    .bind(port.status())
+                    .bind(int(port.speed_mbps()))
+                    .bind(int(port.in_octets()))
+                    .bind(int(port.out_octets()))
+                    .bind(int(port.in_errors()))
+                    .bind(int(port.out_errors()))
+                    .execute(&self.pool)
+                    .await
+                    .map_err(store_error)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Every device port point since `since`, oldest first.
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn device_series(
+        &self,
+        since: i64,
+        now: i64,
+    ) -> Result<Vec<DevicePoint>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT at, device, port, status, speed_mbps, in_octets, out_octets, in_errors,
+                    out_errors
+             FROM device_ports WHERE tier = ? AND at >= ?
+             ORDER BY bucket, device, port",
+        )
+        .bind(self.tier_for(since, now))
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(store_error)?;
+        rows.iter()
+            .map(|row| {
+                let number = |column: &str| -> Result<i64, StoreError> {
+                    row.try_get(column).map_err(store_error)
+                };
+                Ok(DevicePoint {
+                    at: number("at")?,
+                    device: row.try_get("device").map_err(store_error)?,
+                    port: row.try_get("port").map_err(store_error)?,
+                    status: row.try_get("status").map_err(store_error)?,
+                    counters: [
+                        number("speed_mbps")?,
+                        number("in_octets")?,
+                        number("out_octets")?,
+                        number("in_errors")?,
+                        number("out_errors")?,
+                    ],
                 })
             })
             .collect()
