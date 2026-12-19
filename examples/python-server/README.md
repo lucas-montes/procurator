@@ -5,6 +5,7 @@ A small Python HTTP service: `GET /` greets, `GET /health` returns `{"status": "
 | File | What it is |
 |------|------------|
 | `src/hello/server.py` | The app (stdlib only). Reads `--config <file>` (JSON: `port`, `name`) and rereads it on SIGHUP; reports whether systemd gave it the `token` credential |
+| `src/hello/caller.py` | `hello-caller` (stdlib only): every `interval` s, GETs `/` through the worker ingress (at the VM's gateway, `ingress_port`) for each host in `calls` and for the `undeclared` one, and prints each status |
 | `tests/` | pytest suite, run during the package build |
 | `flake.nix` | The outputs below |
 
@@ -12,7 +13,7 @@ A small Python HTTP service: `GET /` greets, `GET /health` returns `{"status": "
 
 - `packages.default`: the app.
 - `apps.default`: runs the app (`nix run . -- --config <file>`).
-- `procuratorDeployment`: the deployment file (schema 3) of `python-server/dev`, built with `procurator.lib.<system>.service` and `.deployment`: one VM `hello` (1 CPU, 512 MiB, on `worker-1`) running one service `hello` (port `http` 8000, routed, health `/health`, settings reloaded with SIGHUP). The CI deploys it from the deploy branch.
+- `procuratorDeployment`: the deployment file (schema 3) of `python-server/dev`, built with `procurator.lib.<system>.service` and `.deployment`: two VMs on `worker-1`: `hello` (1 CPU, 512 MiB) running the service `hello` (port `http` 8000, routed, health `/health`, settings reloaded with SIGHUP), and `caller` (1 CPU, 256 MiB) running `caller`, which declares a call to `hello.dev.python-server` port `http` and also calls `nothing.dev.python-server` without declaring it. Its journal (`worker logs caller.dev.python-server --service caller`) should show `declared hello.dev.python-server: 200` and `undeclared nothing.dev.python-server: 403`; the atlas shows the call link from `caller` to `hello` with its counts. Calls need the worker ingress to listen where the VM can reach it (the bridge, e.g. `0.0.0.0:18100`), not `127.0.0.1`. The CI deploys it from the deploy branch.
 
 ## Deploy with devtools
 

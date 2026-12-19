@@ -6,8 +6,11 @@
 //! routes, and the Internet. Links: the Internet to each such ingress, and
 //! each declared route from its worker's ingress to the VM, with the
 //! ingress counters and the hops packets take (ingress, bridge, TAP, the
-//! VM's NIC). Declared calls (T21), spans and flows (T23, T24), effective
-//! facts and zones (T22) and hardware (T25) are not in it yet.
+//! VM's NIC), and each call from a VM to another VM's service: the declared
+//! ones, and the counters the called VM keeps per caller
+//! (`<service> <- <caller vm>`), declared or not. Spans and flows (T23,
+//! T24), effective facts and zones (T22) and hardware (T25) are not in it
+//! yet.
 
 use commands::{common_capnp, master_capnp};
 
@@ -110,6 +113,7 @@ pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
         ));
     }
 
+    call_links(topology, statuses, &mut links)?;
     machines(topology, &declared, &mut nodes, &mut groups)?;
     ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
 
@@ -175,7 +179,7 @@ fn vm_card(
         }
     }
     let observed = match status {
-        Some(status) => observed(status.get_requests()?),
+        Some(status) => observed(status.get_requests()?)?,
         None => None,
     };
     for service in vm.get_services()? {
@@ -425,23 +429,155 @@ fn load(status: common_capnp::vm_status::Reader<'_>) -> Result<Load, capnp::Erro
 }
 
 /// The VM's ingress counters, summed over its paths; none when it saw no
-/// request.
+/// request. Calls from other VMs are left out: they are their own links.
 fn observed(
     requests: capnp::struct_list::Reader<'_, common_capnp::endpoint_stats::Owned>,
-) -> Option<Observed> {
+) -> Result<Option<Observed>, capnp::Error> {
     let mut sum: Option<Observed> = None;
     for path in requests {
-        let one = Observed::new(
-            path.get_requests(),
-            (path.get_client_errors(), path.get_server_errors()),
-            (path.get_latency_ms_sum(), path.get_latency_ms_max()),
-        );
-        sum = Some(match sum {
-            Some(total) => total.plus(&one),
-            None => one,
-        });
+        if path.get_path()?.to_str()?.contains(CALLED_BY) {
+            continue;
+        }
+        sum = Some(add(sum, stats(path)));
     }
-    sum
+    Ok(sum)
+}
+
+fn stats(path: common_capnp::endpoint_stats::Reader<'_>) -> Observed {
+    Observed::new(
+        path.get_requests(),
+        (path.get_client_errors(), path.get_server_errors()),
+        (path.get_latency_ms_sum(), path.get_latency_ms_max()),
+    )
+}
+
+fn add(sum: Option<Observed>, one: Observed) -> Observed {
+    match sum {
+        Some(total) => total.plus(&one),
+        None => one,
+    }
+}
+
+/// The separator in a called VM's counter key: `<service> <- <caller vm>`.
+const CALLED_BY: &str = " <- ";
+
+/// One call: from `vm:<caller>` to `vm:<called>`, for the called service's
+/// host and port.
+struct CallLink {
+    caller: String,
+    called: String,
+    worker: String,
+    host: String,
+    port: Option<String>,
+    declared: bool,
+    observed: Option<Observed>,
+}
+
+/// Which VM serves each service host: (host, vm key, worker).
+fn serving(
+    topology: master_capnp::topology::Reader<'_>,
+) -> Result<Vec<(String, String, String)>, capnp::Error> {
+    let mut serving = Vec::new();
+    for scope in topology.get_scopes()? {
+        let (environment, project) = (
+            scope.get_environment()?.to_str()?,
+            scope.get_project()?.to_str()?,
+        );
+        for vm in scope.get_vms()? {
+            for service in vm.get_services()? {
+                serving.push((
+                    format!("{}.{environment}.{project}", service.get_name()?.to_str()?),
+                    text(vm.get_key()?)?,
+                    text(vm.get_worker()?)?,
+                ));
+            }
+        }
+    }
+    Ok(serving)
+}
+
+/// A link for each declared call and each counted one. A declared call
+/// whose target no file has stays out (publish refuses it).
+fn call_links(
+    topology: master_capnp::topology::Reader<'_>,
+    statuses: Option<capnp::struct_list::Reader<'_, common_capnp::vm_status::Owned>>,
+    links: &mut Vec<Link>,
+) -> Result<(), capnp::Error> {
+    let serving = serving(topology)?;
+    let mut calls: Vec<CallLink> = Vec::new();
+    for scope in topology.get_scopes()? {
+        for vm in scope.get_vms()? {
+            let from = vm.get_key()?.to_str()?;
+            for service in vm.get_services()? {
+                for call in service.get_calls()? {
+                    let host = call.get_host()?.to_str()?;
+                    let Some((_, called, worker)) =
+                        serving.iter().find(|(serves, _, _)| serves == host)
+                    else {
+                        continue;
+                    };
+                    calls.push(CallLink {
+                        caller: String::from(from),
+                        called: called.clone(),
+                        worker: worker.clone(),
+                        host: String::from(host),
+                        port: Some(text(call.get_port()?)?),
+                        declared: true,
+                        observed: None,
+                    });
+                }
+            }
+        }
+    }
+    for status in statuses.into_iter().flatten() {
+        let target = status.get_id()?.to_str()?;
+        for path in status.get_requests()? {
+            let Some((service, caller)) = path.get_path()?.to_str()?.split_once(CALLED_BY) else {
+                continue;
+            };
+            let Some((host, _, worker)) = serving
+                .iter()
+                .find(|(serves, vm, _)| vm == target && serves.split('.').next() == Some(service))
+            else {
+                continue;
+            };
+            match calls
+                .iter_mut()
+                .find(|link| link.caller == caller && link.host == *host)
+            {
+                Some(link) => link.observed = Some(add(link.observed.take(), stats(path))),
+                None => calls.push(CallLink {
+                    caller: String::from(caller),
+                    called: String::from(target),
+                    worker: worker.clone(),
+                    host: host.clone(),
+                    port: None,
+                    declared: false,
+                    observed: Some(stats(path)),
+                }),
+            }
+        }
+    }
+    for call in calls {
+        links.push(Link::new(
+            (
+                "call",
+                format!("vm:{}", call.caller),
+                format!("vm:{}", call.called),
+            ),
+            "http",
+            call.port,
+            Some(call.host),
+            call.declared,
+            call.observed,
+            vec![Hop::new(
+                "ingress",
+                format!("ingress@{}", call.worker),
+                call.worker,
+            )],
+        ));
+    }
+    Ok(())
 }
 
 /// `failed` and `absent` VMs are failed and missing; a running one is

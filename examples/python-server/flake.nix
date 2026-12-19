@@ -63,6 +63,27 @@
         path = "/health";
       };
     };
+
+    # A second service: calls hello through the worker's ingress every 10 s,
+    # and once more a host it did not declare, which the ingress refuses
+    # (403). Its journal shows both answers; the atlas shows the call.
+    caller = lib.service {
+      name = "caller";
+      package = app;
+      command = ["${app}/bin/hello-caller" "--config" "\${config}"];
+      settings = {
+        # The worker ingress's port; the caller reaches it at its gateway.
+        ingress_port = 18100;
+        undeclared = "nothing.dev.python-server";
+        interval = 10;
+      };
+      calls = [
+        {
+          service = "hello.dev.python-server";
+          port = "http";
+        }
+      ];
+    };
   in {
     packages.${system}.default = app;
 
@@ -83,6 +104,13 @@
         cpus = 1;
         memoryMiB = 512;
         services = [hello];
+      };
+      # Same worker: calls go through that worker's ingress.
+      vms.caller = {
+        worker = "worker-1";
+        cpus = 1;
+        memoryMiB = 256;
+        services = [caller];
       };
     };
   };

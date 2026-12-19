@@ -179,6 +179,17 @@ struct Service {
   ports @6 :List(Port);
   health @7 :Endpoint;              # unset: none
   metrics @8 :Endpoint;             # unset: none
+  # What it may call through the worker's ingress: from its VM, a request
+  # whose Host is `host` (or `<host>.<ingress domain>`) reaches that
+  # service's `port`; any other host is refused.
+  calls @9 :List(Call);
+}
+
+# A call to another service: its route host `<service>.<environment>.<project>`
+# and the name of its port.
+struct Call {
+  host @0 :Text;
+  port @1 :Text;
 }
 
 struct Port {
@@ -234,6 +245,7 @@ struct UpdateCommand {
   routes @3 :List(Route);
   health @4 :Endpoint;              # unset: none
   metrics @5 :Endpoint;             # unset: none
+  calls @6 :List(Call);
 }
 
 struct ServiceRef {

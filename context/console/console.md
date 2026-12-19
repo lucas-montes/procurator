@@ -74,12 +74,15 @@ Log convention:
   links (Internet to each routing ingress; each declared route from the
   worker's ingress to the VM, with the ingress counters summed over the
   VM's paths and req/s from the previous read; hops ingress, bridge, TAP,
-  VM IP, only those known), groups (project scope, machine), drift,
+  VM IP, only those known; each call between VMs, from the topology's
+  declared `calls` and the called VM's `<service> <- <caller vm>` counters,
+  which the route links leave out; a counted call no file declares is a
+  link with `declared` false), groups (project scope, machine), drift,
   directory, history. Each fact carries `source` (`declared`, `observed`).
   Every change goes out as one `atlas` event (`delta.rs`: cards and links
   added or changed by id, removed ids, the rest whole when it changed).
-  Not yet: declared calls (T21), spans and flows (T23, T24), effective
-  facts and zones (T22), hardware (T25).
+  Not yet: spans and flows (T23, T24), effective facts and zones (T22),
+  hardware (T25).
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and

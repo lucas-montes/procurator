@@ -170,6 +170,8 @@ struct ServiceNode {
   health @5 :EndpointNode;   # empty port: none
   metrics @6 :EndpointNode;  # empty port: none
   healthState @7 :Text;      # the worker's last result; empty: not reported
+  # Declared calls: host `<service>.<environment>.<project>` and port name.
+  calls @8 :List(RouteNode);
 }
 
 struct PortNode {

@@ -27,6 +27,7 @@ pub struct Model<'a> {
     secrets: Vec<Secret<'a>>,
     ports: Vec<Port<'a>>,
     routes: Vec<Route<'a>>,
+    calls: Vec<Call<'a>>,
 }
 
 impl<'a> Model<'a> {
@@ -141,6 +142,28 @@ impl<'a> Model<'a> {
         self.routes
             .iter()
             .filter(move |route| self.ports[route.port.0].service == service)
+    }
+
+    /// Whether this scope has the service `host` names (`<service>.<environment>.<project>`)
+    /// with a port `port`.
+    fn answers(&self, host: &str, port: &str) -> bool {
+        let mut parts = host.split('.');
+        let (Some(name), Some(environment), Some(project), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        environment == self.environment
+            && project == self.project
+            && self.services.iter().enumerate().any(|(i, service)| {
+                service.name == name && self.ports_of(ServiceIx(i)).any(|p| p.name == port)
+            })
+    }
+
+    fn calls_of(&self, service: ServiceIx) -> impl Iterator<Item = &Call<'a>> {
+        self.calls
+            .iter()
+            .filter(move |call| call.service == service)
     }
 
     fn port_name(&self, port: PortIx) -> &str {
@@ -262,6 +285,15 @@ struct Route<'a> {
     host: Cow<'a, str>,
 }
 
+/// A call from a service to another one's port, through the ingress.
+#[derive(Debug)]
+struct Call<'a> {
+    service: ServiceIx,
+    /// The called service's route host, `<service>.<environment>.<project>`.
+    target: Cow<'a, str>,
+    port: Cow<'a, str>,
+}
+
 /// An HTTP endpoint on a port: health or metrics.
 #[derive(Debug)]
 struct Endpoint<'a> {
@@ -373,6 +405,16 @@ impl<'m, 'a> ServiceInfo<'m, 'a> {
         model
             .routes_of(ServiceIx(self.index))
             .map(move |route| (route.host.as_ref(), model.port_name(route.port)))
+    }
+
+    /// The services it calls: (route host of the called service, port name).
+    pub fn calls(&self) -> impl Iterator<Item = (&'m str, &'m str)> {
+        let index = self.index;
+        self.model
+            .calls
+            .iter()
+            .filter(move |call| call.service.0 == index)
+            .map(|call| (call.target.as_ref(), call.port.as_ref()))
     }
 
     /// Its health endpoint: (port name, path).

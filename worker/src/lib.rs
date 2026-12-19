@@ -103,6 +103,7 @@ async fn run<F>(
     let executor = setup.into_executor(reader_registry.clone(), tx);
     let collector = executor.clone();
     let prober = executor.clone();
+    let ingress_reach = executor.reach().clone();
     let server = Server::new(reader_registry.clone(), executor, rpc_listen_addr);
     let supervisor = Supervisor::new(writer_registry, rx);
 
@@ -111,7 +112,7 @@ async fn run<F>(
     let ingress_registry = reader_registry.clone();
     let ingress_task = task::spawn(async move {
         match ingress {
-            Some(ingress) => ingress::serve_ingress(ingress, ingress_registry).await,
+            Some(ingress) => ingress::serve_ingress(ingress, ingress_registry, ingress_reach).await,
             None => std::future::pending().await,
         }
     });

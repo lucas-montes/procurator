@@ -26,7 +26,7 @@ use tokio::sync::{mpsc::Sender, oneshot};
 
 use crate::{
     applied::{self, Applied, Update},
-    ingress::IngressRoute,
+    ingress::{IngressRoute, Reach, ServiceReach},
     observe::{Observer, Settings, Startup},
     spec::{LabelsRef, RouteRef, ServiceRef},
     vmm::{Command, Factory, Handle, Reader, Registry, Spec as _},
@@ -242,6 +242,8 @@ pub struct Executor<F: Factory> {
     secrets: Option<Rc<Path>>,
     claims: Claims,
     observer: Observer,
+    /// What each VM may call, for the ingress.
+    reach: Reach,
 }
 
 impl<F: Factory> Clone for Executor<F> {
@@ -254,6 +256,7 @@ impl<F: Factory> Clone for Executor<F> {
             secrets: self.secrets.clone(),
             claims: self.claims.clone(),
             observer: self.observer.clone(),
+            reach: self.reach.clone(),
         }
     }
 }
@@ -276,6 +279,7 @@ impl<F: Factory> Executor<F> {
             secrets: secrets.map(Rc::from),
             claims: Claims::default(),
             observer,
+            reach: Reach::default(),
         }
     }
 
@@ -297,6 +301,12 @@ impl<F: Factory> Executor<F> {
     #[must_use]
     pub fn state(&self) -> &Registry<F, Reader> {
         &self.state
+    }
+
+    /// What each VM may call; the ingress reads it.
+    #[must_use]
+    pub fn reach(&self) -> &Reach {
+        &self.reach
     }
 
     /// Runs `command`.
@@ -395,6 +405,7 @@ impl<F: Factory> Executor<F> {
                     .event("service_stopped", &key, name, String::new());
                 self.with_vm(&key, |vm| vm.set_routes(name, Vec::new()))
                     .await;
+                self.reach.drop_service(&key, name);
                 Ok(self.applied.edit::<F::BackendConfig>(&key, |old, spec| {
                     applied::drop_service(old, spec, name)
                 })?)
@@ -482,6 +493,13 @@ impl<F: Factory> Executor<F> {
             self.delete(&key).await;
             return Err(failure);
         }
+        for service in spec.get_services()? {
+            let name = service.get_name()?.to_str()?;
+            self.reach.put(
+                &key,
+                ServiceReach::read(name, service.get_ports()?, service.get_calls()?)?,
+            );
+        }
         if save {
             self.applied.save(&key, spec)?;
         }
@@ -503,6 +521,10 @@ impl<F: Factory> Executor<F> {
         let systemd = self.services(&key).await?;
         start(&systemd, &service, &secrets, action).await?;
         self.observer.service_started(&key, service.name());
+        self.reach.put(
+            &key,
+            ServiceReach::read(service.name(), wire.get_ports()?, wire.get_calls()?)?,
+        );
         Ok(self
             .applied
             .edit::<F::BackendConfig>(&key, |old, spec| applied::put_service(old, spec, wire))?)
@@ -565,6 +587,10 @@ impl<F: Factory> Executor<F> {
         if !self.with_vm(&key, |vm| vm.set_routes(name, routes)).await {
             return Err(not_running(&key));
         }
+        self.reach.put(
+            &key,
+            ServiceReach::read(name, command.get_ports()?, command.get_calls()?)?,
+        );
         self.observer
             .event("service_updated", &key, name, String::new());
         Ok(self.applied.edit::<F::BackendConfig>(&key, |old, spec| {
@@ -588,6 +614,7 @@ impl<F: Factory> Executor<F> {
     /// Deletes the VM `key`, if it runs.
     async fn delete(&self, key: &str) {
         self.observer.forget(key);
+        self.reach.drop_vm(key);
         self.observer.event("vm_deleted", key, "", String::new());
         let (reply, deleted) = oneshot::channel();
         if self

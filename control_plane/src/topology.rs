@@ -178,6 +178,13 @@ fn write_service(
         route.set_host(host);
         route.set_port(port);
     }
+    let calls: Vec<(&str, &str)> = service.calls().collect();
+    let mut list = out.reborrow().init_calls(len(calls.len())?);
+    for (index, (host, port)) in calls.iter().enumerate() {
+        let mut call = list.reborrow().get(len(index)?);
+        call.set_host(host);
+        call.set_port(port);
+    }
     if let Some((port, path)) = service.health() {
         let mut endpoint = out.reborrow().init_health();
         endpoint.set_port(port);

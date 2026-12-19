@@ -8,8 +8,8 @@ use std::fmt;
 use serde::Deserialize;
 
 use super::{
-    Endpoint, Model, Placement, Port, PortIx, Reload, Route, ScopeId, Secret, Service, ServiceIx,
-    Signal, Vm, VmIx, Volume,
+    Call, Endpoint, Model, Placement, Port, PortIx, Reload, Route, ScopeId, Secret, Service,
+    ServiceIx, Signal, Vm, VmIx, Volume,
 };
 
 #[cfg(test)]
@@ -119,6 +119,9 @@ pub enum Rule {
     UnknownPort,
     DerivedHost,
     HttpPath,
+    CallTarget,
+    UnknownService,
+    UnknownCallPort,
 }
 
 impl fmt::Display for Rule {
@@ -147,8 +150,12 @@ impl fmt::Display for Rule {
             Self::OutsidePackage => f.write_str("must be inside the service's package"),
             Self::ConfigMissing => write!(f, "is required: the command uses {CONFIG_TOKEN}"),
             Self::UnknownPort => f.write_str("must name a port of the service"),
-            Self::DerivedHost => f.write_str("must be <service>.<environment>.<project>"),
+            Self::DerivedHost | Self::CallTarget => {
+                f.write_str("must be <service>.<environment>.<project>")
+            }
             Self::HttpPath => f.write_str("must start with /"),
+            Self::UnknownService => f.write_str("must name a service of this file"),
+            Self::UnknownCallPort => f.write_str("must name a port of the called service"),
         }
     }
 }
@@ -171,6 +178,7 @@ enum Segment {
 /// The file's field names, as JSON spells them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
+    Calls,
     Cmdline,
     Command,
     Config,
@@ -195,6 +203,7 @@ enum Field {
     Routes,
     Secrets,
     Serial,
+    Service,
     Services,
     SizeMib,
     Version,
@@ -206,6 +215,7 @@ enum Field {
 impl Field {
     fn as_str(self) -> &'static str {
         match self {
+            Self::Calls => "calls",
             Self::Cmdline => "cmdline",
             Self::Command => "command",
             Self::Config => "config",
@@ -230,6 +240,7 @@ impl Field {
             Self::Routes => "routes",
             Self::Secrets => "secrets",
             Self::Serial => "serial",
+            Self::Service => "service",
             Self::Services => "services",
             Self::SizeMib => "sizeMiB",
             Self::Version => "version",
@@ -340,6 +351,23 @@ fn check_serial(path: Path, serial: &str) -> Result<(), Invalid> {
 }
 
 /// Whether `host` is `<service>.<environment>.<project>`.
+/// A call target `<service>.<environment>.<project>`: the service name and its
+/// scope, when every part is a name.
+fn split_host(host: &str) -> Option<(&str, ScopeId<'_>)> {
+    let mut parts = host.split('.');
+    let (service, environment, project) = (parts.next()?, parts.next()?, parts.next()?);
+    let named = [service, environment, project]
+        .iter()
+        .all(|part| check_name(Path::root(), part).is_ok());
+    (parts.next().is_none() && named).then_some((
+        service,
+        ScopeId {
+            project,
+            environment,
+        },
+    ))
+}
+
 fn is_derived_host(host: &str, service: &str, scope: ScopeId<'_>) -> bool {
     host.strip_prefix(service)
         .and_then(|rest| rest.strip_prefix('.'))
@@ -448,6 +476,9 @@ struct ServiceSource<'a> {
     health: Option<EndpointSource<'a>>,
     #[serde(borrow, default)]
     metrics: Option<EndpointSource<'a>>,
+    /// Services it calls through the ingress; optional, so older files stay valid.
+    #[serde(borrow, default)]
+    calls: Vec<CallSource<'a>>,
 }
 
 /// `"restart"` or `{ "signal": … }`.
@@ -483,6 +514,16 @@ struct PortSource<'a> {
     #[serde(borrow)]
     name: Text<'a>,
     port: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CallSource<'a> {
+    /// The called service's route host, `<service>.<environment>.<project>`.
+    #[serde(borrow)]
+    service: Text<'a>,
+    #[serde(borrow)]
+    port: Text<'a>,
 }
 
 #[derive(Deserialize)]
@@ -554,6 +595,46 @@ impl<'a> FileSource<'a> {
                 Rule::FileServices { max: MAX_SERVICES },
             )?;
         }
+        self.check_calls(vms, scope)
+    }
+
+    /// Calls into this file's own scope name one of its services and a port
+    /// of it; calls to other scopes are checked by [`super::cluster::Cluster`].
+    fn check_calls(&self, vms: Path, scope: ScopeId<'_>) -> Result<(), Invalid> {
+        for (i, vm) in self.vms.iter().enumerate() {
+            let services = vms.index(i).key(Field::Services);
+            for (j, service) in vm.services.iter().enumerate() {
+                let calls = services.index(j).key(Field::Calls);
+                for (k, call) in service.calls.iter().enumerate() {
+                    let at = calls.index(k);
+                    let Some((name, target)) = split_host(call.service.as_str()) else {
+                        continue;
+                    };
+                    if target != scope {
+                        continue;
+                    }
+                    let called = self
+                        .vms
+                        .iter()
+                        .flat_map(|vm| &vm.services)
+                        .find(|s| s.name.as_str() == name);
+                    let Some(called) = called else {
+                        return Err(Invalid {
+                            path: at.key(Field::Service),
+                            rule: Rule::UnknownService,
+                        });
+                    };
+                    ensure(
+                        called
+                            .ports
+                            .iter()
+                            .any(|p| p.name.as_str() == call.port.as_str()),
+                        at.key(Field::Port),
+                        Rule::UnknownCallPort,
+                    )?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -569,6 +650,7 @@ impl<'a> FileSource<'a> {
             secrets: Vec::new(),
             ports: Vec::new(),
             routes: Vec::new(),
+            calls: Vec::new(),
         };
         let vms = Path::root().key(Field::Vms);
         for (i, vm) in self.vms.into_iter().enumerate() {
@@ -762,7 +844,12 @@ impl<'a> ServiceSource<'a> {
                 Rule::Repeated,
             )?;
         }
+        self.check_calls(at)?;
+        self.check_endpoints(at, &port_names)
+    }
 
+    /// Health and metrics name a port of the service and an HTTP path.
+    fn check_endpoints(&self, at: Path, port_names: &HashSet<&str>) -> Result<(), Invalid> {
         for (key, endpoint) in [
             (Field::Health, &self.health),
             (Field::Metrics, &self.metrics),
@@ -780,6 +867,28 @@ impl<'a> ServiceSource<'a> {
                     Rule::HttpPath,
                 )?;
             }
+        }
+        Ok(())
+    }
+
+    /// Each call names a target `<service>.<environment>.<project>` and a
+    /// port, once.
+    fn check_calls(&self, at: Path) -> Result<(), Invalid> {
+        let calls = at.key(Field::Calls);
+        let mut called = HashSet::with_capacity(self.calls.len());
+        for (i, call) in self.calls.iter().enumerate() {
+            let at = calls.index(i);
+            ensure(
+                split_host(call.service.as_str()).is_some(),
+                at.key(Field::Service),
+                Rule::CallTarget,
+            )?;
+            check_name(at.key(Field::Port), call.port.as_str())?;
+            ensure(
+                called.insert((call.service.as_str(), call.port.as_str())),
+                at,
+                Rule::Repeated,
+            )?;
         }
         Ok(())
     }
@@ -831,6 +940,11 @@ impl<'a> ServiceSource<'a> {
                 service,
                 name: secret.name.0,
             }));
+        model.calls.extend(self.calls.into_iter().map(|call| Call {
+            service,
+            target: call.service.0,
+            port: call.port.0,
+        }));
         let reload = match self.reload {
             None | Some(ReloadSource::Word(ReloadWord::Restart)) => Reload::Restart,
             Some(ReloadSource::Signal(source)) => Reload::Signal(source.signal),

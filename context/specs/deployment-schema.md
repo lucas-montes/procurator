@@ -69,6 +69,7 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 | `services[].routes` | list | `{ host, port }`; `port` names a port of the service; `host` is `<service>.<environment>.<project>` (written by the Nix lib, checked by the parser) and unique in the file |
 | `services[].health` | object, optional | `{ port, path }`; `port` names a port of the service; `path` starts with `/` |
 | `services[].metrics` | object, optional | `{ port, path }`: the app's own metrics page (Prometheus text format), same rules as `health` |
+| `services[].calls` | list, optional | `{ service, port }`: a service this one calls through its worker's ingress. `service` is the called route host `<service>.<environment>.<project>`, any project; `port` names one of its ports. Each (service, port) once. A target in the same file is checked by the parser; any other at publish (`Cluster`), which refuses a target no deployment has. No version bump: files without it stay valid |
 
 Unknown fields are rejected everywhere.
 
@@ -113,13 +114,12 @@ encode(step) ─→ worker command (Cap'n Proto)
 ```
 - **`Model`:**
   - **Nodes:** scope, VM, service, port, route, secret name.
-  - **Edges:** service→VM, route→port, health and metrics→port.
+  - **Edges:** service→VM, route→port, health and metrics→port, service→called host and port (`calls`).
   - Typed IDs: `ScopeId` (`<project>/<environment>`), `VmId` (`<id>.<environment>.<project>`), `ServiceId` (`<vm key>/<name>`). Volumes, secrets, ports and routes are named within their VM or service (serial, name, host).
   - Inside one `Model`, edges are typed indices into its tables.
   - `Source` is internal: the public entry point is `Model::parse`.
   - Diffs, plan steps, observations and atlas nodes all key on these IDs.
-  - Service-to-service `calls` arrive later as one more edge type, through an optional file field.
-- **Change classes:** code (`package`, `command`), config, secrets, meta (`reload`, `routes`, `health`, `metrics`, `ports`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement, presence (a VM or service added or removed), revision. Facts and calls come later and only reach the control plane.
+- **Change classes:** code (`package`, `command`), config, secrets, meta (`reload`, `routes`, `health`, `metrics`, `ports`, `calls`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement, presence (a VM or service added or removed), revision. Facts come later and only reach the control plane.
 - **`Changes` text:** one line per change, `<target>: <field> <old> → <new> [<class>]`, or `<target>: added` / `removed`.
 - **`Plan` text:** one line per step, `<worker>: <action> (<reason>)`, e.g. `worker-1: reload hello.dev.python-server/hello with SIGHUP (config changed)`.
 - **`Applied`:** the control plane's ledger of what each worker replied as applied: per VM (on a worker) and per service, the stored `Model` whose command was applied. `plan` compares it with the desired `Model` through the same comparison as `diff`.
@@ -132,7 +132,7 @@ encode(step) ─→ worker command (Cap'n Proto)
 | Change | VM step | Service step |
 |---|---|---|
 | nothing | none | none |
-| `routes`, `health`, `metrics`, `ports` | none | update in place (ingress, prober), no restart |
+| `routes`, `health`, `metrics`, `ports`, `calls` | none | update in place (ingress, prober), no restart. A `calls` change made through the Nix lib also changes the config file, so it reloads or restarts too |
 | `config` with `reload = { signal }` | none | reload (swap the link, send the signal) |
 | `config` with `reload = "restart"`, `secrets` | none | restart |
 | `package`, `command` | none | restart |
@@ -161,7 +161,7 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 - `heartbeat(workerId, status, inventoryVersion)`: every `heartbeat_interval` (5 s). The runtime status (VM running/failed; unit active/inactive/failed) and a counter that changes whenever the inventory does. Its reply is liveness both ways: a failed reply makes the worker reconnect and register again.
 
 **Control plane → worker (calls on the registered `Worker` capability, over the worker's connection):**
-- **Commands** through one call, `execute(Command)`, where `Command` is a union with one variant per command (one encoder, one reply). Each is self-contained and idempotent, carrying its target state, and names its VM by `Labels`: `createVm(VmSpec)`, `deleteVm(vm)`, `resizeVm(vm, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, ports, routes, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`. Encoded only by `deployment` (`Step::encode`).
+- **Commands** through one call, `execute(Command)`, where `Command` is a union with one variant per command (one encoder, one reply). Each is self-contained and idempotent, carrying its target state, and names its VM by `Labels`: `createVm(VmSpec)`, `deleteVm(vm)`, `resizeVm(vm, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, ports, routes, calls, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`. Encoded only by `deployment` (`Step::encode`).
 - `inventory()`: each VM's network identity (tap, MAC, IP, bridge), with room for the host's hardware. Pulled after `register` and whenever `inventoryVersion` changes.
 - `metrics(since)`: the samples taken after `since`: host, VM, unit accounting, app `/metrics`, health, request counters. Pulled every `metrics_pull_interval_millis` (control plane). The worker samples every `metrics.collect_interval_millis`, scrapes app pages at most every `metrics.app_scrape_interval_millis`, and keeps `metrics.buffer_bytes` of samples, so they survive a disconnect; counters are cumulative. Each sample also carries the worker's events since the one before.
 - **Operator calls** (`readLogs`, `pauseVm`, `resumeVm`, and the commands): through the control plane on the registered capability (the console, `pcr-test cp`), or directly on the worker's own `Worker` RPC listener for testing a worker on its own (`pcr-test worker`). The listener has no auth, so it stays on trusted networks.

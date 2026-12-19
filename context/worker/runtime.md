@@ -65,7 +65,8 @@ and state lines, on one Tokio runtime; RPC, executor and heartbeat run on a
   - `reloadService`: the stored service with the new config; `SIGHUP`,
     `SIGUSR1`, `SIGUSR2` signal the main process, empty restarts.
   - `updateService`: replaces the service's ingress routes on the running
-    VM (`Handle::set_routes`); ports, health and metrics are stored only.
+    VM (`Handle::set_routes`) and its calls (`ingress.md`); ports, health
+    and metrics are stored only.
   - `stopService`: stops the unit and drops its routes.
 - **One command per VM at a time:** a second one for the same key answers
   `busy` (`Claims`).

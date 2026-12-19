@@ -10,7 +10,7 @@ use capnp::{
     serialize,
     traits::Owned,
 };
-use commands::common_capnp::{endpoint, port, route, service, vm_spec};
+use commands::common_capnp::{call, endpoint, port, route, service, vm_spec};
 
 /// Ending of a spec file.
 const EXTENSION: &str = "spec";
@@ -279,6 +279,7 @@ pub fn reload_service<B: Owned>(
 pub struct Update<'a> {
     ports: capnp::struct_list::Reader<'a, port::Owned>,
     routes: capnp::struct_list::Reader<'a, route::Owned>,
+    calls: capnp::struct_list::Reader<'a, call::Owned>,
     health: Option<endpoint::Reader<'a>>,
     metrics: Option<endpoint::Reader<'a>>,
 }
@@ -295,6 +296,7 @@ impl<'a> Update<'a> {
         Ok(Self {
             ports: command.get_ports()?,
             routes: command.get_routes()?,
+            calls: command.get_calls()?,
             health: if command.has_health() {
                 Some(command.get_health()?)
             } else {
@@ -313,8 +315,8 @@ impl<'a> Update<'a> {
     }
 }
 
-/// Sets the ports, health and metrics of the service `name`, and replaces
-/// its routes.
+/// Sets the ports, calls, health and metrics of the service `name`, and
+/// replaces its routes.
 ///
 /// # Errors
 ///
@@ -345,6 +347,7 @@ pub fn update_service<B: Owned>(
         service.set_reload_signal(kept.get_reload_signal()?);
         service.set_secrets(kept.get_secrets()?)?;
         service.set_ports(update.ports)?;
+        service.set_calls(update.calls)?;
         if let Some(health) = update.health {
             service.set_health(health)?;
         }

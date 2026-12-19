@@ -284,8 +284,8 @@ pub struct Link {
     id: String,
     from: String,
     to: String,
-    /// `route` (ingress to a VM's port) or `ingress` (the Internet to a
-    /// worker's ingress).
+    /// `route` (ingress to a VM's port), `ingress` (the Internet to a
+    /// worker's ingress) or `call` (a VM to another VM's service).
     kind: &'static str,
     protocol: &'static str,
     /// The port name on the receiving service, for routes.

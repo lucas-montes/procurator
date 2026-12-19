@@ -8,7 +8,7 @@
 use capnp::any_pointer;
 use commands::ch_capnp::vm_config;
 use commands::common_capnp::{
-    command, endpoint, labels, placement, port, route, service, service_command, vm_spec,
+    call, command, endpoint, labels, placement, port, route, service, service_command, vm_spec,
 };
 
 use super::super::super::{Endpoint, Model, Reload, Route, ServiceIx, VmId, VmIx};
@@ -96,6 +96,13 @@ impl Step<'_> {
                 if let Some(metrics) = &desired.metrics {
                     write_endpoint(model, metrics, update.reborrow().init_metrics());
                 }
+                write_calls(
+                    model,
+                    service,
+                    update
+                        .reborrow()
+                        .init_calls(count(model.calls_of(service).count())?),
+                );
                 Ok(())
             }
             Action::StopService { model, service } => {
@@ -181,6 +188,19 @@ fn service_command(
     write_service(model, service, command.init_service())
 }
 
+/// The services `service` calls: host and port name.
+fn write_calls(
+    model: &Model<'_>,
+    service: ServiceIx,
+    mut out: capnp::struct_list::Builder<'_, call::Owned>,
+) {
+    for (index, call) in (0..).zip(model.calls_of(service)) {
+        let mut entry = out.reborrow().get(index);
+        entry.set_host(&*call.target);
+        entry.set_port(&*call.port);
+    }
+}
+
 fn write_service(
     model: &Model<'_>,
     service: ServiceIx,
@@ -207,6 +227,12 @@ fn write_service(
         model,
         service,
         out.reborrow().init_ports(ports_len(model, service)?),
+    );
+    write_calls(
+        model,
+        service,
+        out.reborrow()
+            .init_calls(count(model.calls_of(service).count())?),
     );
     if let Some(health) = &desired.health {
         write_endpoint(model, health, out.reborrow().init_health());

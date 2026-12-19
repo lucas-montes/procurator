@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use super::{Model, ScopeId, VmId};
+use super::{Model, ScopeId, ServiceId, VmId};
 
 pub mod plan;
 #[cfg(test)]
@@ -56,7 +56,8 @@ impl<'m> Cluster<'m> {
     /// Check `models` together against the inventory `workers`.
     ///
     /// # Errors
-    /// When two models share a scope, or a VM is placed on an unknown worker.
+    /// When two models share a scope, a VM is placed on an unknown worker, or
+    /// a service calls a service or port no model has.
     pub fn new(
         models: &'m [Model<'m>],
         workers: &'m [Worker<'m>],
@@ -72,6 +73,15 @@ impl<'m> Cluster<'m> {
                     return Err(ClusterError::UnknownWorker {
                         vm: model.vm_id(vm),
                         worker,
+                    });
+                }
+            }
+            for call in &model.calls {
+                if !models.iter().any(|m| m.answers(&call.target, &call.port)) {
+                    return Err(ClusterError::UnknownCall {
+                        service: model.service_id(call.service),
+                        target: &call.target,
+                        port: &call.port,
                     });
                 }
             }
@@ -111,6 +121,12 @@ pub enum ClusterError<'m> {
     RepeatedScope(ScopeId<'m>),
     /// A VM is placed on a worker the inventory doesn't have.
     UnknownWorker { vm: VmId<'m>, worker: &'m str },
+    /// A service calls a service or port that no scope has.
+    UnknownCall {
+        service: ServiceId<'m>,
+        target: &'m str,
+        port: &'m str,
+    },
 }
 
 impl fmt::Display for ClusterError<'_> {
@@ -120,6 +136,14 @@ impl fmt::Display for ClusterError<'_> {
             Self::UnknownWorker { vm, worker } => {
                 write!(f, "vm {vm}: worker {worker} is not in the inventory")
             }
+            Self::UnknownCall {
+                service,
+                target,
+                port,
+            } => write!(
+                f,
+                "service {service} calls {target} port {port}, which no deployment has"
+            ),
         }
     }
 }

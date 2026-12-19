@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T20 done; T16 waits on its manual run. Next: T21. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T21 done; T16 waits on its manual run. Next: T22. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -505,7 +505,16 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - a call to a missing service is rejected at publish;
   - ingress series show the call per caller.
 - **Verify:** `cargo test -p deployment -p worker -p control_plane`, plus a manual run with both examples.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:**
+    - `deployment`: `calls: [{service, port}]` per service (`Call` edges in `Model`); the parser checks host shape, repeats, and same-file targets and ports; `Cluster::new` refuses a target no deployment has; `diff` gives `<service> call <host> <port>` meta changes; `updateService` and `Service` carry `calls`.
+    - Worker: `ingress/reach.rs` keeps each VM's ports and calls; the ingress finds the calling VM by source address, serves only its declared hosts (with or without the domain, any route or none), 403 otherwise, and counts each call on the called VM as `<service> <- <caller vm>`. Stored specs keep calls; restore rebuilds the table.
+    - Control plane topology carries each service's `calls`; the atlas draws `call` links (declared, plus counted ones) and keeps call counters out of route links.
+    - Nix lib `service { calls = [...] }`, written into the config as `calls`; the example's second VM `caller` (`hello-caller`) calls `hello` and an undeclared host.
+  - **Checked:** `cargo clippy --workspace --all-targets -D warnings` clean; tests pass (deployment 44, worker 66 + 2 ignored, control_plane 22, console 13); `nix build .#worker .#control_plane .#console .#devtools .#deployment` and the example's `.#procuratorDeployment` build. Against this tree's scratch control plane, `cp plan` of the example (workers renamed to `w1`) plans both VMs; with a call to `api.prod.shop` it answers "service caller.dev.python-server/caller calls api.prod.shop port http, which no deployment has"; a same-file call to a missing service or port is refused by the parser.
+  - **Not verified:** the ingress serving and refusing calls, and the per-caller series, need VMs (a worker that can create TAPs: the T16 run). The atlas call link was not seen on live data.
+  - **Gaps:** calls across workers (needs workers accepting each other's connections, against P2: the user's decision); the nftables rule per TAP is not written, so a VM can still reach another VM's IP directly; refused calls are not counted; the host worker-1's dev ingress listens on 127.0.0.1, which its VMs can't reach.
+  - **No tests written** (rule). Proposed: `Reach::resolve` (declared, port-prefixed, undeclared, elsewhere); the ingress serving a stub VM by source address (200 for a declared host, 403 otherwise, the `<-` counter key); the parser's three call refusals and `Cluster`'s missing target; the atlas building a call link from a `<-` counter.
 
 ### T22: Layered facts with provenance
 - **Boundaries:**

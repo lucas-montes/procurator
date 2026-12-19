@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use super::{Endpoint, Model, Reload, ScopeId, ServiceId, ServiceIx, VmId, VmIx};
+use super::{Call, Endpoint, Model, Reload, ScopeId, ServiceId, ServiceIx, VmId, VmIx};
 
 #[cfg(test)]
 mod tests;
@@ -98,7 +98,7 @@ pub enum Class {
     Config,
     /// `secrets`.
     Secrets,
-    /// `reload`, `ports`, `routes`, `health`, `metrics`.
+    /// `reload`, `ports`, `routes`, `health`, `metrics`, `calls`.
     Meta,
 }
 
@@ -128,6 +128,8 @@ pub enum Target<'x> {
     Secret(ServiceId<'x>, &'x str),
     Port(ServiceId<'x>, &'x str),
     Route(ServiceId<'x>, &'x str),
+    /// A call: the called host and port.
+    Call(ServiceId<'x>, &'x str, &'x str),
 }
 
 impl fmt::Display for Target<'_> {
@@ -140,6 +142,7 @@ impl fmt::Display for Target<'_> {
             Self::Secret(service, name) => write!(f, "{service} secret {name}"),
             Self::Port(service, name) => write!(f, "{service} port {name}"),
             Self::Route(service, host) => write!(f, "{service} route {host}"),
+            Self::Call(service, host, port) => write!(f, "{service} call {host} {port}"),
         }
     }
 }
@@ -400,7 +403,8 @@ pub fn compare_service<'x>(
     compare_members(old, old_ix, new, new_ix, service, sink);
 }
 
-/// A service's secrets, ports and routes, matched by name or host.
+/// A service's secrets, ports, routes and calls, matched by name, host, or
+/// host and port.
 fn compare_members<'x>(
     old: &'x Model<'x>,
     old_ix: ServiceIx,
@@ -466,6 +470,26 @@ fn compare_members<'x>(
         if !old.routes_of(old_ix).any(|r| r.host == route.host) {
             sink(
                 Target::Route(service, &route.host),
+                Class::Meta,
+                What::Added,
+            );
+        }
+    }
+
+    let same = |a: &Call<'_>, b: &Call<'_>| a.target == b.target && a.port == b.port;
+    for call in old.calls_of(old_ix) {
+        if !new.calls_of(new_ix).any(|c| same(c, call)) {
+            sink(
+                Target::Call(service, &call.target, &call.port),
+                Class::Meta,
+                What::Removed,
+            );
+        }
+    }
+    for call in new.calls_of(new_ix) {
+        if !old.calls_of(old_ix).any(|c| same(c, call)) {
+            sink(
+                Target::Call(service, &call.target, &call.port),
                 Class::Meta,
                 What::Added,
             );
