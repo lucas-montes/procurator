@@ -86,6 +86,8 @@ pub struct Config {
     devices: Vec<DeviceEntry>,
     /// How often each device is polled.
     devices_poll_interval_millis: std::num::NonZeroU64,
+    /// How long a VM or service stays bad before an incident opens.
+    incident_after_millis: u64,
     /// Machine prices (`src/cost.rs`); none: nothing is priced.
     cost: Option<CostConfig>,
 }
@@ -105,6 +107,7 @@ impl Config {
             state_log: std::time::Duration::from_millis(self.state_log_interval_millis.get()),
             metrics_pull: std::time::Duration::from_millis(self.metrics_pull_interval_millis.get()),
             devices_poll: std::time::Duration::from_millis(self.devices_poll_interval_millis.get()),
+            incident_after: std::time::Duration::from_millis(self.incident_after_millis),
         }
     }
     #[must_use]
@@ -271,12 +274,18 @@ pub struct Intervals {
     state_log: std::time::Duration,
     metrics_pull: std::time::Duration,
     devices_poll: std::time::Duration,
+    incident_after: std::time::Duration,
 }
 
 impl Intervals {
     #[must_use]
     pub fn state_log(&self) -> std::time::Duration {
         self.state_log
+    }
+
+    #[must_use]
+    pub fn incident_after(&self) -> std::time::Duration {
+        self.incident_after
     }
 
     #[must_use]
@@ -297,7 +306,7 @@ mod tests {
     /// A config with the `[[workers]]` tables in `workers`.
     fn config_toml(workers: &str) -> String {
         format!(
-            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\n\n{workers}"
+            "hostname = \"cp-1\"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\nincident_after_millis = 60000\n\n{workers}"
         )
     }
 
@@ -370,7 +379,7 @@ labels = []
     #[test]
     fn rejects_empty_hostname() {
         let config: Config =
-            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\nworkers = []\n")
+            toml::from_str("hostname = \"  \"\naddr = \"127.0.0.1:5000\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\nincident_after_millis = 60000\nworkers = []\n")
                 .expect("blank-hostname config still parses as TOML");
         let err = format!(
             "{}",

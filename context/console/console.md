@@ -92,7 +92,9 @@ Log convention:
   to the machines LLDP names. Cost (T27): VM and
   machine cards carry `cost` (the split) and `cost_monthly`; the card panel
   shows one card's split or the sum of several, the group summary the sum
-  of its VMs, also its declared data classes and worst p95.
+  of its VMs, also its declared data classes and worst p95. Open incidents
+  (T28, `getIncidents`) become `incident` facts on VM cards, listed in the
+  owner panel.
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and

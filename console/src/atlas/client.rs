@@ -167,12 +167,28 @@ async fn read(
     for scope in topology.get_scopes()? {
         history.push(scope_history(master, scope).await?);
     }
-    graph::build(Sources::new(
-        chrono::Utc::now().timestamp(),
-        topology,
-        (status, directory),
-        history,
-    ))
+    let mut request = master.get_incidents_request();
+    request.get().set_open_only(true);
+    let incidents = request.send().promise.await;
+    let incidents = match &incidents {
+        Ok(response) => match response.get()?.get_result()?.which()? {
+            common_capnp::result::Which::Ok(list) => Some(list?),
+            common_capnp::result::Which::Err(_) => None,
+        },
+        Err(error) => {
+            tracing::debug!(%error, "atlas: no incidents");
+            None
+        }
+    };
+    graph::build(
+        Sources::new(
+            chrono::Utc::now().timestamp(),
+            topology,
+            (status, directory),
+            history,
+        )
+        .with_incidents(incidents),
+    )
 }
 
 /// A scope's kept generations and what its current file would still do.

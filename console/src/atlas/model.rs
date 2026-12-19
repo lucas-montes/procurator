@@ -180,6 +180,11 @@ impl Node {
         }
     }
 
+    /// Adds one fact learned after the card was made (an incident).
+    pub fn push_fact(&mut self, fact: Fact) {
+        self.facts.push(fact);
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

@@ -1165,6 +1165,49 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
+    fn get_incidents(
+        &mut self,
+        params: commands::master_capnp::master::GetIncidentsParams<T>,
+        mut results: commands::master_capnp::master::GetIncidentsResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let (history, people) = (self.history.clone(), Rc::clone(&self.people));
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let (open_only, since) = (params.get_open_only(), params.get_since());
+            let mut result = results.get().init_result();
+            let Some(store) = history else {
+                result.set_err(NO_HISTORY)?;
+                return Ok(());
+            };
+            match store.incidents(open_only, since).await {
+                Ok(rows) => {
+                    let mut items = result.init_ok().init_items(count(rows.len()));
+                    for (index, row) in (0..).zip(&rows) {
+                        let mut item = items.reborrow().get(index);
+                        row.write(item.reborrow());
+                        let owner = row.incident().owner();
+                        let Some(group) = people.groups().iter().find(|g| g.id() == owner) else {
+                            continue;
+                        };
+                        let at = u64::try_from(row.opened_at()).unwrap_or(0);
+                        let on_call = group.on_call_at(at);
+                        let mut list = item.reborrow().init_on_call(count(on_call.len()));
+                        for (at, user) in (0..).zip(on_call) {
+                            list.set(at, user);
+                        }
+                        let runbooks = group.runbooks();
+                        let mut list = item.init_runbooks(count(runbooks.len()));
+                        for (at, runbook) in (0..).zip(runbooks) {
+                            list.set(at, runbook.url());
+                        }
+                    }
+                }
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
     fn get_device_series(
         &mut self,
         params: commands::master_capnp::master::GetDeviceSeriesParams<T>,

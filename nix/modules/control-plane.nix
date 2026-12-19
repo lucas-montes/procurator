@@ -41,6 +41,9 @@ let
     # Keep that file out of the Nix store (a secrets path).
     devices = [ ];
     devices_poll_interval_millis = 60000;
+    # How long a VM stays failed or missing, or a service fails its health
+    # check, before an incident opens (control_plane/src/incidents.rs).
+    incident_after_millis = 60000;
     # No default: `cost` (control_plane/src/cost.rs), e.g.
     # `{ currency = "EUR"; electricity_per_kwh = 0.25; machines = [
     #   { id = "w1"; purchase = 1200; lifetime_months = 36; extras_monthly = 5; }

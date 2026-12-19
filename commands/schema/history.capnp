@@ -109,3 +109,21 @@ struct DevicePoint {
 struct DeviceSeries {
   points @0 :List(DevicePoint);
 }
+
+# Something bad for longer than the control plane's threshold (plan T28).
+struct Incident {
+  id @0 :Int64;
+  openedAt @1 :Int64;           # when it turned bad
+  resolvedAt @2 :Int64;         # 0: still open
+  cause @3 :Text;               # "vm failed", "vm missing", "health check failing: …"
+  worker @4 :Text;
+  vm @5 :Text;
+  service @6 :Text;             # empty: the VM itself
+  owner @7 :Text;               # directory group id from the facts; empty: none
+  onCall @8 :List(Text);        # the owner's on-call at `openedAt` (user ids)
+  runbooks @9 :List(Text);      # the owner's runbook URLs
+}
+
+struct Incidents {
+  items @0 :List(Incident);
+}

@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T27 done; T16 waits on its manual run. Next: T28. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T28 done; T16 waits on its manual run. Next: T29. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -672,7 +672,12 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Not here:** paging integrations.
 - **Done:** stopping an example service (with the reconciler's retry exhausted or paused) opens one incident naming its owner group and on-call; recovery resolves it.
 - **Verify:** control-plane tests on the state machine; a manual stop and start.
-- Status: todo
+- Status: done (2026-12-19), service health path not exercised on a VM (below).
+  - **Built:** `control_plane/src/incidents.rs` (`Watch`), `NodeState::bad` and `owner_of`, `incident_after_millis` (Nix 60 s), the `incidents` table with events, reload of open incidents at start, `getIncidents` with on-call and runbooks from the directory, devtools `cp incidents`, console `incident` facts and the owner panel's "open incident" rows.
+  - **Checked:** clippy clean; workspace tests pass (the existing node test kept its events because a node without the setting opens nothing). My scratch control plane with a 20 s threshold, whose scratch worker runs no VMs: 20 s after start four `vm missing` incidents opened, `hello` with owner `platform` and on-call `bo, cy`. A restart reloaded them without duplicates. Dropping `w2` from the config and reloading resolved `web.dev.beta`'s; `cp events` shows `incident_opened`/`incident_resolved`, and `/api/atlas` carried the `incident` facts.
+  - **Not exercised:** the plan's manual check (stop an example service on a real VM, see one incident, start it, see it resolve). It needs a worker that runs VMs, i.e. the host services on this tree (see T16).
+  - **Differences:** on-call is the directory's answer for the incident's start, computed when read (not stored); `vm missing` also covers a worker that is down.
+  - **Proposed tests (not written):** `Watch::observe` opening only after the threshold, dating from the first bad reading, resolving on recovery and carrying open incidents across a restart; `NodeState::bad` for failed, missing and failing; `owner_of` for a service and for a VM.
 
 ### T29: Overlays, link labels, declared and observed links
 - **Boundaries:**

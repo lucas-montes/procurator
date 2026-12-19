@@ -137,6 +137,14 @@ With `[deployments]` set, the deployments are loaded once the node runs.
 - **Out:** `getTopology` gives `Machine.cost` and `VmNode.cost` (`CostNode`: monthly, fixed, power, watts, share, currency; `monthly < 0`: not priced, i.e. no price for the machine or no registered capacity).
 - **Readers:** devtools `cp cost` (machines, VMs, totals per project); the console's `cost` and `cost_monthly` facts, the card's cost row (one card: its split; several: the sum of priced ones) and the group summary's total over its VMs.
 
+## Incidents (`incidents.rs`, plan T28)
+- **Reading:** after every heartbeat or pulled sample, the node lists what reads bad (`NodeState::bad`): a VM its worker reports `failed`, a desired VM its worker does not report (`vm missing`; a worker never heard from misses all of its VMs), a service whose health check reads `failing` (`health check failing: <output>`). Subjects are (worker, VM key, service; empty for the VM).
+- **Watch:** a subject bad for `incident_after_millis` (Nix default 60 s) opens an incident dated from when it turned bad; one that no longer reads bad resolves it (also when its worker leaves the config or its VM stops being desired). A node without the setting opens nothing.
+- **Owner:** the service's `owner` fact, or for a VM the first of its services' that has one; empty when none. On-call (`on_call_at(openedAt)`) and runbook URLs come from the directory when `getIncidents` answers, not stored.
+- **Kept:** in the metrics store (`incidents`: opened_at, resolved_at NULL while open, cause, worker, vm, service, owner) with `incident_opened` / `incident_resolved` events and `WARN`/`INFO` log lines. At start the node reloads the open ones, so a restart neither duplicates nor forgets them. Without `[metrics]` incidents are only logged.
+- **Reads:** `getIncidents(openOnly, since)`, newest first, at most 1000; devtools `cp incidents [--open] [--since]`; the console adds an `incident` fact to each VM card with one open, shown in the owner panel as "open incident".
+- **Not here:** paging, acknowledging, notes.
+
 ## See also
 
 - [../worker/runtime.md](../worker/runtime.md) — the worker's side: register, heartbeat, what it serves back

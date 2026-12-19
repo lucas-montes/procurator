@@ -216,7 +216,7 @@ mod tests {
             .and_then(|listener| listener.local_addr())
             .expect("free port");
         let config: control_plane::config::Config = toml::from_str(&format!(
-            "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\n\n[[workers]]\nid = \"w1\"\nlabels = []\n"
+            "hostname = \"cp\"\naddr = \"{addr}\"\nstate_log_interval_millis = 10000\nmetrics_pull_interval_millis = 15000\ndevices = []\ndevices_poll_interval_millis = 60000\nincident_after_millis = 60000\n\n[[workers]]\nid = \"w1\"\nlabels = []\n"
         ))
         .expect("config");
         control_plane::start(&config).expect("control plane starts");

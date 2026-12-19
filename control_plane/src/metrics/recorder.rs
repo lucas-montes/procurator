@@ -2,6 +2,7 @@
 //! store off the node's loop and prunes old history.
 //! Why a channel: the node answers workers and must never wait on disk.
 
+use crate::incidents::{Change, Incident};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::mpsc::{Receiver, Sender, channel};
@@ -34,6 +35,7 @@ enum Record {
         generation: Option<u64>,
         detail: Option<String>,
     },
+    Incident(Change),
 }
 
 /// The node's side of the metrics module.
@@ -86,6 +88,11 @@ impl Recorder {
             revision: revision.to_owned(),
             path: path.to_owned(),
         });
+    }
+
+    /// An incident opened or resolved (`incidents.rs`).
+    pub fn incident(&self, change: Change) {
+        self.send(Record::Incident(change));
     }
 
     /// A change: `vm_failed`, `vm_running`, `vm_gone`, `worker_unhealthy`, …
@@ -187,6 +194,42 @@ async fn write(store: &Store, record: Record) -> Result<(), super::store::StoreE
                 )
                 .await?;
         }
+        Record::Incident(Change::Opened(incident)) => {
+            store.open_incident(&incident).await?;
+            let subject = incident.subject();
+            store
+                .record_event(
+                    "incident_opened",
+                    subject.worker(),
+                    Some(subject.vm()),
+                    None,
+                    Some(&incident_detail(&incident)),
+                    at,
+                )
+                .await?;
+        }
+        Record::Incident(Change::Resolved(incident, resolved_at)) => {
+            let subject = incident.subject();
+            store.resolve_incident(subject, resolved_at).await?;
+            store
+                .record_event(
+                    "incident_resolved",
+                    subject.worker(),
+                    Some(subject.vm()),
+                    None,
+                    Some(&incident_detail(&incident)),
+                    at,
+                )
+                .await?;
+        }
     }
     Ok(())
+}
+
+/// An incident's event detail: `service: cause`, or the cause for a VM.
+fn incident_detail(incident: &Incident) -> String {
+    match incident.subject().service() {
+        "" => String::from(incident.cause()),
+        service => format!("{service}: {}", incident.cause()),
+    }
 }

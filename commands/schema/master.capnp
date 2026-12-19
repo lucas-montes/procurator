@@ -72,6 +72,9 @@ interface Master(BackendConfig) {
   # Every device port's counters since a unix time, oldest first (needs
   # `[metrics]`).
   getDeviceSeries @20 (since :Int64) -> (result :Common.Result(History.DeviceSeries, Text));
+  # Incidents (plan T28): open ones only, or every one opened since `since`,
+  # newest first. Needs `[metrics]`.
+  getIncidents @21 (openOnly :Bool, since :Int64) -> (result :Common.Result(History.Incidents, Text));
 }
 
 # What a publish or rollback made current.

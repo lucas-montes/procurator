@@ -12,6 +12,7 @@ mod directory;
 mod dto;
 mod embedded;
 pub mod facts;
+pub mod incidents;
 pub mod logging;
 pub mod metrics;
 mod msglog;
@@ -54,6 +55,20 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
         },
         None => None,
     };
+    let open = match &store {
+        Some(store) => match store.incidents(true, 0).await {
+            Ok(rows) => rows
+                .into_iter()
+                .map(metrics::IncidentRow::into_incident)
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "open incidents not read; they stay open");
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
+    };
+    node = node.with_incidents(intervals.incident_after(), open);
     if let Some(store) = &store {
         node = node.with_recorder(metrics::Recorder::spawn(store.clone()));
     }
@@ -124,9 +139,10 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
 /// Where device credentials sit while in use: the service's runtime
 /// directory, else one under the temporary directory.
 fn snmp_dir() -> std::path::PathBuf {
-    std::env::var_os("RUNTIME_DIRECTORY").map_or_else(
-        || std::env::temp_dir().join("procurator-control-plane"),
-        std::path::PathBuf::from,
-    )
-    .join("snmp")
+    std::env::var_os("RUNTIME_DIRECTORY")
+        .map_or_else(
+            || std::env::temp_dir().join("procurator-control-plane"),
+            std::path::PathBuf::from,
+        )
+        .join("snmp")
 }

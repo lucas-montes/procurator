@@ -160,7 +160,9 @@ function owner(ctx, node) {
     const source = declared ? row("owner", declared.value, `declared · ${declared.source}`)
       : row("owner", "none declared: the project's team", "directory");
     const team = atlas.directory.teams.find((t) => t.name === owner);
-    if (!team) return section(owner, source, row("team", "none in the directory", "directory", true), later("open incident", "T28"));
+    const open = units.filter((u) => ownerOf(atlas, u) === owner).flatMap((u) => u.facts.filter((f) => f.key === "incident"));
+    const incidents = open.length ? open.map((f) => row("open incident", f.value, "observed", true)) : row("open incident", "none", "observed");
+    if (!team) return section(owner, source, row("team", "none in the directory", "directory", true), incidents);
     const name = (id) => atlas.directory.users.find((u) => u.id === id)?.name ?? id;
     return section(owner,
       source,
@@ -169,7 +171,7 @@ function owner(ctx, node) {
       row("members", team.everyone.map(name).join(", "), "directory"),
       team.runbooks.map(([title, url]) => el("div", { class: "ai-row" }, el("span", { class: "ai-key" }, "runbook"),
         el("a", { href: url, target: "_blank", rel: "noreferrer" }, title), el("span", { class: "ai-tag src-directory" }, "directory"))),
-      later("open incident", "T28"));
+      incidents);
   });
 }
 

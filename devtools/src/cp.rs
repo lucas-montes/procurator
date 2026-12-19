@@ -66,6 +66,14 @@ pub enum CpCommand {
         #[arg(long, default_value_t = 100)]
         limit: u32,
     },
+    /// Incidents, newest first: open ones, or every one opened since a unix
+    /// time (needs `[metrics]`).
+    Incidents {
+        #[arg(long)]
+        open: bool,
+        #[arg(long, default_value_t = 0)]
+        since: i64,
+    },
     /// What each machine and VM costs a month (`[cost]`), and the totals per
     /// project.
     Cost,
@@ -180,6 +188,7 @@ pub async fn run(
         CpCommand::Hardware => hardware(client, json).await,
         CpCommand::Devices => devices(client, json).await,
         CpCommand::Cost => cost(client, json).await,
+        CpCommand::Incidents { open, since } => incidents(client, (open, since), json).await,
         CpCommand::DeviceSeries { since } => device_series(client, since, json).await,
         CpCommand::Flows => flows(client, json).await,
         CpCommand::FlowSeries { since } => flow_series(client, since, json).await,
@@ -1225,4 +1234,58 @@ fn cost_row(
         format!("{:.3}", cost.get_share()),
         rpc::text(cost.get_currency()?)?,
     ])
+}
+
+async fn incidents(
+    client: master::Client<vm_config::Owned>,
+    (open, since): (bool, i64),
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.get_incidents_request();
+    request.get().set_open_only(open);
+    request.get().set_since(since);
+    let response = request.send().promise.await?;
+    let items = decode_result::<history_capnp::incidents::Owned>(response.get()?.get_result()?)?
+        .get_items()?;
+    let mut table = Table::new(&[
+        "id",
+        "opened_at",
+        "resolved_at",
+        "worker",
+        "vm",
+        "service",
+        "cause",
+        "owner",
+        "on_call",
+        "runbooks",
+    ]);
+    for item in items {
+        let resolved = item.get_resolved_at();
+        table.row(vec![
+            item.get_id().to_string(),
+            item.get_opened_at().to_string(),
+            if resolved == 0 {
+                String::from("open")
+            } else {
+                resolved.to_string()
+            },
+            rpc::text(item.get_worker()?)?,
+            rpc::text(item.get_vm()?)?,
+            rpc::text(item.get_service()?)?,
+            rpc::text(item.get_cause()?)?,
+            rpc::text(item.get_owner()?)?,
+            joined_texts(item.get_on_call()?)?,
+            joined_texts(item.get_runbooks()?)?,
+        ]);
+    }
+    table.print(json)
+}
+
+/// A text list as one comma-separated cell.
+fn joined_texts(list: capnp::text_list::Reader<'_>) -> Result<String, Error> {
+    let mut out = Vec::with_capacity(list.len() as usize);
+    for item in list {
+        out.push(rpc::text(item?)?);
+    }
+    Ok(out.join(", "))
 }

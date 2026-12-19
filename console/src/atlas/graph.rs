@@ -12,7 +12,7 @@
 //! T24), effective facts and zones (T22) and hardware (T25) are not in it
 //! yet.
 
-use commands::{common_capnp, master_capnp};
+use commands::{common_capnp, history_capnp, master_capnp};
 
 use super::model::{
     Atlas, Directory, Drift, Fact, FlowSeen, Group, History, Hop, Link, Live, Load, Node, Observed,
@@ -26,6 +26,8 @@ pub struct Sources<'a> {
     status: Option<common_capnp::cluster_status::Reader<'a>>,
     directory: Option<master_capnp::directory::Reader<'a>>,
     history: Vec<History>,
+    /// The open incidents (T28); none without history.
+    incidents: Option<history_capnp::incidents::Reader<'a>>,
 }
 
 impl<'a> Sources<'a> {
@@ -45,7 +47,18 @@ impl<'a> Sources<'a> {
             status,
             directory,
             history,
+            incidents: None,
         }
+    }
+
+    /// The same sources with the open incidents.
+    #[must_use]
+    pub fn with_incidents(
+        mut self,
+        incidents: Option<history_capnp::incidents::Reader<'a>>,
+    ) -> Self {
+        self.incidents = incidents;
+        self
     }
 }
 
@@ -121,6 +134,9 @@ pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
     };
     machines(topology, (&declared, workers), &mut nodes, &mut groups)?;
     devices(topology, &mut nodes, &mut links)?;
+    if let Some(incidents) = sources.incidents {
+        incident_facts(incidents, &mut nodes)?;
+    }
     ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
 
     let mut drift = Vec::new();
@@ -997,4 +1013,43 @@ fn cost_facts(cost: master_capnp::cost_node::Reader<'_>) -> Result<Vec<Fact>, ca
             "computed",
         ),
     ])
+}
+
+/// An `incident` fact on each VM card with an open incident: its id, what
+/// (the service, or the VM), the cause, since when, and who is on call.
+fn incident_facts(
+    incidents: history_capnp::incidents::Reader<'_>,
+    nodes: &mut [Node],
+) -> Result<(), capnp::Error> {
+    for incident in incidents.get_items()? {
+        let id = format!("vm:{}", incident.get_vm()?.to_str()?);
+        let Some(node) = nodes.iter_mut().find(|node| node.id() == id) else {
+            continue;
+        };
+        let what = match incident.get_service()?.to_str()? {
+            "" => String::new(),
+            service => format!("{service}: "),
+        };
+        let mut on_call = Vec::new();
+        for user in incident.get_on_call()? {
+            on_call.push(user?.to_str()?);
+        }
+        node.push_fact(Fact::new(
+            "incident",
+            format!(
+                "#{} {what}{} · since {} · owner {} · on call {}",
+                incident.get_id(),
+                incident.get_cause()?.to_str()?,
+                incident.get_opened_at(),
+                incident.get_owner()?.to_str()?,
+                if on_call.is_empty() {
+                    String::from("nobody")
+                } else {
+                    on_call.join(", ")
+                }
+            ),
+            "observed",
+        ));
+    }
+    Ok(())
 }

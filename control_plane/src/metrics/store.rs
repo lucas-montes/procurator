@@ -23,8 +23,9 @@ use commands::history_capnp;
 use super::config::{MetricsConfig, Tier};
 use super::sample::{FlowSample, HostSample, ServiceSample, VmSample};
 use crate::devices::Device;
+use crate::incidents::{Incident, Subject};
 
-const SCHEMA: [&str; 12] = [
+const SCHEMA: [&str; 13] = [
     "CREATE TABLE IF NOT EXISTS samples (
         tier INTEGER NOT NULL,
         scope TEXT NOT NULL,
@@ -126,6 +127,17 @@ const SCHEMA: [&str; 12] = [
         in_octets INTEGER NOT NULL, out_octets INTEGER NOT NULL,
         in_errors INTEGER NOT NULL, out_errors INTEGER NOT NULL,
         PRIMARY KEY (tier, device, port, bucket)
+    )",
+    // Incidents (`incidents.rs`): resolved_at NULL while open.
+    "CREATE TABLE IF NOT EXISTS incidents (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        opened_at INTEGER NOT NULL,
+        resolved_at INTEGER,
+        cause TEXT NOT NULL,
+        worker TEXT NOT NULL,
+        vm TEXT NOT NULL,
+        service TEXT NOT NULL,
+        owner TEXT NOT NULL
     )",
 ];
 
@@ -287,6 +299,47 @@ pub struct GenerationRow {
     revision: String,
     path: String,
     at: i64,
+}
+
+/// One incident as stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncidentRow {
+    id: i64,
+    opened_at: i64,
+    resolved_at: Option<i64>,
+    incident: Incident,
+}
+
+impl IncidentRow {
+    /// The incident, to carry on watching an open one.
+    #[must_use]
+    pub fn into_incident(self) -> Incident {
+        self.incident
+    }
+
+    #[must_use]
+    pub fn incident(&self) -> &Incident {
+        &self.incident
+    }
+
+    #[must_use]
+    pub fn opened_at(&self) -> i64 {
+        self.opened_at
+    }
+
+    /// Writes the row as `Master.getIncidents` answers it, without the
+    /// directory's part (on-call, runbooks).
+    pub fn write(&self, mut out: history_capnp::incident::Builder<'_>) {
+        let subject = self.incident.subject();
+        out.set_id(self.id);
+        out.set_opened_at(self.opened_at);
+        out.set_resolved_at(self.resolved_at.unwrap_or_default());
+        out.set_cause(self.incident.cause());
+        out.set_worker(subject.worker());
+        out.set_vm(subject.vm());
+        out.set_service(subject.service());
+        out.set_owner(self.incident.owner());
+    }
 }
 
 /// A change seen between heartbeats.
@@ -720,6 +773,90 @@ impl Store {
         .await
         .map_err(store_error)?;
         Ok(())
+    }
+
+    /// Opens `incident`.
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn open_incident(&self, incident: &Incident) -> Result<(), StoreError> {
+        let subject = incident.subject();
+        sqlx::query(
+            "INSERT INTO incidents (opened_at, cause, worker, vm, service, owner)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(incident.opened_at())
+        .bind(incident.cause())
+        .bind(subject.worker())
+        .bind(subject.vm())
+        .bind(subject.service())
+        .bind(incident.owner())
+        .execute(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    /// Resolves the open incident about `subject` at `at`.
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn resolve_incident(&self, subject: &Subject, at: i64) -> Result<(), StoreError> {
+        sqlx::query(
+            "UPDATE incidents SET resolved_at = ?
+             WHERE worker = ? AND vm = ? AND service = ? AND resolved_at IS NULL",
+        )
+        .bind(at)
+        .bind(subject.worker())
+        .bind(subject.vm())
+        .bind(subject.service())
+        .execute(&self.pool)
+        .await
+        .map_err(store_error)?;
+        Ok(())
+    }
+
+    /// Open incidents only, or every one opened since `since`; newest first.
+    ///
+    /// # Errors
+    ///
+    /// When `SQLite` fails.
+    pub async fn incidents(
+        &self,
+        open_only: bool,
+        since: i64,
+    ) -> Result<Vec<IncidentRow>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, opened_at, resolved_at, cause, worker, vm, service, owner
+             FROM incidents
+             WHERE (? AND resolved_at IS NULL) OR (NOT ? AND opened_at >= ?)
+             ORDER BY opened_at DESC, id DESC LIMIT 1000",
+        )
+        .bind(open_only)
+        .bind(open_only)
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(store_error)?;
+        rows.iter()
+            .map(|row| {
+                let text = |column: &str| -> Result<String, StoreError> {
+                    row.try_get(column).map_err(store_error)
+                };
+                Ok(IncidentRow {
+                    id: row.try_get("id").map_err(store_error)?,
+                    opened_at: row.try_get("opened_at").map_err(store_error)?,
+                    resolved_at: row.try_get("resolved_at").map_err(store_error)?,
+                    incident: Incident::new(
+                        Subject::new(&text("worker")?, &text("vm")?, &text("service")?),
+                        (text("cause")?, text("owner")?),
+                        row.try_get("opened_at").map_err(store_error)?,
+                    ),
+                })
+            })
+            .collect()
     }
 
     /// Drops what each tier keeps no longer, and events older than the

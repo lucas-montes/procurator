@@ -214,7 +214,6 @@ impl DevicePort {
         out.set_neighbor(self.neighbor.as_str());
         out.set_neighbor_port(self.neighbor_port.as_str());
     }
-
 }
 
 /// Polls `devices` every `interval`, keeps each round in `history` and hands

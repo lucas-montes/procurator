@@ -16,7 +16,7 @@ use std::{
 };
 
 use capnp::message::ReaderOptions;
-use deployment::{Applied, Ceiling, Cluster, Model, Status, Worker};
+use deployment::{Applied, Ceiling, Cluster, Model, Status, Value, Worker};
 use tokio::{
     sync::mpsc::Receiver,
     time::{MissedTickBehavior, interval},
@@ -24,6 +24,7 @@ use tokio::{
 
 use crate::cost::{CostConfig, PowerAverage};
 use crate::facts::FactRules;
+use crate::incidents::{Bad, Change, Incident, Subject, Watch};
 use crate::metrics::{Measured, Recorder, VmSample};
 use crate::reconcile::{Drift, Inputs, Note, Reconciler};
 use crate::topology::{self, MachineInput};
@@ -245,6 +246,75 @@ impl NodeState {
             return Ok(String::from("nothing to do\n"));
         }
         Ok(plan.to_string())
+    }
+
+    /// What reads bad now: each VM failed or missing on its worker (a
+    /// worker never heard from misses all of its VMs), each service whose
+    /// health check fails.
+    fn bad(&self) -> Vec<Bad> {
+        let mut bad = Vec::new();
+        for worker in self.registry.known_workers() {
+            let report = self.reports.get(&worker);
+            let vms = report.map_or(&[][..], ObservedReport::vms);
+            for vm in vms {
+                if vm.status() == "failed" {
+                    bad.push(Bad::new(
+                        Subject::new(worker.as_str(), vm.key(), ""),
+                        String::from("vm failed"),
+                    ));
+                }
+                for check in vm
+                    .health()
+                    .iter()
+                    .filter(|check| check.status() == "failing")
+                {
+                    bad.push(Bad::new(
+                        Subject::new(worker.as_str(), vm.key(), check.service()),
+                        format!("health check failing: {}", check.output()),
+                    ));
+                }
+            }
+            for key in self.desired_for(&worker) {
+                if !vms.iter().any(|vm| vm.key() == key.as_str()) {
+                    bad.push(Bad::new(
+                        Subject::new(worker.as_str(), key.as_str(), ""),
+                        String::from("vm missing"),
+                    ));
+                }
+            }
+        }
+        bad
+    }
+
+    /// The owner group of `subject` from the current files' facts: the
+    /// service's, or for a VM its first service's that has one; "" when none.
+    fn owner_of(&self, subject: &Subject) -> String {
+        for installed in self.scopes.values() {
+            let Ok(model) = Model::parse(installed.file()) else {
+                continue;
+            };
+            let owner = self.facts.read(&model, |resolved| {
+                resolved
+                    .iter()
+                    .filter(|facts| {
+                        facts.service().vm().to_string() == subject.vm()
+                            && (subject.service().is_empty()
+                                || facts.service().name() == subject.service())
+                    })
+                    .find_map(|facts| {
+                        facts.facts().iter().find_map(|fact| match fact.value() {
+                            Value::Text(owner) if fact.name() == "owner" => {
+                                Some(String::from(owner))
+                            }
+                            _ => None,
+                        })
+                    })
+            });
+            if let Some(owner) = owner {
+                return owner;
+            }
+        }
+        String::new()
     }
 
     /// What the current files want on `worker`, in key order.
@@ -509,6 +579,8 @@ pub struct Node {
     reconciler: Option<Reconciler>,
     /// Whether the last event may change the plan.
     replan: bool,
+    /// Subjects that read bad and the incidents open (T28).
+    incidents: Watch,
 }
 
 impl Node {
@@ -528,6 +600,7 @@ impl Node {
             recorder: None,
             reconciler: None,
             replan: false,
+            incidents: Watch::default(),
         }
     }
 
@@ -543,6 +616,14 @@ impl Node {
     #[must_use]
     pub fn with_facts(mut self, facts: FactRules) -> Self {
         self.state.facts = facts;
+        self
+    }
+
+    /// Opens an incident for what stays bad longer than `after`, carrying on
+    /// with `open` (the history's open incidents).
+    #[must_use]
+    pub fn with_incidents(mut self, after: Duration, open: Vec<Incident>) -> Self {
+        self.incidents = Watch::new(after, open);
         self
     }
 
@@ -577,8 +658,12 @@ impl Node {
             tokio::select! {
                 received = self.receiver.recv() => {
                     let Some(message) = received else { break };
-                    let mut published = false;
+                    let (mut published, mut reading) = (false, false);
                     message.answer(|event| {
+                        reading = matches!(
+                            event,
+                            NodeEvent::Heartbeat { .. } | NodeEvent::Measured { .. }
+                        );
                         let reply = self.handle(event);
                         published = matches!(reply, Ok(NodeReply::Installed));
                         reply
@@ -588,6 +673,9 @@ impl Node {
                     }
                     if std::mem::take(&mut self.replan) {
                         self.reconcile();
+                    }
+                    if reading {
+                        self.watch();
                     }
                 }
                 _ = ticker.tick() => self.state.log_state(),
@@ -709,6 +797,41 @@ impl Node {
 
     /// Plans from the current files, the ledger and the heartbeats, and
     /// dispatches what may run now.
+    /// Hands the current reading to the incident watch; logs and records
+    /// what it opened or resolved.
+    fn watch(&mut self) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+            });
+        let state = &self.state;
+        let changes = self
+            .incidents
+            .observe(now, state.bad(), |subject| state.owner_of(subject));
+        for change in changes {
+            match &change {
+                Change::Opened(incident) => tracing::warn!(
+                    worker = incident.subject().worker(),
+                    vm = incident.subject().vm(),
+                    service = incident.subject().service(),
+                    owner = incident.owner(),
+                    cause = incident.cause(),
+                    "incident opened"
+                ),
+                Change::Resolved(incident, _) => tracing::info!(
+                    worker = incident.subject().worker(),
+                    vm = incident.subject().vm(),
+                    service = incident.subject().service(),
+                    "incident resolved"
+                ),
+            }
+            if let Some(recorder) = &self.recorder {
+                recorder.incident(change);
+            }
+        }
+    }
+
     fn reconcile(&mut self) {
         let Some(reconciler) = &mut self.reconciler else {
             return;
