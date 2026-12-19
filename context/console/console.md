@@ -172,7 +172,24 @@ Log convention:
     `undeclared` label prefix, listed as drift; their inspector shows the
     `calls` Nix to add. `procuratorAtlas.stats().overlay` and `label(id)`
     serve scripted checks.
-  - Not yet: views and the dock (T30), the command catalogue (T32).
+  - Views (T30, `views.js`): the dock under the map holds Topology, C4 (with
+    its levels Context, Container, Component, Deployment), Physical and Cyber
+    range, and "Mine". A view is the config form (`detail`, `groupBy`,
+    `cardColour`, `layout`, `overlays`, `linkLabels`, `layers`, `filter`,
+    lower-case ids; label aliases `rate`, `iface`); applying one sets the
+    base picture and adds its overlays to those on (`settings.view` names it:
+    built-in id, `shared:<name>`, `mine:<id>`, `builder`). C4 sets
+    `notation`: cards say PERSON · USERS (the Internet), SOFTWARE SYSTEM,
+    CONTAINER · <port names>, COMPONENT, CONTAINER INSTANCE, DEPLOYMENT NODE,
+    EXTERNAL SYSTEM; links start with "Uses". Cyber range filters
+    `path:internet>*` for its answer line. "Mine" lists config views (for
+    everyone, anonymous included) and the user's own plus those shared with
+    them, has "Save current" (name, share) and "Build a view…": the builder
+    takes over the left panel, previews on the map live (overlays exact),
+    prints `services.procurator.console.views."<name>" = { … };`, saves, or
+    cancels back to the previous settings. `procuratorAtlas.stats().settings`
+    and `kind(id)` serve scripted checks.
+  - Not yet: the command catalogue (T32).
 
 ### Login, sessions, audit (`src/access/`, T31)
 - **Mechanism (repohub's model):** `console <config> token <user> [label]`
@@ -203,6 +220,14 @@ Log convention:
   (`StateDirectory`, 0700). The service runs as a static
   `procurator-console` user (was DynamicUser) so the token tool can open the
   same file with `runuser`.
+- **Views store:** `GET /api/views` answers `{shared, mine}`: `shared` from
+  `[access] views` (`{name, settings}`, settings as JSON text), `mine` the
+  user's own views plus others' shared `everyone` or `team` (`team`: the
+  owner's groups when saved, matched against the reader's groups, nested
+  included). `POST /api/views {name, share, settings}` upserts by owner and
+  name (`share` me, team, everyone; name 1 to 80 characters);
+  `DELETE /api/views/<id>` only the owner's. Without `[access]`, `mine` is
+  empty and nothing saves.
 
 ## Nix
 - `nix/modules/console.nix` (`services.procurator.console`): `settings` is the

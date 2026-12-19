@@ -267,11 +267,7 @@ impl VmFactory for Factory {
             )));
         }
         // Why after vm.create: cloud-hypervisor creates the socket then.
-        if let Err(e) =
-            std::fs::set_permissions(&vsock_socket, std::fs::Permissions::from_mode(VSOCK_MODE))
-        {
-            warn!(vm_id, error = %e, "cannot restrict the vsock socket");
-        }
+        restrict_vsock(vm_id, &vsock_socket);
         info!(vm_id, "vm.create succeeded — VM is ready to boot");
 
         cleanup.disarm();
@@ -293,6 +289,13 @@ impl VmFactory for Factory {
             labels,
         );
         Ok((CreateCommand::new(handle, vm_id.to_owned()), ready))
+    }
+}
+
+/// Makes the guest's vsock socket owner-only.
+fn restrict_vsock(vm_id: &str, socket: &Path) {
+    if let Err(e) = std::fs::set_permissions(socket, std::fs::Permissions::from_mode(VSOCK_MODE)) {
+        warn!(vm_id, error = %e, "cannot restrict the vsock socket");
     }
 }
 

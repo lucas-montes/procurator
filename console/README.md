@@ -111,6 +111,7 @@ services.procurator.console = {
 | `GET /api/me` | `{login, user, groups, commands}` |
 | `GET /api/audit?limit=` | The audit log, newest first (logged in) |
 | `POST /api/commands/<name>` | A command `{target, parameters}`: audited whether allowed, denied or failed (catalogue: plan T32) |
+| `GET /api/views`, `POST /api/views`, `DELETE /api/views/<id>` | Shared views (config) and the user's; save `{name, share: me|team|everyone, settings}`; delete one's own |
 | `/audit` | The audit log page |
 
 There is one stream per page because browsers allow only six HTTP/1.1 connections per host.
@@ -119,7 +120,7 @@ There is one stream per page because browsers allow only six HTTP/1.1 connection
 
 Not done yet:
 
-- **The atlas has no views or commands yet** (plan T30, T32). Its settings and pins are kept per browser (localStorage).
+- **The atlas has no commands yet** (plan T32). Its settings and pins are kept per browser (localStorage); views are saved in the console store.
 - **No TLS.** Login cookies are sent in clear over plain HTTP: put TLS in front and set `secure_cookie`. journal-gatewayd has no authentication.
 - **Deployment units are not published yet.** VMs are grouped by a `unit` field only if their logs carry one, so everything is "ungrouped" for now.
 - **Nothing from inside the VMs** (guest services and guest logs). That is planned separately.

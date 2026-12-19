@@ -9,10 +9,9 @@ import { attach, hit } from "./select.js";
 import { render as inspect } from "./inspect.js";
 import { run as query } from "./query.js";
 import { CHANGE_AGAINST, LABEL_FIELDS, OVERLAYS, authOf, changeOf, changes, classesOf, costOf, overlay } from "./overlays.js";
+import { BUILT_IN, C4_LEVELS, COLOR_BY, LAYOUTS, SHARES, builtIn, c4Kind, fromSettings, nix, parse as parseView, toSettings } from "./views.js";
 
 const STORE = "procurator.atlas";
-const COLOR_BY = ["Health", "Kind", "Project", "Machine", "Owner", "Load", "Auth", "Change", "Cost", "Data"];
-const LAYOUTS = ["Flow", "Radial"];
 
 const defaults = () => ({
   level: "Apps",
@@ -30,6 +29,10 @@ const defaults = () => ({
   pins: {},
   collapsed: {},
   query: "",
+  // The view last applied: a built-in id, `shared:<name>` or `mine:<id>`.
+  view: "topology",
+  c4Level: "Container",
+  notation: "",
 });
 
 const load = () => {
@@ -75,6 +78,11 @@ const state = {
   lastCpu: new Map(),
   lastBytes: new Map(),
   sampledAt: 0,
+  // From `/api/views`: config views and the user's (with views shared to them).
+  views: { shared: [], mine: [] },
+  menu: false,
+  // While the builder is open: {name, share, view, before (settings to restore)}.
+  builder: null,
 };
 
 const save = () => {
@@ -266,9 +274,11 @@ function relight() {
     edgeStrong: (edge) => strongEdges.has(edge.id),
     showLabel: (edge, zoomed) => zoomed || settings.labelsAll || strongEdges.has(edge.id) || (result.active && result.edgeLit(edge)) || state.hover === edge.id,
     overlay: state.overlay,
+    kindLabel: settings.notation === "c4" ? (node) => c4Kind(node, settings.level) : (node) => node.kind.toUpperCase(),
     labelOf: (edge) => {
       const head = `${[...edge.protocols].join("/")}${edge.ports.size === 1 ? ` :${[...edge.ports][0]}` : edge.ports.size ? ` ${edge.ports.size} ports` : ""}`;
       const parts = edge.undeclared ? ["undeclared", head] : [head];
+      if (settings.notation === "c4") parts.unshift("Uses");
       if (fields.rps && edge.requests) parts.push(rate(edge.rps));
       if (fields.bitrate && edge.bitrate) parts.push(bits(edge.bitrate));
       if (fields.p95 && edge.p95) parts.push(`p95 ${edge.p95}`);
@@ -428,9 +438,14 @@ function drift() {
 function renderControls() {
   const { settings, atlas } = state;
   const panel = state.root.querySelector(".atlas-controls");
+  if (state.builder) {
+    renderBuilder(panel);
+    return;
+  }
   const present = new Set((atlas?.links ?? []).map((l) => layerOf(l.kind)));
   if (atlas?.nodes.some((n) => n.kind === "machine")) present.add("phys");
   panel.replaceChildren(...[
+    el("div", { class: "atlas-viewname", "data-view": settings.view }, el("span", {}, "View"), el("b", {}, viewName())),
     el("h3", {}, "Detail level"), seg("level", LEVELS),
     el("h3", {}, "Group by"), seg("groupBy", GROUP_BY),
     el("h3", {}, "Card colour"), seg("colorBy", COLOR_BY),
@@ -536,8 +551,249 @@ function shell() {
             el("button", { class: "chipbtn", title: "Zoom in", onclick: () => zoomBy(1.25) }, "+"),
             el("button", { class: "chipbtn", title: "Zoom out", onclick: () => zoomBy(0.8) }, "−"),
             el("button", { class: "chipbtn", title: "Fit", "data-action": "fit", onclick: () => { state.autoFit = true; state.canvas.fit(state.scene.fitBox); } }, "Fit")))),
-      el("aside", { class: "atlas-inspector panel" })));
+      el("aside", { class: "atlas-inspector panel" })),
+    el("div", { class: "atlas-dock", role: "toolbar", "aria-label": "Views" }));
   return root;
+}
+
+// ---------- views (plan T30) ----------
+
+// Changing requests carry this header, which a cross-site form cannot send.
+const MUTATE = { "content-type": "application/json", "x-procurator": "1" };
+const me = () => window.procuratorMe ?? { login: false, user: null };
+
+function viewName() {
+  const { view, c4Level } = state.settings;
+  const found = BUILT_IN.find((b) => b.id === view);
+  if (found) return found.id === "c4" ? `C4 · ${c4Level}` : found.name;
+  if (view === "builder") return "Builder preview";
+  if (view?.startsWith("shared:")) return view.slice("shared:".length);
+  return state.views.mine.find((v) => `mine:${v.id}` === view)?.name ?? "Custom";
+}
+
+async function loadViews() {
+  try {
+    const response = await fetch("/api/views");
+    state.views = response.ok ? await response.json() : { shared: [], mine: [] };
+  } catch {
+    state.views = { shared: [], mine: [] };
+  }
+  if (!state.root?.isConnected) return;
+  renderDock();
+  renderControls();
+}
+
+// Redraws after the settings changed under the controls.
+function settingsChanged() {
+  state.autoFit = true;
+  state.root.querySelector(".atlas-query").value = state.settings.query;
+  renderOverlays();
+  recompute();
+  renderControls();
+  renderDock();
+}
+
+// Applies a view: its settings, its overlays added to those on.
+function applyView(view, id) {
+  Object.assign(state.settings, toSettings(view, state.settings), { view: id });
+  save();
+  settingsChanged();
+}
+
+function renderDock() {
+  const dock = state.root.querySelector(".atlas-dock");
+  const { settings } = state;
+  const levels = settings.view === "c4"
+    ? el("div", { class: "atlas-seg", role: "group", "aria-label": "C4 level" }, C4_LEVELS.map((level) => el("button", {
+      class: settings.c4Level === level.name ? "active" : "",
+      "data-c4": level.name,
+      onclick: () => {
+        settings.c4Level = level.name;
+        applyView(builtIn("c4", level.name), "c4");
+      },
+    }, level.name)))
+    : null;
+  dock.replaceChildren(...[
+    el("div", { class: "atlas-seg", role: "group" }, BUILT_IN.map((b) => el("button", {
+      class: settings.view === b.id ? "active" : "",
+      "data-view": b.id,
+      onclick: () => applyView(builtIn(b.id, settings.c4Level), b.id),
+    }, b.name))),
+    levels,
+    el("span", { class: "atlas-dock-gap" }),
+    el("button", {
+      class: `chipbtn${state.menu ? " active" : ""}`,
+      "data-action": "mine",
+      "aria-expanded": String(Boolean(state.menu)),
+      onclick: () => {
+        state.menu = !state.menu;
+        renderDock();
+      },
+    }, "Mine ▾"),
+    state.menu ? mineMenu() : null].filter(Boolean));
+}
+
+function mineMenu() {
+  const { shared, mine } = state.views;
+  const { login, user } = me();
+  const item = (name, id, view, extra) => el("li", {},
+    el("button", {
+      class: `atlas-menu-item${state.settings.view === id ? " active" : ""}`,
+      "data-view": id,
+      onclick: () => {
+        state.menu = false;
+        applyView(view, id);
+      },
+    }, name),
+    extra);
+  const own = () => (mine.length
+    ? el("ul", {}, mine.map((v) => item(v.name, `mine:${v.id}`, parseView(v.settings), v.owner === user.id
+      ? el("button", { class: "chipbtn", title: `Delete ${v.name}`, "data-delete": v.name, onclick: () => deleteView(v) }, "×")
+      : el("span", { class: "ai-hint" }, `${v.owner} · ${v.share}`))))
+    : el("p", { class: "ai-hint" }, "No views yet."));
+  return el("div", { class: "atlas-menu panel", role: "menu" },
+    el("h3", {}, "Shared (platform config)"),
+    shared.length
+      ? el("ul", {}, shared.map((v) => item(v.name, `shared:${v.name}`, parseView(v.settings))))
+      : el("p", { class: "ai-hint" }, "None declared."),
+    el("h3", {}, "Mine and shared with me"),
+    !login ? el("p", { class: "ai-hint" }, "This console has no login: views can't be saved here.")
+      : !user ? el("p", { class: "ai-hint" }, "Log in to save views.")
+        : own(),
+    user ? saveForm() : null,
+    el("div", { class: "atlas-menu-actions" },
+      el("button", { class: "chipbtn", "data-action": "builder", onclick: openBuilder }, "Build a view…")));
+}
+
+// "Save current": a name and a share scope.
+function saveForm() {
+  return el("form", {
+    class: "atlas-save",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const form = event.target;
+      const error = await postView(form.elements.name.value, form.elements.share.value, fromSettings(state.settings));
+      if (error) form.querySelector(".login-error").textContent = error;
+      else state.menu = false;
+      renderDock();
+    },
+  },
+  el("input", { name: "name", placeholder: "Save current as…", "aria-label": "View name", required: true, maxlength: 80 }),
+  el("select", { name: "share", "aria-label": "Share with" }, SHARES.map((s) => el("option", { value: s.id }, s.name))),
+  el("button", { class: "chipbtn", type: "submit", "data-action": "save-current" }, "Save"),
+  el("span", { class: "login-error" }));
+}
+
+// Saves a personal view; returns the server's refusal, or null.
+async function postView(name, share, view) {
+  const response = await fetch("/api/views", { method: "POST", headers: MUTATE, body: JSON.stringify({ name: name.trim(), share, settings: view }) });
+  if (!response.ok) return response.text();
+  await loadViews();
+  const saved = state.views.mine.find((v) => v.name === name.trim() && v.owner === me().user?.id);
+  if (saved) {
+    state.settings.view = `mine:${saved.id}`;
+    save();
+  }
+  return null;
+}
+
+async function deleteView(view) {
+  await fetch(`/api/views/${view.id}`, { method: "DELETE", headers: MUTATE });
+  if (state.settings.view === `mine:${view.id}`) state.settings.view = "";
+  await loadViews();
+}
+
+// ---------- the view builder ----------
+
+function openBuilder() {
+  state.menu = false;
+  state.builder = { name: "", share: "me", view: fromSettings(state.settings), before: structuredClone(state.settings) };
+  previewBuilder();
+}
+
+// The map behind the builder shows the view being built.
+function previewBuilder() {
+  Object.assign(state.settings, toSettings(state.builder.view, state.settings, true), { view: "builder" });
+  settingsChanged();
+}
+
+function closeBuilder(keep) {
+  if (!keep) Object.assign(state.settings, state.builder.before);
+  state.builder = null;
+  save();
+  settingsChanged();
+}
+
+function renderBuilder(panel) {
+  const b = state.builder;
+  const nixText = el("pre", { class: "ai-nix", "data-builder": "nix" }, nix(b.name || "My view", b.view));
+  const set = (key, value, redraw) => {
+    b.view[key] = value;
+    if (redraw) previewBuilder();
+    else {
+      Object.assign(state.settings, toSettings(b.view, state.settings, true));
+      relight();
+      nixText.textContent = nix(b.name || "My view", b.view);
+    }
+  };
+  const choose = (key, options) => el("select", { "data-builder": key, onchange: (e) => set(key, e.target.value, true) },
+    options.map((o) => el("option", { value: o.id, selected: b.view[key] === o.id }, o.name)));
+  const named = (list) => list.map((name) => ({ id: name.toLowerCase(), name }));
+  const checks = (key, options) => options.map((o) => el("label", { class: "atlas-check" },
+    el("input", {
+      type: "checkbox",
+      checked: b.view[key].includes(o.id),
+      "data-builder": `${key}:${o.id}`,
+      onchange: (e) => set(key, options.map((x) => x.id).filter((id) => (id === o.id ? e.target.checked : b.view[key].includes(id))), true),
+    }), o.name));
+  const user = me().user;
+  panel.replaceChildren(...[
+    el("div", { class: "atlas-viewname" }, el("span", {}, "Builder"), el("b", {}, b.name || "New view")),
+    el("label", { class: "atlas-field" }, "Name", el("input", {
+      value: b.name,
+      maxlength: 80,
+      "data-builder": "name",
+      oninput: (e) => {
+        b.name = e.target.value;
+        nixText.textContent = nix(b.name || "My view", b.view);
+      },
+    })),
+    el("label", { class: "atlas-field" }, "Detail", choose("detail", [
+      { id: "project", name: "Projects" }, { id: "app", name: "Apps" }, { id: "vm", name: "VMs" }, { id: "service", name: "Services" }])),
+    el("label", { class: "atlas-field" }, "Group by", choose("groupBy", named(GROUP_BY))),
+    el("label", { class: "atlas-field" }, "Card colour", choose("cardColour", named(COLOR_BY))),
+    el("label", { class: "atlas-field" }, "Layout", choose("layout", named(LAYOUTS))),
+    el("label", { class: "atlas-field" }, "Share with", el("select", { "data-builder": "share", onchange: (e) => { b.share = e.target.value; } },
+      SHARES.map((s) => el("option", { value: s.id, selected: b.share === s.id }, s.name)))),
+    el("label", { class: "atlas-field" }, "Filter", el("input", {
+      value: b.view.filter,
+      "data-builder": "filter",
+      placeholder: "owner:payments",
+      oninput: (e) => set("filter", e.target.value, false),
+    })),
+    el("h3", {}, "Overlays"), checks("overlays", OVERLAYS),
+    el("h3", {}, "Link labels"), checks("linkLabels", LABEL_FIELDS),
+    el("h3", {}, "Connection layers"), checks("layers", LAYERS),
+    el("h3", {}, "As platform config"),
+    el("p", { class: "ai-hint" }, "Pasted into the console host's NixOS config, the view is shared with everyone."),
+    nixText,
+    el("div", { class: "atlas-menu-actions" },
+      user ? el("button", {
+        class: "chipbtn",
+        "data-action": "builder-save",
+        onclick: async () => {
+          if (!b.name.trim()) {
+            panel.querySelector(".login-error").textContent = "Name the view first.";
+            return;
+          }
+          const error = await postView(b.name, b.share, b.view);
+          if (error) panel.querySelector(".login-error").textContent = error;
+          else closeBuilder(true);
+        },
+      }, "Save") : el("span", { class: "ai-hint" }, me().login ? "Log in to save." : "No login here: copy the Nix."),
+      el("button", { class: "chipbtn", "data-action": "builder-copy", onclick: () => navigator.clipboard?.writeText(nixText.textContent) }, "Copy Nix"),
+      el("button", { class: "chipbtn", "data-action": "builder-cancel", onclick: () => closeBuilder(false) }, "Cancel")),
+    el("span", { class: "login-error" })].flat());
 }
 
 function zoomBy(factor) {
@@ -578,6 +834,8 @@ function mount(view) {
   state.root = shell();
   view.replaceChildren(state.root);
   renderOverlays();
+  renderDock();
+  loadViews();
   state.canvas = new Canvas(state.root.querySelector(".atlas-canvas"), state.root.querySelector(".atlas-minimap"), () => {
     state.autoFit = false;
   });
@@ -621,6 +879,7 @@ function stats() {
     zoom: state.canvas?.view.z ?? 0,
     selected: state.selected,
     overlay: overlaySummary(),
+    settings: state.settings,
   };
 }
 
@@ -646,6 +905,12 @@ function overlaySummary() {
     loud: edges.filter((e) => view.loud(e)).length,
     animated: view.animated,
   };
+}
+
+// A card's kind line (for scripted checks).
+function kind(id) {
+  const node = state.graph?.byId.get(id);
+  return node ? state.scene.kindLabel(node) : null;
 }
 
 // A link's label text (for scripted checks).
@@ -689,7 +954,8 @@ function hitAt(x, y) {
 // Login changes what the inspector offers.
 window.addEventListener("procurator-me", () => {
   if (state.root?.isConnected) showInspector();
+  loadViews();
 });
 
-window.procuratorAtlas = { mount, delta, stats, where, hitAt, label };
+window.procuratorAtlas = { mount, delta, stats, where, hitAt, label, kind };
 window.dispatchEvent(new Event("procurator-atlas-ready"));

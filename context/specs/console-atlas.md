@@ -1,6 +1,6 @@
 # Console atlas: the cluster map
 
-Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Data side partly built: topology (T18), directory (T17), console `/api/atlas` and SSE deltas (T19); the page (T20: levels, grouping, card colour, layers, flow and radial layout, pins, collapse, selection, inspectors, query); overlays (T29); not yet views (T30), commands (T32). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
+Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Data side partly built: topology (T18), directory (T17), console `/api/atlas` and SSE deltas (T19); the page (T20: levels, grouping, card colour, layers, flow and radial layout, pins, collapse, selection, inspectors, query); overlays (T29); views, the dock and the builder (T30); login and audit (T31); not yet commands (T32). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
 
 Interactive prototype (canvas page "v7 — atlas", board `Atlas.dc.html`): https://claude.ai/artifact/WrdXarK2o1KWc4tzJiDxxp. The prototype uses invented data. Earlier pages on the same canvas (C4 diagrams, v3 cluster map, v5 question maps) are superseded by this design.
 
@@ -184,7 +184,7 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | Machine prices (monthly, or purchase + lifetime + extras) and electricity price | Cost | platform config | have (`control-plane/node-state.md` Cost) | T27 |
 | Incidents (open/closed, affected, start, owner group) | Incident | derived by the control plane from health transitions; owner from the directory | have (`control-plane/node-state.md` Incidents) | T28 |
 | Attack paths, blast radius, reachability, drift (undeclared links) | Attack paths, Incident, Data flow, link styling | computed from the graph | new (pure computation) | T19, T29 |
-| Saved views | Views | platform config `console.views` + console store | new | T30 |
+| Saved views | Views | platform config `console.views` + console store | have | T30 |
 | Logins, audit log | commands | console against the directory | have | T31 |
 
 ## Data path

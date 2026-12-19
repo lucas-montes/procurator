@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T29 done; T16 waits on its manual run. Next: T30. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T31 done; T16 waits on its manual run. Next: T32. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -703,7 +703,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
     - personal views go to the console's SQLite store, with share scopes naming directory users and groups.
 - **Done:** built-in views match the spec; a view built in the UI survives a restart; a view declared in Nix appears for everyone; the builder's Nix text, pasted into config, reproduces the view.
 - **Verify:** console store tests; a Nix module evaluation of a declared view; a puppeteer round trip.
-- Status: todo
+- Status: done. Built-in views, "Mine" (config views for everyone, the user's own and those shared with them, save current, delete) and the builder (left panel, live preview, Nix text, save, cancel) in `views.js` and `main.js`; the store and routes came with T31. Share scopes are the spec's only me / my team (the owner's groups) / everyone, not named users. Verified on the scratch console with the 1000-VM fixture in headless Chromium (23/23): each built-in view's settings, C4 levels and notation, Cyber range's answer line, a config view applied anonymously, save current, builder preview, cancel, save; no JS errors. Views survive a console restart; ana (payments) sees cy's team view but not cy's private one, and can't delete it; a bad share is refused. The builder's Nix text, evaluated through the module and fed back as config, reproduces level, grouping, colour, layout, filter, layers, link labels and overlays (9/9). Proposed tests (not written): store tests for view upsert and the share filter; a route test for delete by a non-owner.
 
 ### T31: Console login and audit (D6)
 - **Boundaries:**

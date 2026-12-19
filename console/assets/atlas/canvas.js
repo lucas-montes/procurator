@@ -379,7 +379,7 @@ export class Canvas {
     ctx.textBaseline = "middle";
     ctx.fillStyle = c.muted;
     ctx.font = `600 10.5px ${c.mono}`;
-    ctx.fillText(node.kind.toUpperCase(), p.x + 16, p.y + 16);
+    ctx.fillText(this.fitText(scene.kindLabel ? scene.kindLabel(node) : node.kind.toUpperCase(), CARD_W - 40, ctx.font), p.x + 16, p.y + 16);
     ctx.fillStyle = c.ink;
     ctx.font = `600 14px ${c.font}`;
     ctx.fillText(this.fitText(node.name, CARD_W - 40, ctx.font), p.x + 16, p.y + 33);
