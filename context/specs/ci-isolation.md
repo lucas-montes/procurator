@@ -41,7 +41,7 @@ its methods; a second adapter implements it.
   `cloud-hypervisor` and talks to its API socket.
 - **Base image:** a NixOS disk image with `nix`, `nix-eval-jobs` and an
   ssh-ng daemon, built from the shared VM modules (`nix/lib/vm/base.nix`,
-  the VM modules left after `mkVm` was deleted on 2026-12-04; `plans/platform-local.md` T10 rebuilds a slim `vmImage`).
+  the VM modules left after `mkVm` was deleted on 2026-12-04; workload VMs boot `nix/lib/baseImage.nix`, which has no disk and no `nix`, so the builder image is its own build).
   Its store path is config (`builder_image`).
 - **Network:** the VM gets a tap on a dedicated bridge, with outbound access
   limited to the substituters the run may use (the cache), and no route to

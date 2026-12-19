@@ -73,7 +73,7 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 Unknown fields are rejected everywhere.
 
 ## The VM is a base, the services run on it
-- Every VM boots **Procurator's base image** (`kernel`, `initramfs`, `cmdline`): systemd, the log stream, systemd's remote control on vsock, and CPU/memory hotplug onlining. Its root is in memory.
+- Every VM boots **Procurator's base image** (`kernel`, `initramfs`, `cmdline`; `nix/lib/baseImage.nix`): systemd, the log stream (vsock 1024), systemd's D-Bus on vsock 5000, READY=1 to the host on vsock 5001, and CPU/memory hotplug onlining. Its root is in memory; `/nix/store` comes over virtiofs tag `store`.
 - `/nix/store` is the **worker's store, shared read-only** into the VM (virtiofs). The worker downloads every path a VM needs (base image, packages, config files) before using it.
 - The services are **not in the image**. The worker creates them at run time as systemd units from `services`. That is why a service carries its package, command and config: the file is what runs, and the same service runs unchanged as a systemd unit on a host.
 - **Stable config path:** the runtime points `${config}` at a fixed path, which is a link to the current `config` store path. Changing the config swaps the link, and the service then reloads or restarts, so `command` stays the same.

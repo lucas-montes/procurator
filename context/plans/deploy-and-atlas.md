@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T09 done. Next: T10. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T10 done. Next: T11. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -236,7 +236,24 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **`procurator.lib.<system>.service`:** `{ name; package; command; settings; reload; secrets; ports; routes; health; metrics; }` writes the config file and returns the schema's service entry. It is data, not a NixOS module.
 - **Done:** the base image boots under the T02 setup with a reachable D-Bus and the store visible, in under 3 s.
 - **Verify:** `nix build` of the base image, a boot timing, `nix flake check` at the repo root.
-- Status: todo
+- Status: done (2026-12-19); the 3 s target is met with 2 vCPUs only.
+  - **Built:** `nix/lib/baseImage.nix` (`lib.<system>.baseImage`, package `base-image`), `nix/lib/vm/runtime.nix`, `nix/lib/service.nix` (`lib.<system>.service`). Deleted: `nix/lib/vmImage.nix`, `nix/lib/vm/disk-image.nix`, `nix/lib/vm/store-image.nix`, `nix/lib/system/options.nix`, the `vm-image` package.
+  - **Changes from the boundaries:** `lib.<system>.service` takes `routes` as port names; T11 derives the hosts, since only it knows the project and environment.
+  - **What cut boot time** (from 11 s in T02):
+    - `systemd.tty.{term,rows,columns}` for the console and `ttyS0`: systemd otherwise queried the serial console and waited about 0.7 s for an answer at each of its two starts;
+    - no resolvconf, timesyncd, nscd, gettys, lastlog2 import, vconsole, kernel debug/tracing/config/fuse/hugepage mounts, TPM2 or LVM;
+    - an uncompressed initrd;
+    - virtiofsd `--cache=always` on the worker side (about 0.4 s against `auto`).
+  - **Evidence** (luctop, the T02 setup as the user, 512 MiB, time from launch to READY=1 on the host's vsock):
+    - `nix build .#base-image` and `nix flake check` pass;
+    - 2 vCPUs: 2972, 2989, 3026, 3039, 3043, 3382 ms; systemd reports 3.02 s;
+    - 1 vCPU: 3127, 3129, 3165 ms, or about 4.1 s when two 1 s stalls hit the initrd (before `/sysroot` and before `/sysroot/nix/store` mount), about half the boots;
+    - over vsock 5000 with `busctl`: `Version` = `262.2`; a transient unit ran `test -e` on a store path built on the host after boot (`success`, status 0), and on a missing path (`exit-code`, 1);
+    - `SystemState` = `degraded` only because `procurator-netcfg` fails without the worker's `procurator.ip=`;
+    - `lib.<system>.service` evaluates to the schema's entry and refuses `${config}` without `settings`.
+  - **Open:**
+    - the 1 s stalls with 1 vCPU, not yet explained (debug logging changes the timing);
+    - `examples/python-server` still calls the deleted `vmImage` and does not evaluate until T16 rewrites it.
 
 ### T11: Nix deployment builder
 - **Boundaries:** `procurator.lib.<system>.deployment { project; environment; vms.<id> = { placement; cpus; memoryMiB; volumes; services; }; }` writes the schema 3 JSON:
@@ -285,6 +302,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Failed VMs:** the supervisor drops a VM that fails its health check; the reconciler (T09) recreates it.
   - **Drift fields:** `contentHash` and `drifted` are filled.
 - **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and the runtime status after a unit is stopped by hand.
+  - **From T10:** run virtiofsd with `--cache=always` (it saved about 0.4 s of boot), and keep the guest's `procurator.ip=` settings on the cmdline so `procurator-netcfg` succeeds.
   - **From T09, checked here** against a control plane: the reconciler's `applied` path (ledger moves and is persisted, `plan_applied`), `busy`, the in-flight bound with several steps, an emptied worker refilled, a stopped unit restarted, and a move deleting the old copy only after the new one is applied.
 - **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
 - Status: todo

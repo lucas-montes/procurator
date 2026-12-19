@@ -45,22 +45,20 @@
       system = "x86_64-linux";
       pkgs = pkgsFor system;
 
-      # VM image builder for workers (nix/lib/vmImage.nix).
-      vmImage = import ./nix/lib/vmImage.nix {
+      # The base image every VM boots (nix/lib/baseImage.nix).
+      baseImage = import ./nix/lib/baseImage.nix {
         inherit pkgs nixpkgs system;
       };
     in
     {
-      lib.${system}.vmImage = vmImage;
+      lib.${system} = {
+        inherit baseImage;
+        # A deployment file's service entry (nix/lib/service.nix).
+        service = import ./nix/lib/service.nix { inherit pkgs; };
+      };
 
       packages.${system} = packagesFor system // {
-        # A minimal VM image, to check that the builder works (T10).
-        vm-image =
-          (vmImage {
-            modules = [
-              { networking.hostName = "vm-example"; }
-            ];
-          }).dir;
+        base-image = baseImage.dir;
       };
 
       # Every Procurator role module. The modules have no package defaults;
