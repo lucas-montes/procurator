@@ -41,6 +41,7 @@ cargo run -p devtools -- cp diff python-server dev 1 2
 cargo run -p devtools -- cp deployment python-server dev 1
 cargo run -p devtools -- cp label <store path of a service package>
 cargo run -p devtools -- cp directory
+cargo run -p devtools -- cp topology
 cargo run -p devtools -- cp rollback python-server dev 1
 
 # 5. The worker runs it
@@ -87,6 +88,7 @@ cargo run -p devtools -- worker curl <vm-id> / --config "$CFG" -- -sS -w '%{http
 | `deployment <project> <environment> <generation>` | That generation's deployment file (JSON on stdout) |
 | `label <store path>` | The scope, generation and revision that first deployed a store path |
 | `directory` | Users and groups (members, nested groups, everyone, on-call list, rotation, who is on call now, runbooks) from `services.procurator.directory` |
+| `topology` | Scopes with their VMs (worker, size, state, IP, TAP, MAC, bridge) and services (reload, ports, routes, health and metrics endpoints, last health result); machines (state, capacity, ceiling, subnet, VMs); drift (missing, orphan) |
 | `events [--since 0] [--limit 100]` | Cluster events, oldest first: the control plane's (`worker_seen`, `vm_started`, `service_unhealthy`, …) and the workers' (`vm_created` with its timings, `service_restarted`, `health_failing`, …) |
 | `cache-token <name> [--netrc ~/.config/nix/netrc]` | Mint a cache write token and write it to the netrc. The token is not printed |
 

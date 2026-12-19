@@ -157,7 +157,7 @@ A failed command leaves the ledger unchanged, so the next plan retries it. Backo
 Workers compute nothing, and they only ever dial out ([../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) P2).
 
 **Worker → control plane (`Master`):**
-- `register(workerId, capacity, ceilings, worker :Worker)`: on every connect. Capacity (CPUs, memory), the hotplug ceilings, and the worker's `Worker` capability, which the control plane keeps as the worker's session until it disconnects or registers again.
+- `register(workerId, capacity, ceilings, subnet, worker :Worker)`: on every connect. Capacity (CPUs, memory), the hotplug ceilings, the VM subnet (bridge, gateway, IP pool, netmask; read by `getTopology`), and the worker's `Worker` capability, which the control plane keeps as the worker's session until it disconnects or registers again.
 - `heartbeat(workerId, status, inventoryVersion)`: every `heartbeat_interval` (5 s). The runtime status (VM running/failed; unit active/inactive/failed) and a counter that changes whenever the inventory does. Its reply is liveness both ways: a failed reply makes the worker reconnect and register again.
 
 **Control plane → worker (calls on the registered `Worker` capability, over the worker's connection):**

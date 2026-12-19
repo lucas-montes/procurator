@@ -374,13 +374,17 @@ async fn observe(
     worker: WorkerId,
     heartbeat: commands::common_capnp::heartbeat::Reader<'_>,
     sessions: &Sessions,
-) -> Result<Result<ObservedReport, StoreError>, capnp::Error> {
+) -> Result<Result<(ObservedReport, Option<Vec<u8>>), StoreError>, capnp::Error> {
     let client = sessions.lookup(&worker).ok();
+    let mut pulled = None;
     if let Some(client) = &client
         && sessions.inventory_version(&worker) != Some(heartbeat.get_inventory_version())
     {
         match pull_inventory(client).await {
-            Ok(inventory) => sessions.remember(&worker, inventory),
+            Ok((inventory, bytes)) => {
+                sessions.remember(&worker, inventory);
+                pulled = Some(bytes);
+            }
             Err(error) => warn!(%worker, %error, "inventory pull failed"),
         }
     }
@@ -403,15 +407,17 @@ async fn observe(
     }
     let host = HostSample::default();
     // `healthy` means "sent a heartbeat": liveness only.
-    Ok(Ok(
-        ObservedReport::new(worker, running, true).with_samples(samples, host)
-    ))
+    Ok(Ok((
+        ObservedReport::new(worker, running, true).with_samples(samples, host),
+        pulled,
+    )))
 }
 
-/// The worker's inventory: each VM's IP, at its version.
+/// The worker's inventory: each VM's IP, at its version, and the whole
+/// inventory as one message for the node's topology.
 async fn pull_inventory(
     client: &commands::worker_capnp::worker::Client<capnp::any_pointer::Owned>,
-) -> Result<Inventory, capnp::Error> {
+) -> Result<(Inventory, Vec<u8>), capnp::Error> {
     let response = client.inventory_request().send().promise.await?;
     let inventory = response.get()?.get_inventory()?;
     let vms = inventory.get_vms()?;
@@ -419,7 +425,8 @@ async fn pull_inventory(
     for vm in vms {
         ips.push((read_text(vm.get_id()?)?, read_text(vm.get_ip()?)?));
     }
-    Ok(Inventory::new(inventory.get_version(), ips))
+    let bytes = serialize::<commands::common_capnp::inventory::Owned>(inventory)?;
+    Ok((Inventory::new(inventory.get_version(), ips), bytes))
 }
 
 /// Writes a VM's health results and proxy counters into its `VmStatus`.
@@ -770,6 +777,39 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
+    fn get_topology(
+        &mut self,
+        _: commands::master_capnp::master::GetTopologyParams<T>,
+        mut results: commands::master_capnp::master::GetTopologyResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let mut msg = Msg::start("status", "getTopology", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let reply = messenger
+                .request(NodeEvent::GetTopology)
+                .await
+                .map_err(transport_error)?;
+            let bytes = match reply {
+                Ok(NodeReply::Topology(bytes)) => bytes,
+                Err(node_err) => return Err(capnp::Error::failed(node_err.to_string())),
+                Ok(unexpected) => {
+                    return Err(capnp::Error::failed(format!(
+                        "unexpected node reply: {unexpected:?}"
+                    )));
+                }
+            };
+            let message = capnp::serialize::read_message_from_flat_slice(
+                &mut &bytes[..],
+                capnp::message::ReaderOptions::new(),
+            )?;
+            results.get().set_topology(
+                message.get_root::<commands::master_capnp::topology::Reader<'_>>()?,
+            )?;
+            msg.ok();
+            Ok(())
+        })
+    }
+
     fn get_cluster_status(
         &mut self,
         params: commands::master_capnp::master::GetClusterStatusParams<T>,
@@ -930,8 +970,9 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
             };
             msg.set_caller_worker(worker_id.as_str());
             msg.set_count(heartbeat.get_vms()?.len() as usize);
-            let report = match observe(worker_id.clone(), heartbeat, &sessions).await? {
-                Ok(report) => report,
+            let (report, inventory) = match observe(worker_id.clone(), heartbeat, &sessions).await?
+            {
+                Ok(observed) => observed,
                 Err(error) => {
                     results
                         .get()
@@ -945,6 +986,7 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 worker_id,
                 heartbeat: serialize::<commands::common_capnp::heartbeat::Owned>(heartbeat)?,
                 report,
+                inventory,
             };
             reported(messenger, event, results.get().get_result()?, &mut msg).await?;
             Ok(())

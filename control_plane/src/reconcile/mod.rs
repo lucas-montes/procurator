@@ -7,4 +7,4 @@ mod reconciler;
 
 pub use executor::{Dispatch, Outcome, run as run_executor};
 
-pub use reconciler::{Inputs, Note, Reconciler};
+pub use reconciler::{Drift, Inputs, Note, Reconciler};

@@ -24,7 +24,8 @@ and state lines, on one Tokio runtime; RPC, executor and heartbeat run on a
   capped exponential backoff (30 s). A refusal (`Rejected`) backs off in
   place; errors never escape the loop.
 - **`register`:** the worker's id, host capacity (CPUs, memory MiB), the
-  hotplug ceiling (`vmm.hotplug_cpus`, `vmm.hotplug_memory_mib`), and the
+  hotplug ceiling (`vmm.hotplug_cpus`, `vmm.hotplug_memory_mib`), its VM
+  subnet (`Factory::subnet`: bridge, gateway, IP pool, netmask), and the
   worker's own `Worker` server as a capability.
 - **`heartbeat`:** each VM by key, with its labels, its state
   (`running`/`failed` from `Handle::health`) and each service unit its

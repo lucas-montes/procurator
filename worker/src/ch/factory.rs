@@ -13,6 +13,7 @@ use crate::guest::GuestChannel;
 use crate::ingress::IngressRoute;
 use crate::vmm::{
     Ceiling, CreateCommand, Error as VmError, Factory as VmFactory, Labels, Ready, Spec as _,
+    Subnet,
 };
 
 use super::{
@@ -35,10 +36,10 @@ pub struct Factory {
     state_dir: PathBuf,
     ch_binary: PathBuf,
     virtiofsd_binary: PathBuf,
-    bridge_name: String,
-    /// Gateway IP pushed into the guest via the `procurator.gw=` cmdline
-    /// token. Must be the address the host bridge (`bridge_name`) carries.
-    bridge_gateway: Ipv4Addr,
+    /// The bridge TAPs join; its gateway is pushed into the guest via the
+    /// `procurator.gw=` cmdline token and must be the address the bridge
+    /// carries.
+    subnet: Subnet,
     ip_allocator: IpAllocator,
     guest_log_bytes: usize,
     ceiling: Ceiling,
@@ -57,7 +58,7 @@ impl Factory {
             .map_err(Error::from)?
             .persist()
             .map_err(Error::from)?
-            .attach_to_bridge(self.bridge_name.clone())
+            .attach_to_bridge(String::from(self.subnet.bridge()))
             .await
             .map_err(Error::from)?;
         debug!(vm_id, tap = %tap.name(), "tap created and attached to bridge");
@@ -89,8 +90,12 @@ impl Factory {
             state_dir: config.state_dir,
             ch_binary: config.binary_path,
             virtiofsd_binary: config.virtiofsd_path,
-            bridge_name: config.bridge_name,
-            bridge_gateway: config.bridge_gateway,
+            subnet: Subnet::new(
+                config.bridge_name,
+                config.bridge_gateway,
+                (config.ip_pool_start, config.ip_pool_end),
+                config.ip_netmask,
+            ),
             ip_allocator,
             guest_log_bytes: config.guest_log_bytes,
             ceiling: Ceiling::new(config.hotplug_cpus, config.hotplug_memory_mib),
@@ -149,6 +154,10 @@ impl VmFactory for Factory {
 
     fn ceiling(&self) -> Ceiling {
         self.ceiling
+    }
+
+    fn subnet(&self) -> Option<&Subnet> {
+        Some(&self.subnet)
     }
 
     fn resize_spec(
@@ -230,7 +239,7 @@ impl VmFactory for Factory {
 
         let vm_config = spec.vm_config().finalize_for_runtime(Runtime::new(
             *lease.ip(),
-            self.bridge_gateway,
+            self.subnet.gateway(),
             *lease.mask(),
             &volume_paths,
             &serial_log,
@@ -265,7 +274,7 @@ impl VmFactory for Factory {
             virtiofsd,
             vm_dir.vm_dir,
             tap,
-            (tap_name, lease.mac().to_owned(), self.bridge_name.clone()),
+            (tap_name, lease.mac().to_owned(), String::from(self.subnet.bridge())),
             vm_id.to_owned(),
             (self.ip_allocator.clone(), lease.ip().to_string()),
             (guest, notify),

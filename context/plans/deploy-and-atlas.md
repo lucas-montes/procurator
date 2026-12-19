@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17 done; T16 waits on its manual run. Next: T18. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15, T17 and T18 done; T16 waits on its manual run. Next: T19. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -435,7 +435,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Not in it:** metrics, which stay in the series reads.
 - **Done:** the topology matches what was published and placed. A VM missing on its worker shows as missing, and an extra one as orphan.
 - **Verify:** control-plane tests with two projects on two workers, plus a manual check with `pcr-test cp`.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** `Master.getTopology @17` (`control_plane/src/topology.rs`, built in the node): scopes with VMs (worker, size, state from the last heartbeat, network identity from the last inventory) and services (package, reload, ports, routes, health and metrics endpoints, last health result); machines (`connected`/`disconnected`/`unseen`, capacity, ceiling, subnet, reported VMs); drift from the reconciler's last plan (`Reconciler::drift`), or desired against heartbeat without `[deployments]`. Support: `deployment::VmInfo` and `ServiceInfo::{package, reload, routes, health, metrics}`; the worker's registration carries its `Subnet` (`Factory::subnet`); the node keeps each worker's inventory (`NodeEvent::Heartbeat.inventory`) and session state. `pcr-test cp topology`.
+  - **Checked** (2026-12-19, this tree's control plane on 127.0.0.1:17005 with `[deployments]`, two projects `alpha` on w1 and `beta` on w2, and this tree's worker as w1 with a scratch config): before the worker, both scopes with their VM, service, two ports, route, health and metrics endpoints, VMs `absent`, machines `unseen`, no drift (nothing applied yet). After it registered: w1 `connected` with 24 CPUs, 31191 MiB, ceiling 4 CPU/4096 MiB, bridge `br-scratch`, gateway and pool from its config; the reconciler sent `createVm` and the worker refused it (fake store paths). With a ledger saying alpha's VM was created on w1, after a restart the worker reconnected and the topology listed `w1 web.dev.alpha missing`. With the worker stopped, w1 showed `disconnected`.
+  - **Not verified:** an orphan, and VM state `running` with network identity, need a worker that runs a VM (T16 run). Effective facts (T22) and hardware (T25/T26) are not in it yet.
+  - **No tests written** (rule). Proposed: a control-plane test with two scopes on two workers, a stored heartbeat reporting one desired VM plus an extra and an inventory, checking states, network, `missing` and `orphan` (no reconciler) in the built message.
 
 ### T19: Console atlas server
 - **Boundaries:**

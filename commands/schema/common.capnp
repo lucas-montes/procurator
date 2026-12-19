@@ -255,6 +255,16 @@ struct Registration {
   capacity @1 :Capacity;            # the host
   ceiling @2 :Capacity;             # the most one VM can grow to live
   collectIntervalMs @3 :UInt64;     # how often it samples metrics
+  subnet @4 :Subnet;                # where its VMs get their IPs; unset: none
+}
+
+# The bridge its VMs' TAPs join and the pool their IPs are leased from.
+struct Subnet {
+  bridge @0 :Text;
+  gateway @1 :Text;
+  first @2 :Text;
+  last @3 :Text;
+  netmask @4 :Text;
 }
 
 struct Capacity {

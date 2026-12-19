@@ -52,6 +52,8 @@ Runs only with `[deployments]`. The node decides; the executor calls.
 | `getPlan(storePath)` | the plan the file would give, against registrations and heartbeats (`NodeEvent::Preview`); publishes nothing |
 | `rollback(project, environment, generation)` | switches the profile and installs that file, as a publish does |
 | `getLabel(storePath)` | the scope, generation and revision that introduced a store path (`labels.rs`, rebuilt from kept generations) |
+| `getTopology()` | scopes (generation, revision, path) with their VMs (worker, size, state from the last heartbeat: `running`, `failed`, `absent`; network identity from the last inventory) and services (package, reload, ports, routes, health and metrics endpoints, last health result); machines (`connected`, `disconnected`, `unseen`; capacity, ceiling and subnet from the registration; VMs of the last heartbeat); drift (`missing`, `orphan`) from the reconciler's last plan, or without `[deployments]` from desired against heartbeat. Built by `topology.rs` in the node. Answers without `[deployments]` too |
+| `getDirectory()` | the directory (`../specs/directory.md`), loaded at start |
 
 Each answers `err` ("no [deployments] …") when the config has no `[deployments]`; content rejections answer through the `Result` union.
 
@@ -76,7 +78,7 @@ Only broken framing or a lost node channel becomes a `Promise` failure.
 | `Install(Installed)` | `Installed` | Replaces the scope's current file; logs the change and the state lines |
 | `Preview{file}` | `Plan(text)` or `NodeError::Invalid` | `Cluster::plan` with an empty ledger (the ledger is T09) |
 | `Register{worker_id, registration}` | `Reported` or `UnknownWorker` | Keeps the registration bytes |
-| `Heartbeat{worker_id, heartbeat, report}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes, merges the report (liveness, convergence) with the last measured counters, records VM status events |
+| `Heartbeat{worker_id, heartbeat, report, inventory}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes and, when this heartbeat's version made the server pull it, the inventory bytes, merges the report (liveness, convergence) with the last measured counters, records VM status events |
 | `Measured{worker_id, samples, latest}` | `Reported` or `UnknownWorker` | Records each pulled sample in history; the report keeps the newest |
 | `GetClusterStatus` | `Cluster(ClusterSnapshot)` | Read-only snapshot |
 | `GetWorker{worker_id}` | `Worker(Option<Box<View>>)` | `None` when undeclared |

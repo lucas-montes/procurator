@@ -23,7 +23,8 @@ use tokio::{
 };
 
 use crate::metrics::{Measured, Recorder, VmSample};
-use crate::reconcile::{Inputs, Note, Reconciler};
+use crate::reconcile::{Drift, Inputs, Note, Reconciler};
+use crate::topology::{self, MachineInput};
 use crate::{
     dto::{
         ClusterSnapshot, DeploymentView, Installed, NodeError, NodeEvent, NodeMessage, NodeReply,
@@ -67,11 +68,14 @@ struct NodeState {
     runtime: HashMap<WorkerId, Runtime>,
 }
 
-/// One worker's last `register` and `heartbeat` messages (schema 3).
+/// One worker's last `register`, `heartbeat` and `inventory` messages
+/// (schema 3), and whether its session is open.
 #[derive(Debug, Default)]
 struct Runtime {
     registration: Option<Vec<u8>>,
     heartbeat: Option<Vec<u8>>,
+    inventory: Option<Vec<u8>>,
+    connected: bool,
 }
 
 /// A deployment file that does not parse, as a node error.
@@ -259,6 +263,16 @@ impl NodeState {
         self.reports.insert(report.worker_id().clone(), report);
     }
 
+    /// Keeps `worker`'s last heartbeat message, and its inventory when
+    /// this heartbeat brought one.
+    fn keep(&mut self, worker: WorkerId, heartbeat: Vec<u8>, inventory: Option<Vec<u8>>) {
+        let runtime = self.runtime.entry(worker).or_default();
+        runtime.heartbeat = Some(heartbeat);
+        if inventory.is_some() {
+            runtime.inventory = inventory;
+        }
+    }
+
     /// Samples pulled from `worker`: its report gets the newest.
     fn measured(&mut self, worker: &WorkerId, newest: Option<Measured>, latest: Vec<u8>) {
         let Some(newest) = newest else {
@@ -310,6 +324,53 @@ impl NodeState {
         let total = u32::try_from(workers.len()).unwrap_or(u32::MAX);
         let deployments = self.scopes.values().filter_map(deployment_view).collect();
         ClusterSnapshot::new(total, up_to_date, workers, deployments)
+    }
+
+    /// The topology (`topology::build`). Without a reconciler, a VM is
+    /// missing when its worker's last heartbeat lacks it and orphaned
+    /// when it reports one no file wants.
+    fn topology(&self, drift: Option<&[Drift]>) -> Result<Vec<u8>, capnp::Error> {
+        let scopes: Vec<&Installed> = self.scopes.values().collect();
+        let ids = self.registry.known_workers();
+        let mut machines = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let runtime = self.runtime.get(id);
+            machines.push(MachineInput::new(
+                id.as_str(),
+                runtime.is_some_and(|runtime| runtime.connected),
+                (
+                    runtime.and_then(|runtime| runtime.registration.as_deref()),
+                    runtime.and_then(|runtime| runtime.inventory.as_deref()),
+                ),
+                self.reports.get(id).map_or(&[], ObservedReport::vms),
+            ));
+        }
+        if let Some(drift) = drift {
+            return topology::build(&scopes, &machines, drift);
+        }
+        let mut found = Vec::new();
+        for id in &ids {
+            let desired = self.desired_for(id);
+            let running = self
+                .reports
+                .get(id)
+                .map_or(&[][..], ObservedReport::running);
+            for key in desired.iter().filter(|key| !running.contains(key)) {
+                found.push(Drift::new(
+                    String::from(id.as_str()),
+                    String::from(key.as_str()),
+                    true,
+                ));
+            }
+            for key in running.iter().filter(|key| !desired.contains(key)) {
+                found.push(Drift::new(
+                    String::from(id.as_str()),
+                    String::from(key.as_str()),
+                    false,
+                ));
+            }
+        }
+        topology::build(&scopes, &machines, &found)
     }
 
     /// Writes the `cluster`, per-scope `deployment` and per-worker `desired`
@@ -506,6 +567,7 @@ impl Node {
             }
             NodeEvent::Preview { file } => Ok(NodeReply::Plan(self.state.preview(&file)?)),
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
+            NodeEvent::GetTopology => self.topology(),
             NodeEvent::GetWorker { worker_id } => Ok(NodeReply::Worker(
                 self.state.worker_snapshot(&worker_id).map(Box::new),
             )),
@@ -518,24 +580,23 @@ impl Node {
                     reconciler.connected(worker_id.as_str());
                 }
                 self.replan = true;
-                self.state
-                    .runtime
-                    .entry(worker_id)
-                    .or_default()
-                    .registration = Some(registration);
+                let runtime = self.state.runtime.entry(worker_id).or_default();
+                runtime.registration = Some(registration);
+                runtime.connected = true;
                 Ok(NodeReply::Reported)
             }
             NodeEvent::Heartbeat {
                 worker_id,
                 heartbeat,
                 report,
+                inventory,
             } => {
                 self.state.known(&worker_id)?;
                 if let Some(recorder) = &self.recorder {
                     self.record(recorder, &report);
                 }
                 self.state.observe(report);
-                self.state.runtime.entry(worker_id).or_default().heartbeat = Some(heartbeat);
+                self.state.keep(worker_id, heartbeat, inventory);
                 self.replan = true;
                 Ok(NodeReply::Reported)
             }
@@ -571,6 +632,9 @@ impl Node {
                 Ok(NodeReply::Reported)
             }
             NodeEvent::Disconnected { worker_id } => {
+                if let Some(runtime) = self.state.runtime.get_mut(&worker_id) {
+                    runtime.connected = false;
+                }
                 if let Some(reconciler) = &mut self.reconciler {
                     reconciler.disconnected(worker_id.as_str());
                 }
@@ -581,6 +645,15 @@ impl Node {
                 Ok(NodeReply::Declared)
             }
         }
+    }
+
+    /// The topology, with the reconciler's drift when there is one.
+    fn topology(&self) -> Result<NodeReply, NodeError> {
+        let drift = self.reconciler.as_ref().map(Reconciler::drift);
+        self.state
+            .topology(drift)
+            .map(NodeReply::Topology)
+            .map_err(|error| NodeError::Invalid(error.to_string()))
     }
 
     /// Plans from the current files, the ledger and the heartbeats, and
@@ -815,6 +888,7 @@ mod tests {
             .request(NodeEvent::Heartbeat {
                 worker_id: worker_id("w1"),
                 heartbeat: Vec::new(),
+                inventory: None,
                 report: ObservedReport::new(
                     worker_id("w1"),
                     vec![key("hello.dev.python-server")],
@@ -920,6 +994,7 @@ mod tests {
                 .request(NodeEvent::Heartbeat {
                     worker_id: worker_id("w1"),
                     heartbeat: Vec::new(),
+                    inventory: None,
                     report: ObservedReport::new(worker_id("w1"), vec![key("all")], true)
                         .with_samples(vec![vm], host),
                 })

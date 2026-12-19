@@ -125,6 +125,43 @@ pub struct Reconciler {
     next_id: u64,
     /// Whether the last plan had steps, so `plan_applied` is noted once.
     planned: bool,
+    /// The VMs the last plan found missing or orphaned.
+    drift: Vec<Drift>,
+}
+
+/// A VM the last plan found missing on its worker, or running there
+/// unrequested.
+#[derive(Debug)]
+pub struct Drift {
+    worker: String,
+    vm: String,
+    missing: bool,
+}
+
+impl Drift {
+    /// `vm` on `worker`: `missing` there, else running there unrequested.
+    #[must_use]
+    pub fn new(worker: String, vm: String, missing: bool) -> Self {
+        Self {
+            worker,
+            vm,
+            missing,
+        }
+    }
+    #[must_use]
+    pub fn worker(&self) -> &str {
+        &self.worker
+    }
+    /// The VM's key.
+    #[must_use]
+    pub fn vm(&self) -> &str {
+        &self.vm
+    }
+    /// `missing` or `orphan`.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        if self.missing { "missing" } else { "orphan" }
+    }
 }
 
 impl Reconciler {
@@ -149,8 +186,15 @@ impl Reconciler {
             backoff: Vec::new(),
             next_id: 0,
             planned: false,
+            drift: Vec::new(),
         };
         Ok((reconciler, dispatched))
+    }
+
+    /// The VMs the last plan found missing or orphaned.
+    #[must_use]
+    pub fn drift(&self) -> &[Drift] {
+        &self.drift
     }
 
     /// `worker` registered on a live connection.
@@ -196,11 +240,13 @@ impl Reconciler {
             Ok(cluster) => cluster,
             Err(error) => {
                 tracing::error!(%error, "the current files do not fit together; nothing reconciled");
+                self.drift.clear();
                 return Vec::new();
             }
         };
         let applied = self.ledger.applied(&kept);
         let plan = cluster.plan(&applied, &status);
+        self.drift = drift_of(&plan);
         let mut notes = Vec::new();
         if plan.is_empty() {
             if self.planned {
@@ -489,4 +535,17 @@ fn change_of<'a>(
             None,
         ),
     }
+}
+
+/// The VMs `plan` finds missing or orphaned.
+fn drift_of(plan: &deployment::Plan<'_>) -> Vec<Drift> {
+    plan.steps()
+        .iter()
+        .filter(|step| step.missing() || step.orphan())
+        .map(|step| Drift {
+            worker: step.worker().to_owned(),
+            vm: step.vm().to_string(),
+            missing: step.missing(),
+        })
+        .collect()
 }

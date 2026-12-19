@@ -89,6 +89,7 @@ Quick navigation for AI sessions working on Procurator.
 - `control_plane/src/reconcile/` - the reconciler: `reconciler.rs` (plan, dispatch, in-flight bound, backoff, move order), `ledger.rs` (applied commands, persisted), `executor.rs` (calls `execute` on worker sessions)
 - `control_plane/src/deployments/` - publish by store path: `book.rs` (`Deployments`: publish, rollback, retention, reads), `profiles.rs` (a Nix profile per scope), `nix.rs` (realise, roots), `cache_roots.rs` (cache GC roots), `labels.rs` (store path → generation), `config.rs` (`[deployments]`)
 - `control_plane/src/directory.rs` - `Sessions`: each registered worker's `Worker` capability, kept per connection (schema 3); `worker/src/session.rs` - the worker's `register` and `heartbeat` calls
+- `control_plane/src/topology.rs` - `getTopology`: builds the `Topology` message from the node's scopes, registrations, heartbeat reports, inventories and drift
 - `control_plane/src/people/` - the directory (`specs/directory.md`): `directory.rs` (load, validate, nested members, on-call at a time), `wire.rs` (`getDirectory` encoding), `error.rs`
 
 ### Design system (`ui/`)

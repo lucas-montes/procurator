@@ -54,6 +54,9 @@ pub enum CpCommand {
     },
     /// The scope, generation and revision that first deployed a store path.
     Label { path: String },
+    /// Scopes with their VMs and services, the machines, and the VMs
+    /// missing or orphaned.
+    Topology,
     /// Users and groups from platform config, with who is on call now.
     Directory,
     /// Cluster events since a unix time, oldest first (needs `[metrics]`).
@@ -137,6 +140,7 @@ pub async fn run(
         } => deployment(client, &project, &environment, generation).await,
         CpCommand::Label { path } => label(client, &path, json).await,
         CpCommand::Directory => directory(client, json).await,
+        CpCommand::Topology => topology(client, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
         CpCommand::CacheToken(args) => cache_token(&args),
     }
@@ -583,4 +587,147 @@ fn joined(list: capnp::text_list::Reader<'_>) -> Result<String, Error> {
         items.push(rpc::text(item?)?);
     }
     Ok(items.join(","))
+}
+
+async fn topology(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.get_topology_request().send().promise.await?;
+    let topology = response.get()?.get_topology()?;
+    let mut vms = Table::new(&[
+        "scope",
+        "generation",
+        "vm",
+        "worker",
+        "cpus",
+        "memory_mib",
+        "state",
+        "ip",
+        "tap",
+        "mac",
+        "bridge",
+    ]);
+    let mut services = Table::new(&[
+        "vm",
+        "service",
+        "reload",
+        "ports",
+        "routes",
+        "health",
+        "metrics",
+        "health_state",
+    ]);
+    for scope in topology.get_scopes()? {
+        let name = format!(
+            "{}/{}",
+            rpc::text(scope.get_project()?)?,
+            rpc::text(scope.get_environment()?)?
+        );
+        for vm in scope.get_vms()? {
+            let key = rpc::text(vm.get_key()?)?;
+            let network = vm.get_network()?;
+            vms.row(vec![
+                name.clone(),
+                scope.get_generation().to_string(),
+                key.clone(),
+                rpc::text(vm.get_worker()?)?,
+                vm.get_cpus().to_string(),
+                vm.get_memory_mi_b().to_string(),
+                rpc::text(vm.get_state()?)?,
+                rpc::text(network.get_ip()?)?,
+                rpc::text(network.get_tap()?)?,
+                rpc::text(network.get_mac()?)?,
+                rpc::text(network.get_bridge()?)?,
+            ]);
+            for service in vm.get_services()? {
+                let mut ports = Vec::new();
+                for port in service.get_ports()? {
+                    ports.push(format!(
+                        "{}={}",
+                        rpc::text(port.get_name()?)?,
+                        port.get_number()
+                    ));
+                }
+                let mut routes = Vec::new();
+                for route in service.get_routes()? {
+                    routes.push(format!(
+                        "{}->{}",
+                        rpc::text(route.get_host()?)?,
+                        rpc::text(route.get_port()?)?
+                    ));
+                }
+                services.row(vec![
+                    key.clone(),
+                    rpc::text(service.get_name()?)?,
+                    rpc::text(service.get_reload()?)?,
+                    ports.join(","),
+                    routes.join(","),
+                    endpoint(service.get_health()?)?,
+                    endpoint(service.get_metrics()?)?,
+                    rpc::text(service.get_health_state()?)?,
+                ]);
+            }
+        }
+    }
+    vms.print(json)?;
+    services.print(json)?;
+    machines_and_drift(topology, json)
+}
+
+/// The topology's machines and drift tables.
+fn machines_and_drift(
+    topology: master_capnp::topology::Reader<'_>,
+    json: bool,
+) -> Result<(), Error> {
+    let mut machines = Table::new(&[
+        "machine",
+        "state",
+        "cpus",
+        "memory_mib",
+        "ceiling",
+        "bridge",
+        "gateway",
+        "pool",
+        "vms",
+    ]);
+    for machine in topology.get_machines()? {
+        let (capacity, ceiling, subnet) = (
+            machine.get_capacity()?,
+            machine.get_ceiling()?,
+            machine.get_subnet()?,
+        );
+        machines.row(vec![
+            rpc::text(machine.get_id()?)?,
+            rpc::text(machine.get_state()?)?,
+            capacity.get_cpus().to_string(),
+            capacity.get_memory_mi_b().to_string(),
+            format!("{}cpu/{}MiB", ceiling.get_cpus(), ceiling.get_memory_mi_b()),
+            rpc::text(subnet.get_bridge()?)?,
+            rpc::text(subnet.get_gateway()?)?,
+            format!(
+                "{}-{}/{}",
+                rpc::text(subnet.get_first()?)?,
+                rpc::text(subnet.get_last()?)?,
+                rpc::text(subnet.get_netmask()?)?
+            ),
+            joined(machine.get_vms()?)?,
+        ]);
+    }
+    machines.print(json)?;
+    let mut drift = Table::new(&["worker", "vm", "kind"]);
+    for entry in topology.get_drift()? {
+        drift.row(vec![
+            rpc::text(entry.get_worker()?)?,
+            rpc::text(entry.get_vm()?)?,
+            rpc::text(entry.get_kind()?)?,
+        ]);
+    }
+    drift.print(json)
+}
+
+/// `port path`, or empty when the service declares none.
+fn endpoint(endpoint: master_capnp::endpoint_node::Reader<'_>) -> Result<String, Error> {
+    let port = rpc::text(endpoint.get_port()?)?;
+    if port.is_empty() {
+        return Ok(String::new());
+    }
+    Ok(format!("{port} {}", rpc::text(endpoint.get_path()?)?))
 }

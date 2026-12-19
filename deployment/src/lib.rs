@@ -10,4 +10,4 @@ pub use model::cluster::plan::{
 pub use model::cluster::{Ceiling, Cluster, ClusterError, Worker};
 pub use model::diff::Changes;
 pub use model::resolve::{Invalid, ParseError, Path, Rule};
-pub use model::{Model, ScopeId, ServiceId, ServiceInfo, VmId};
+pub use model::{Model, Reload, ScopeId, ServiceId, ServiceInfo, VmId, VmInfo};

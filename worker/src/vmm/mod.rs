@@ -4,7 +4,7 @@ mod registry;
 mod supervisor;
 
 pub use interfaces::{
-    Ceiling, Factory, Handle, HandleError, Labels, Network, Ready, Spec, VmStats,
+    Ceiling, Factory, Handle, HandleError, Labels, Network, Ready, Spec, Subnet, VmStats,
 };
 /// Writer-side registry for tests (production code never names it, so the
 /// re-export stays test-gated to keep strict lints clean).

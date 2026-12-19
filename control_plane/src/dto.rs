@@ -388,6 +388,8 @@ pub enum NodeEvent {
     },
     /// A CLI client requests the cluster snapshot.
     GetClusterStatus,
+    /// A client requests the topology (`Master.getTopology`).
+    GetTopology,
     /// A CLI client requests one worker's snapshot.
     GetWorker {
         /// Requested worker id.
@@ -421,6 +423,9 @@ pub enum NodeEvent {
         heartbeat: Vec<u8>,
         /// The mapped report.
         report: ObservedReport,
+        /// The worker's inventory, when this heartbeat's version made the
+        /// control plane pull it again, as one serialized message.
+        inventory: Option<Vec<u8>>,
     },
     /// A config reload replaces the declared worker inventory.
     Redeclare {
@@ -448,6 +453,8 @@ pub enum NodeReply {
     Plan(String),
     /// Cluster-wide snapshot.
     Cluster(ClusterSnapshot),
+    /// The topology, as one serialized `Topology` message.
+    Topology(Vec<u8>),
     /// One worker's view, or `None` when undeclared.
     Worker(Option<Box<WorkerStatusView>>),
     /// The declared inventory was replaced.

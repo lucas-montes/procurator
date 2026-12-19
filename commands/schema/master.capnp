@@ -60,6 +60,10 @@ interface Master(BackendConfig) {
   # The directory (context/specs/directory.md): users, groups, on-call and
   # runbooks, as platform config declares them. Empty when none is set.
   getDirectory @16 () -> (directory :Directory);
+
+  # What is published and where it runs: scopes with their VMs and
+  # services, the machines, and the VMs missing or orphaned.
+  getTopology @17 () -> (topology :Topology);
 }
 
 # What a publish or rollback made current.
@@ -127,4 +131,73 @@ struct Group {
 struct Runbook {
   title @0 :Text;
   url @1 :Text;
+}
+
+# Published scopes and the machines they run on, from the current files,
+# the workers' registrations, heartbeats and inventories, and the
+# reconciler. Metrics are not in it: they stay in the series reads.
+struct Topology {
+  scopes @0 :List(ScopeNode);
+  machines @1 :List(Machine);
+  drift @2 :List(Drift);
+}
+
+struct ScopeNode {
+  project @0 :Text;
+  environment @1 :Text;
+  generation @2 :UInt64;
+  revision @3 :Text;
+  storePath @4 :Text;
+  vms @5 :List(VmNode);
+}
+
+struct VmNode {
+  key @0 :Text;          # <vm>.<environment>.<project>
+  worker @1 :Text;       # where its placement puts it
+  cpus @2 :UInt32;
+  memoryMiB @3 :UInt64;
+  state @4 :Text;        # running, failed, or absent (not in the worker's heartbeat)
+  network @5 :Common.VmNetwork;  # from the worker's inventory; empty until pulled
+  services @6 :List(ServiceNode);
+}
+
+struct ServiceNode {
+  name @0 :Text;
+  package @1 :Text;
+  reload @2 :Text;       # restart, or the signal
+  ports @3 :List(PortNode);
+  routes @4 :List(RouteNode);
+  health @5 :EndpointNode;   # empty port: none
+  metrics @6 :EndpointNode;  # empty port: none
+  healthState @7 :Text;      # the worker's last result; empty: not reported
+}
+
+struct PortNode {
+  name @0 :Text;
+  number @1 :UInt16;
+}
+
+struct RouteNode {
+  host @0 :Text;
+  port @1 :Text;
+}
+
+struct EndpointNode {
+  port @0 :Text;
+  path @1 :Text;
+}
+
+struct Machine {
+  id @0 :Text;
+  state @1 :Text;        # connected, disconnected (registered before), unseen
+  capacity @2 :Common.Capacity;
+  ceiling @3 :Common.Capacity;
+  subnet @4 :Common.Subnet;
+  vms @5 :List(Text);    # keys its last heartbeat reported
+}
+
+struct Drift {
+  worker @0 :Text;
+  vm @1 :Text;
+  kind @2 :Text;         # missing or orphan
 }

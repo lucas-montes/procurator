@@ -19,7 +19,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 use super::{
     heartbeat::{HeartbeatReport, PushClient, PushError},
     metrics::HostStats,
-    vmm::{Ceiling, Handle, Labels},
+    vmm::{Ceiling, Handle, Labels, Subnet},
 };
 
 /// Dials the control plane, spawning the RPC driver on the caller's
@@ -71,6 +71,7 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     host: &HostStats,
     ceiling: Ceiling,
     collect_interval: std::time::Duration,
+    subnet: Option<&Subnet>,
 ) -> Result<(), PushError> {
     let mut request = master.register_request();
     let mut registration = request.get().init_registration();
@@ -80,6 +81,14 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     capacity.set_memory_mi_b(host.mem_total() / MIB);
     registration
         .set_collect_interval_ms(u64::try_from(collect_interval.as_millis()).unwrap_or(u64::MAX));
+    if let Some(subnet) = subnet {
+        let mut out = registration.reborrow().init_subnet();
+        out.set_bridge(subnet.bridge());
+        out.set_gateway(subnet.gateway().to_string().as_str());
+        out.set_first(subnet.first().to_string().as_str());
+        out.set_last(subnet.last().to_string().as_str());
+        out.set_netmask(subnet.netmask().to_string().as_str());
+    }
     let mut room = registration.init_ceiling();
     room.set_cpus(ceiling.cpus());
     room.set_memory_mi_b(ceiling.memory_mib());
@@ -261,6 +270,7 @@ mod tests {
                     &metrics::host().await,
                     crate::vmm::Ceiling::new(4, 4096),
                     std::time::Duration::from_secs(15),
+                    None,
                 )
                 .await
                 .expect("w1 registers");

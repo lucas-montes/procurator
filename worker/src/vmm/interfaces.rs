@@ -38,6 +38,11 @@ pub trait Factory: Clone + 'static + std::fmt::Debug {
         Ceiling::new(0, 0)
     }
 
+    /// The bridge and IP pool its VMs use; none for backends without one.
+    fn subnet(&self) -> Option<&Subnet> {
+        None
+    }
+
     /// Sets `cpus` and `memory_mib` in a stored spec's backend config, so a
     /// restored VM boots at the size it was resized to.
     ///
@@ -64,6 +69,54 @@ pub trait Spec<'a> {
     /// The store paths the VM boots from, realised before creating it.
     fn store_paths(&self) -> Vec<&str> {
         Vec::new()
+    }
+}
+
+/// The bridge VMs' TAPs join and the pool their IPs are leased from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subnet {
+    bridge: String,
+    gateway: std::net::Ipv4Addr,
+    first: std::net::Ipv4Addr,
+    last: std::net::Ipv4Addr,
+    netmask: std::net::Ipv4Addr,
+}
+
+impl Subnet {
+    #[must_use]
+    pub fn new(
+        bridge: String,
+        gateway: std::net::Ipv4Addr,
+        (first, last): (std::net::Ipv4Addr, std::net::Ipv4Addr),
+        netmask: std::net::Ipv4Addr,
+    ) -> Self {
+        Self {
+            bridge,
+            gateway,
+            first,
+            last,
+            netmask,
+        }
+    }
+    #[must_use]
+    pub fn bridge(&self) -> &str {
+        &self.bridge
+    }
+    #[must_use]
+    pub fn gateway(&self) -> std::net::Ipv4Addr {
+        self.gateway
+    }
+    #[must_use]
+    pub fn first(&self) -> std::net::Ipv4Addr {
+        self.first
+    }
+    #[must_use]
+    pub fn last(&self) -> std::net::Ipv4Addr {
+        self.last
+    }
+    #[must_use]
+    pub fn netmask(&self) -> std::net::Ipv4Addr {
+        self.netmask
     }
 }
 

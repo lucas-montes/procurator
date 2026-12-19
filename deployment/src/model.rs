@@ -73,6 +73,11 @@ impl<'a> Model<'a> {
         (0..self.services.len()).map(|index| ServiceInfo { model: self, index })
     }
 
+    /// Every VM, in file order.
+    pub fn vms(&self) -> impl Iterator<Item = VmInfo<'_, 'a>> {
+        (0..self.vms.len()).map(|index| VmInfo { model: self, index })
+    }
+
     /// The scope this model replaces when published.
     fn scope(&self) -> ScopeId<'_> {
         ScopeId {
@@ -264,6 +269,52 @@ struct Endpoint<'a> {
     path: Cow<'a, str>,
 }
 
+/// One VM of a [`Model`], for readers outside the crate.
+#[derive(Debug, Clone, Copy)]
+pub struct VmInfo<'m, 'a> {
+    model: &'m Model<'a>,
+    index: usize,
+}
+
+impl<'m, 'a> VmInfo<'m, 'a> {
+    fn vm(&self) -> &'m Vm<'a> {
+        &self.model.vms[self.index]
+    }
+
+    /// Its cluster-wide ID (`<vm>.<environment>.<project>` as text).
+    #[must_use]
+    pub fn id(&self) -> VmId<'m> {
+        self.model.vm_id(self.vm())
+    }
+
+    /// The worker its placement resolves to.
+    #[must_use]
+    pub fn worker(&self) -> &'m str {
+        self.vm().worker()
+    }
+
+    #[must_use]
+    pub fn cpus(&self) -> u32 {
+        self.vm().cpus
+    }
+
+    #[must_use]
+    pub fn memory_mib(&self) -> u64 {
+        self.vm().memory_mib
+    }
+
+    /// Its services, in file order.
+    pub fn services(&self) -> impl Iterator<Item = ServiceInfo<'m, 'a>> {
+        let (model, vm) = (self.model, VmIx(self.index));
+        model
+            .services
+            .iter()
+            .enumerate()
+            .filter(move |(_, service)| service.vm == vm)
+            .map(move |(index, _)| ServiceInfo { model, index })
+    }
+}
+
 /// One service of a [`Model`], for readers outside the crate.
 #[derive(Debug, Clone, Copy)]
 pub struct ServiceInfo<'m, 'a> {
@@ -302,6 +353,43 @@ impl<'m, 'a> ServiceInfo<'m, 'a> {
     #[must_use]
     pub fn checked(&self) -> bool {
         self.service().health.is_some()
+    }
+
+    /// Its package's store path.
+    #[must_use]
+    pub fn package(&self) -> &'m str {
+        &self.service().package
+    }
+
+    /// What a config change does to it.
+    #[must_use]
+    pub fn reload(&self) -> Reload {
+        self.service().reload
+    }
+
+    /// Its ingress routes: (host, port name).
+    pub fn routes(&self) -> impl Iterator<Item = (&'m str, &'m str)> {
+        let model = self.model;
+        model
+            .routes_of(ServiceIx(self.index))
+            .map(move |route| (route.host.as_ref(), model.port_name(route.port)))
+    }
+
+    /// Its health endpoint: (port name, path).
+    #[must_use]
+    pub fn health(&self) -> Option<(&'m str, &'m str)> {
+        self.endpoint(self.service().health.as_ref())
+    }
+
+    /// Its metrics endpoint: (port name, path).
+    #[must_use]
+    pub fn metrics(&self) -> Option<(&'m str, &'m str)> {
+        self.endpoint(self.service().metrics.as_ref())
+    }
+
+    fn endpoint(&self, endpoint: Option<&'m Endpoint<'a>>) -> Option<(&'m str, &'m str)> {
+        let model = self.model;
+        endpoint.map(|endpoint| (model.port_name(endpoint.port), endpoint.path.as_ref()))
     }
 }
 

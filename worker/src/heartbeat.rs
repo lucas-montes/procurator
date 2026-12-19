@@ -343,7 +343,8 @@ pub async fn run_heartbeat_loop<F>(
                 failures = 0;
                 let capability = capnp_rpc::new_client(server.clone());
                 let host = metrics::host().await;
-                let ceiling = server.executor().factory().ceiling();
+                let factory = server.executor().factory();
+                let (ceiling, subnet) = (factory.ceiling(), factory.subnet());
                 let registered = session::register(
                     &master,
                     config.worker_id(),
@@ -351,6 +352,7 @@ pub async fn run_heartbeat_loop<F>(
                     &host,
                     ceiling,
                     config.collect_interval,
+                    subnet,
                 )
                 .await;
                 if let Err(error) = registered {

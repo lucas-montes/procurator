@@ -20,6 +20,7 @@ mod registry;
 mod reload;
 mod server;
 mod store;
+mod topology;
 
 pub use embedded::{PublishError, Publisher, start};
 
