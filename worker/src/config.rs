@@ -22,6 +22,9 @@ pub struct Config<F: Factory> {
     proxy: ProxyConfig,
     /// The app ingress (D5); none: apps are not served through the worker.
     ingress: Option<IngressConfig>,
+    /// A TOML table of `name = "value"`: the secrets services get as
+    /// credentials. None: services get none.
+    secrets_file: Option<PathBuf>,
     vmm: F::Config,
 }
 
@@ -66,6 +69,10 @@ impl<F: Factory> Config<F> {
     #[must_use]
     pub fn health_tick_millis(&self) -> NonZeroU64 {
         self.health_tick_millis
+    }
+    /// Moves out the secrets file, if any.
+    pub fn take_secrets_file(&mut self) -> Option<PathBuf> {
+        self.secrets_file.take()
     }
     /// Moves out the ingress settings, if any.
     pub fn take_ingress(&mut self) -> Option<IngressConfig> {
@@ -341,7 +348,9 @@ tls_key_path = "/var/lib/procurator-worker/tls/server.key"
 upstream_request_timeout_millis = 30000
 
 [vmm]
-artifact_sources = []
+hotplug_cpus = 8
+hotplug_memory_mib = 16384
+virtiofsd_path = "/bin/virtiofsd"
 binary_path = "/bin/cloud-hypervisor"
 bridge_gateway = "10.0.0.1"
 bridge_name = "br0"

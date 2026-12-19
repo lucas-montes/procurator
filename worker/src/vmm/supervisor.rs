@@ -2,10 +2,14 @@ use crate::vmm::Handle;
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::num::NonZeroU64;
 use std::time::Duration;
-use tokio::{select, sync::mpsc::Receiver, time::interval};
+use tokio::{
+    select,
+    sync::{mpsc::Receiver, oneshot},
+    time::interval,
+};
 
 use super::{
-    interfaces::Factory,
+    interfaces::{Factory, HandleError},
     registry::{Registry, Writer},
 };
 
@@ -18,18 +22,19 @@ impl<F: Factory> CreateCommand<F> {
     pub fn new(handle: F::VmHandle, id: String) -> Self {
         Self { handle, id }
     }
-
-    pub fn id(&self) -> &str {
-        &self.id
-    }
 }
 
+/// What the supervisor does to the registry.
 pub enum Command<F: Factory> {
-    Create(CreateCommand<F>),
-    Delete(String),
+    /// Boots the VM and keeps it; the reply says whether it booted.
+    Create(CreateCommand<F>, oneshot::Sender<Result<(), HandleError>>),
+    /// Deletes the VM if it runs; the reply comes once it is gone.
+    Delete(String, oneshot::Sender<()>),
 }
 
-/// Background structure that will save processes running, check their status, and make operations to the state if needed. It will be the primary writter for blocking operations
+/// The only writer of the registry: boots and keeps VMs, deletes them, and
+/// drops the ones that fail health. Callers make sure a key is never
+/// created twice (the executor holds it while it works).
 pub struct Supervisor<F: Factory> {
     state: Registry<F, Writer>,
     rx: Receiver<Command<F>>,
@@ -54,19 +59,19 @@ impl<F: Factory> Supervisor<F> {
 
     async fn handle_command(&mut self, cmd: Command<F>) {
         match cmd {
-            Command::Create(cmd) => self.handle_create(cmd).await,
-            Command::Delete(id) => self.handle_delete(id).await,
+            Command::Create(cmd, reply) => {
+                let _ = reply.send(self.handle_create(cmd).await);
+            }
+            Command::Delete(id, reply) => {
+                self.handle_delete(id).await;
+                let _ = reply.send(());
+            }
         }
     }
 
-    async fn handle_create(&mut self, cmd: CreateCommand<F>) {
+    async fn handle_create(&mut self, cmd: CreateCommand<F>) -> Result<(), HandleError> {
         let CreateCommand { id, handle } = cmd;
-
-        // TODO: maybe here we can do something with the handle + the factory?
-
         if let Err(err) = handle.start().await {
-            //TODO: let's do something more clever here and find how to keep track of what is needed to recreate the vm if we need to
-            // maybe save the config in sqlite
             tracing::error!(
                 log.schema = 1_u64,
                 log.event = "change",
@@ -75,7 +80,10 @@ impl<F: Factory> Supervisor<F> {
                 msg.reason = %err,
                 "Failed to start VM"
             );
-            return;
+            if let Err(cleanup) = handle.delete().await {
+                tracing::error!(vm = %id, error = %cleanup, "Failed to clean up a VM that did not start");
+            }
+            return Err(err);
         }
 
         tracing::info!(
@@ -86,10 +94,8 @@ impl<F: Factory> Supervisor<F> {
             "VM started successfully"
         );
 
-        //TODO: this takes a lock and releases it very quickly.
-        // The vm should already be running at this point so we could have a buffer, keep them in the buffer and then save them all at once
-        // Maybe this could be done with the channel instead of recv, we use recv_many
         self.state.insert(id, handle).await;
+        Ok(())
     }
 
     //TODO: maybe we want a stop function that can resume

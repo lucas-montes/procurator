@@ -10,6 +10,8 @@
 //!   path. A short transient oneshot swaps the link (`ln -sfn`), so the
 //!   same code runs on a host and in a VM, where the runtime cannot write
 //!   files itself.
+//! - **Volumes:** a transient oneshot formats a fresh volume (ext4) and
+//!   mounts it by its virtio serial.
 //! - **Connections:** a host's system bus (`system`), the user's own
 //!   manager (`session`, for development), or a VM's systemd over vsock
 //!   (`vsock`, the base image's `systemd-stdio-bridge` on port 5000).
@@ -37,6 +39,16 @@ const MARK: &str = "procurator: ";
 const CONFIG_TOKEN: &str = "${config}";
 /// `ln` on a NixOS host and in the base image.
 const LN: &str = "/run/current-system/sw/bin/ln";
+/// A shell on a NixOS host and in the base image.
+const SH: &str = "/run/current-system/sw/bin/sh";
+/// Formats a volume that holds no filesystem yet, then mounts it: `$1` the
+/// device, `$2` where.
+const MOUNT_SCRIPT: &str = "set -e
+udevadm wait --timeout=10 \"$1\" || udevadm settle
+blkid -p \"$1\" >/dev/null 2>&1 || mkfs.ext4 -q \"$1\"
+mkdir -p \"$2\"
+mountpoint -q \"$2\" || mount -o noatime \"$1\" \"$2\"
+";
 /// How long a start or stop job may take (systemd's own stop default).
 const JOB_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long a stopped unit may take to unload.
@@ -129,26 +141,40 @@ impl Systemd {
 
     /// Points `name`'s stable config path at `config`.
     async fn link(&self, name: &str, config: &str) -> Result<(), RuntimeError> {
-        let number = self.links.fetch_add(1, Ordering::Relaxed);
-        let unit = format!("procurator-config-{name}-{number}.service");
         let directory = format!("procurator/{name}");
-        let properties = [
-            (
-                "Description",
-                Value::from(format!("{MARK}config link of {name}")),
-            ),
+        self.oneshot(
+            &format!("config-{name}"),
+            &format!("{MARK}config link of {name}"),
+            vec![(
+                LN,
+                vec!["ln", "-sfn", config, "${RUNTIME_DIRECTORY}/config"],
+                false,
+            )],
+            vec![
+                ("RuntimeDirectory", Value::from(vec![directory.as_str()])),
+                ("RuntimeDirectoryPreserve", Value::from("yes")),
+            ],
+        )
+        .await
+    }
+
+    /// Runs `exec` once as a transient oneshot named after `what`, and
+    /// waits for it.
+    async fn oneshot(
+        &self,
+        what: &str,
+        description: &str,
+        exec: Vec<(&str, Vec<&str>, bool)>,
+        extra: Vec<(&str, Value<'_>)>,
+    ) -> Result<(), RuntimeError> {
+        let number = self.links.fetch_add(1, Ordering::Relaxed);
+        let unit = format!("procurator-{what}-{number}.service");
+        let mut properties = vec![
+            ("Description", Value::from(description)),
             ("Type", Value::from("oneshot")),
-            ("RuntimeDirectory", Value::from(vec![directory.as_str()])),
-            ("RuntimeDirectoryPreserve", Value::from("yes")),
-            (
-                "ExecStart",
-                Value::from(vec![(
-                    LN,
-                    vec!["ln", "-sfn", config, "${RUNTIME_DIRECTORY}/config"],
-                    false,
-                )]),
-            ),
+            ("ExecStart", Value::from(exec)),
         ];
+        properties.extend(extra);
         self.reset(&unit).await?;
         let linked = self
             .job(
@@ -302,7 +328,7 @@ impl ServiceRuntime for Systemd {
                 let (name, description, active, sub) = row.into_parts();
                 (name.ends_with(".service")
                     && description.starts_with(MARK)
-                    && !name.starts_with("procurator-config-"))
+                    && !name.starts_with("procurator-"))
                 .then(|| UnitStatus::new(name, active, sub))
             })
             .collect())
@@ -328,6 +354,24 @@ impl ServiceRuntime for Systemd {
             service.tasks_current().await?,
             service.n_restarts().await?,
         ))
+    }
+
+    async fn mount_volume(&self, serial: &str, mount: &str) -> Result<(), RuntimeError> {
+        let device = format!("/dev/disk/by-id/virtio-{serial}");
+        self.oneshot(
+            &format!("volume-{serial}"),
+            &format!("{MARK}volume {serial} at {mount}"),
+            vec![(
+                SH,
+                vec!["sh", "-c", MOUNT_SCRIPT, "sh", &device, mount],
+                false,
+            )],
+            vec![(
+                "Environment",
+                Value::from(vec!["PATH=/run/current-system/sw/bin"]),
+            )],
+        )
+        .await
     }
 
     async fn subscribe(&self) -> Result<impl Stream<Item = String> + use<>, RuntimeError> {

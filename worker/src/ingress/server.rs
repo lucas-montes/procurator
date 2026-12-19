@@ -76,10 +76,7 @@ impl<F: Factory> Ingress<F> {
     async fn target(&self, host: &str) -> Option<Target> {
         let vms = self.registry.get().await;
         vms.iter().find_map(|(vm, handle)| {
-            let route = handle
-                .routes()
-                .iter()
-                .find(|route| route.host().eq_ignore_ascii_case(host))?;
+            let route = handle.route(host)?;
             let ip = handle.ip().parse().ok()?;
             Some(Target {
                 vm: vm.clone(),

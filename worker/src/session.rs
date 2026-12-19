@@ -3,9 +3,6 @@
 //! capability, and `heartbeat`, the runtime status. The control plane calls
 //! the capability back on that connection (`execute`, `inventory`,
 //! `metrics`); the worker never listens for it.
-//!
-//! VMs are reported by id, without labels or units, until the worker runs
-//! schema 3 specs (T13).
 
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -22,6 +19,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt;
 use super::{
     heartbeat::{HeartbeatReport, PushClient, PushError},
     metrics::HostStats,
+    vmm::{Ceiling, Handle, Labels},
 };
 
 /// Dials the control plane, spawning the RPC driver on the caller's
@@ -59,11 +57,8 @@ impl<T: capnp::traits::Owned + Unpin + 'static> PushClient for master::Client<T>
 /// Bytes per MiB.
 const MIB: u64 = 1024 * 1024;
 
-/// Registers `worker_id` with `capability` and the host's capacity.
-///
-/// The hotplug ceiling is zero: VMs from older specs boot without hotplug
-/// room, so any resize is a replace until T13 reads the ceiling from the
-/// worker config.
+/// Registers `worker_id` with `capability`, the host's capacity and how
+/// far a VM may grow live here (`vmm.hotplug_*`).
 ///
 /// # Errors
 /// [`PushError::Rejected`] when the control plane refuses the worker,
@@ -73,6 +68,7 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     worker_id: &str,
     capability: worker::Client<T>,
     host: &HostStats,
+    ceiling: Ceiling,
 ) -> Result<(), PushError> {
     let mut request = master.register_request();
     let mut registration = request.get().init_registration();
@@ -80,9 +76,9 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     let mut capacity = registration.reborrow().init_capacity();
     capacity.set_cpus(u32::try_from(host.cpus()).unwrap_or(u32::MAX));
     capacity.set_memory_mi_b(host.mem_total() / MIB);
-    let mut ceiling = registration.init_ceiling();
-    ceiling.set_cpus(0);
-    ceiling.set_memory_mi_b(0);
+    let mut room = registration.init_ceiling();
+    room.set_cpus(ceiling.cpus());
+    room.set_memory_mi_b(ceiling.memory_mib());
     request.get().set_worker(capability);
     let response = request
         .send()
@@ -109,19 +105,27 @@ pub async fn heartbeat<T: capnp::traits::Owned + Unpin + 'static>(
     let mut request = master.heartbeat_request();
     let mut beat = request.get().init_heartbeat();
     beat.set_worker_id(report.worker_id());
-    beat.set_inventory_version(inventory_version(
-        report.running().iter().map(|vm| (vm.id(), vm.ip())),
-    ));
+    beat.set_inventory_version(report.inventory_version());
     let count = u32::try_from(report.running().len()).unwrap_or(u32::MAX);
     let mut vms = beat.init_vms(count);
     for (index, vm) in (0..).zip(report.running()) {
         let mut wire = vms.reborrow().get(index);
         wire.set_id(vm.id());
+        if let Some(labels) = vm.labels() {
+            write_labels(labels, wire.reborrow().init_labels());
+        }
         wire.set_state(if vm.healthy() {
             commands::common_capnp::VmState::Running
         } else {
             commands::common_capnp::VmState::Failed
         });
+        let count = u32::try_from(vm.units().len()).unwrap_or(u32::MAX);
+        let mut units = wire.init_units(count);
+        for (index, (service, state)) in (0..).zip(vm.units()) {
+            let mut unit = units.reborrow().get(index);
+            unit.set_service(service);
+            unit.set_state(*state);
+        }
     }
     let response = request
         .send()
@@ -137,14 +141,23 @@ pub async fn heartbeat<T: capnp::traits::Owned + Unpin + 'static>(
     )
 }
 
-/// A number that changes whenever the inventory does: the VMs by id and IP,
-/// in any order.
-pub fn inventory_version<'a>(vms: impl Iterator<Item = (&'a str, &'a str)>) -> u64 {
-    vms.fold(0, |version, vm| {
+/// A number that changes whenever the inventory does: each VM's id, IP
+/// and network identity, in any order.
+pub fn inventory_version<'a, H: Handle + 'a>(
+    vms: impl Iterator<Item = (&'a String, &'a H)>,
+) -> u64 {
+    vms.fold(0, |version, (id, handle)| {
         let mut hasher = DefaultHasher::new();
-        vm.hash(&mut hasher);
+        (id, handle.ip(), handle.network()).hash(&mut hasher);
         version.wrapping_add(hasher.finish())
     })
+}
+
+/// Writes `labels` into `wire`.
+pub fn write_labels(labels: &Labels, mut wire: commands::common_capnp::labels::Builder<'_>) {
+    wire.set_project(labels.project());
+    wire.set_environment(labels.environment());
+    wire.set_vm(labels.vm());
 }
 
 fn answer(
@@ -227,11 +240,10 @@ mod tests {
                 writer
                     .insert(String::from("vm-a"), FakeHandle::healthy())
                     .await;
-                let (tx, _rx) = tokio::sync::mpsc::channel(1);
+                let expected = inventory_version(reader.get().await.iter());
                 let server = Server::new(
-                    reader,
-                    FakeFactory,
-                    tx,
+                    reader.clone(),
+                    crate::test_support::executor(reader),
                     "127.0.0.1:0".parse().expect("addr"),
                 );
 
@@ -243,6 +255,7 @@ mod tests {
                     "w1",
                     capnp_rpc::new_client(server),
                     &metrics::host().await,
+                    crate::vmm::Ceiling::new(4, 4096),
                 )
                 .await
                 .expect("w1 registers");
@@ -262,11 +275,7 @@ mod tests {
                 let vms = inventory.get_vms().unwrap();
                 assert_eq!(vms.len(), 1);
                 assert_eq!(vms.get(0).get_id().unwrap(), "vm-a");
-                let ip = vms.get(0).get_ip().unwrap().to_str().unwrap();
-                assert_eq!(
-                    inventory.get_version(),
-                    inventory_version([("vm-a", ip)].into_iter())
-                );
+                assert_eq!(inventory.get_version(), expected);
 
                 let mut request = capability.metrics_request();
                 request.get().set_since(7);
@@ -281,7 +290,12 @@ mod tests {
                 assert_eq!(vms.get(0).get_id().unwrap(), "vm-a");
 
                 let mut request = capability.execute_request();
-                request.get().init_command().init_delete_vm().set_vm("vm-a");
+                let mut stop = request.get().init_command().init_stop_service();
+                stop.set_service("web");
+                let mut labels = stop.init_vm();
+                labels.set_project("shop");
+                labels.set_environment("dev");
+                labels.set_vm("web");
                 let response = request.send().promise.await.expect("execute");
                 match response
                     .get()
@@ -292,9 +306,9 @@ mod tests {
                     .unwrap()
                 {
                     commands::common_capnp::command_result::Which::Failed(error) => {
-                        assert!(error.unwrap().to_str().unwrap().contains("T13"));
+                        assert!(error.unwrap().to_str().unwrap().contains("does not run"));
                     }
-                    _ => panic!("commands run from T13"),
+                    _ => panic!("a VM that does not run fails the command"),
                 }
             })
             .await;
@@ -302,12 +316,16 @@ mod tests {
 
     #[test]
     fn the_inventory_version_ignores_order_and_follows_changes() {
-        let one = inventory_version([("a", "10.0.0.2"), ("b", "10.0.0.3")].into_iter());
-        let other = inventory_version([("b", "10.0.0.3"), ("a", "10.0.0.2")].into_iter());
-        assert_eq!(one, other);
-        assert_ne!(
-            one,
-            inventory_version([("a", "10.0.0.2"), ("b", "10.0.0.4")].into_iter())
-        );
+        let route = || crate::ingress::IngressRoute::new("h", "s", 1);
+        let vms = [
+            (String::from("a"), FakeHandle::serving("10.0.0.2", route())),
+            (String::from("b"), FakeHandle::serving("10.0.0.3", route())),
+            (String::from("b"), FakeHandle::serving("10.0.0.4", route())),
+        ];
+        let version = |picked: &[usize]| {
+            inventory_version(picked.iter().map(|at| (&vms[*at].0, &vms[*at].1)))
+        };
+        assert_eq!(version(&[0, 1]), version(&[1, 0]));
+        assert_ne!(version(&[0, 1]), version(&[0, 2]));
     }
 }

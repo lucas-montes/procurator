@@ -56,10 +56,18 @@ impl IpAllocator {
 
     /// Reserve the next available IP for `vm_id` and persist it.
     pub async fn reserve(&self, vm_id: &str) -> Result<IpLease, sqlx::Error> {
+        if let Some(held) = self.db.lease_of(vm_id).await? {
+            return Ok(IpLease::new(held, self.mask));
+        }
         let next = self.next_ip().await?;
         let mac = mac_from_ip(next);
         self.db.reserve_ip(vm_id, next, &mac).await?;
         Ok(IpLease::new(next, self.mask))
+    }
+
+    /// Releases every lease.
+    pub async fn release_all(&self) -> Result<(), sqlx::Error> {
+        self.db.release_all_ips().await
     }
 
     /// Release the IP lease held by `vm_id`.

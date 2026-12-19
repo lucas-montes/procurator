@@ -59,6 +59,23 @@ impl Database {
         Ok(())
     }
 
+    /// The IP `vm_id` holds, if any.
+    pub async fn lease_of(&self, vm_id: &str) -> Result<Option<Ipv4Addr>, sqlx::Error> {
+        let row: Option<String> = sqlx::query_scalar("SELECT ip FROM ip_leases WHERE vm_id = ?1")
+            .bind(vm_id)
+            .fetch_optional(&self.0)
+            .await?;
+        Ok(row.map(|ip| ip.parse().expect("we should only be saving valid ips")))
+    }
+
+    /// Frees every slot.
+    pub async fn release_all_ips(&self) -> Result<(), sqlx::Error> {
+        sqlx::query("UPDATE ip_leases SET vm_id = NULL")
+            .execute(&self.0)
+            .await?;
+        Ok(())
+    }
+
     /// Return a free previously-used IP slot if one exists (lowest `ip_value` first).
     pub async fn first_free_ip(&self) -> Result<Option<Ipv4Addr>, sqlx::Error> {
         let row: Option<String> = sqlx::query_scalar(

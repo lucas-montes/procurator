@@ -46,10 +46,9 @@
   lifecycle RPCs (`pause_vm`/`resume_vm`) have no tests.
 - **No deploy path while T13 is pending:** `publish(storePath)` and the
   CI's deploy set a scope's Nix profile and the node's desired state, and
-  the reconciler calls each step on the worker's session, but workers answer
-  every command "not implemented" (`getClusterStatus` shows the VMs as
-  `pending`). VMs are created by hand with
-  `pcr-test worker create`. No Nix builder writes schema 3 files until T11.
+  the reconciler calls each step on the worker's session, and the worker's
+  executor applies it: base-image VMs with the store over virtiofs, services
+  as systemd units over vsock, applied specs restored at startup.
 - Worker inventory is deterministic + Nix-configured (the control plane's
   `workers` list) with dynamic liveness from heartbeats; both binaries fail
   fast on invalid config.

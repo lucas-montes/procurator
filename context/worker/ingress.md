@@ -8,9 +8,8 @@ Plain HTTP into deployed apps, routed by Host (decision
 - **Routes:** a release service with a port named `http` gets host
   `<service>.<environment>.<system>` (`src/deploy.rs` in the monolith) →
   `VmSpec.routes` (`common.capnp` `Route {host, service, port}`) →
-  `ch::Handle::routes`. Until the worker runs `createVm` (T13), no route
-  reaches a worker: the control plane does not deliver specs, and
-  `pcr-test worker create` sends none.
+  `ch::Handle::route`. `createVm` sets a VM's routes, `updateService`
+  replaces one service's routes on the running VM, `stopService` drops them.
 - **Serving:** `Host` minus `.<domain>` (and port) picks the handle whose route
   matches; the request goes to `<vm ip>:<port>`; 404 for unknown hosts, 502/504
   for upstream failure/timeout (60 s).

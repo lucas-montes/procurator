@@ -1,6 +1,7 @@
 //! Worker heartbeat: every interval, the runtime status (`heartbeat`) on the
 //! connection the worker opens, after `register` handed over its capability.
-//! Each VM is `running` or `failed` from `health()`. Samples (host, VM
+//! Each VM is `running` or `failed` from `health()`, with its labels and the
+//! state of each service unit its guest's systemd has loaded. Samples (host, VM
 //! counters, health results, proxy counters) are not sent here: the control
 //! plane pulls them with `metrics` (deployment pipeline P8).
 //!
@@ -9,6 +10,8 @@
 
 use std::{net::SocketAddr, time::Duration};
 
+use commands::common_capnp::UnitState;
+use service_runtime::ServiceRuntime as _;
 use tokio::time::sleep;
 
 use super::{
@@ -16,7 +19,7 @@ use super::{
     msglog::{Endpoint, Msg},
     server::Server,
     session,
-    vmm::{Factory, Handle, Reader, Registry},
+    vmm::{Factory, Handle, Labels, Reader, Registry},
 };
 
 /// Upper bound for backoff between retries.
@@ -59,8 +62,10 @@ pub struct RunningVmView {
     id: String,
     /// Whether its last health check passed.
     healthy: bool,
-    /// Guest IP on the bridge, for the inventory version.
-    ip: String,
+    /// Its identity; none for a backend without labels.
+    labels: Option<Labels>,
+    /// Each loaded service unit, by service name.
+    units: Vec<(String, UnitState)>,
 }
 
 impl RunningVmView {
@@ -73,8 +78,12 @@ impl RunningVmView {
         self.healthy
     }
     #[must_use]
-    pub fn ip(&self) -> &str {
-        &self.ip
+    pub fn labels(&self) -> Option<&Labels> {
+        self.labels.as_ref()
+    }
+    #[must_use]
+    pub fn units(&self) -> &[(String, UnitState)] {
+        &self.units
     }
 }
 
@@ -85,6 +94,8 @@ pub struct HeartbeatReport {
     worker_id: String,
     /// Currently registered VMs, sorted by id for stable payloads.
     running: Vec<RunningVmView>,
+    /// Changes whenever `inventory()` would answer differently.
+    inventory_version: u64,
 }
 
 impl HeartbeatReport {
@@ -95,6 +106,10 @@ impl HeartbeatReport {
     #[must_use]
     pub fn running(&self) -> &[RunningVmView] {
         &self.running
+    }
+    #[must_use]
+    pub fn inventory_version(&self) -> u64 {
+        self.inventory_version
     }
 }
 
@@ -148,17 +163,47 @@ async fn build_report<F: Factory>(
     let guard = registry.get().await;
     let mut running = Vec::with_capacity(guard.len());
     for (id, handle) in guard.iter() {
+        let healthy = handle.health().await.is_ok();
         running.push(RunningVmView {
             id: id.clone(),
-            healthy: handle.health().await.is_ok(),
-            ip: handle.ip().to_owned(),
+            healthy,
+            labels: handle.labels().cloned(),
+            units: if healthy {
+                units(handle).await
+            } else {
+                Vec::new()
+            },
         });
     }
     running.sort_by(|left, right| left.id.cmp(&right.id));
     HeartbeatReport {
         worker_id: worker_id.to_owned(),
         running,
+        inventory_version: session::inventory_version(guard.iter()),
     }
+}
+
+/// The service units the VM's systemd has loaded; none while its guest is
+/// unreachable (booting, or a backend without one).
+async fn units<H: Handle>(handle: &H) -> Vec<(String, UnitState)> {
+    let Ok(systemd) = handle.services().await else {
+        return Vec::new();
+    };
+    let Ok(units) = systemd.units().await else {
+        return Vec::new();
+    };
+    units
+        .iter()
+        .map(|unit| {
+            let service = unit.name().strip_suffix(".service").unwrap_or(unit.name());
+            let state = match unit.active() {
+                "active" | "activating" | "reloading" => UnitState::Active,
+                "failed" => UnitState::Failed,
+                _ => UnitState::Inactive,
+            };
+            (service.to_owned(), state)
+        })
+        .collect()
 }
 
 /// Sends heartbeats until the connection breaks, backing off on refusals.
@@ -284,6 +329,9 @@ pub async fn run_heartbeat_loop<F>(
     F: Factory,
     F::BackendConfig: Unpin,
 {
+    // Why first: the VMs this worker ran come back before the control plane
+    // sees the worker, so its first plan finds them running.
+    server.executor().restore().await;
     let mut failures: u32 = 0;
     loop {
         match session::connect::<F::BackendConfig>(config.master_addr).await {
@@ -291,8 +339,9 @@ pub async fn run_heartbeat_loop<F>(
                 failures = 0;
                 let capability = capnp_rpc::new_client(server.clone());
                 let host = metrics::host().await;
+                let ceiling = server.executor().factory().ceiling();
                 if let Err(error) =
-                    session::register(&master, config.worker_id(), capability, &host).await
+                    session::register(&master, config.worker_id(), capability, &host, ceiling).await
                 {
                     tracing::warn!(worker = config.worker_id(), %error, "Registration failed");
                 }
@@ -561,11 +610,9 @@ mod tests {
         // No control plane listens here: the loop must back off forever
         // without crashing. A short timeout bounds the run.
         let (reader, _db) = test_registry(&[("vm-a", true)]).await;
-        let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let server = crate::server::Server::new(
             reader.clone(),
-            FakeFactory,
-            tx,
+            crate::test_support::executor(reader.clone()),
             "127.0.0.1:0".parse().expect("addr"),
         );
         let outcome = tokio::time::timeout(

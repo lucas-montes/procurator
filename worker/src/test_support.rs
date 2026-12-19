@@ -12,17 +12,19 @@ use serde::Deserialize;
 
 use crate::{
     database::Database,
-    vmm::{CreateCommand, Error as VmmError, Factory, Handle, HandleError, VmStats},
+    vmm::{CreateCommand, Error as VmmError, Factory, Handle, HandleError, Ready, Spec, VmStats},
 };
 
 /// Fake backend config: empty, deserializes from `{}`.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct FakeConfig {}
 
-/// Fake creation spec: wire content is irrelevant (keys come from the poll
-/// index until plan T09 adds real ids), so conversion always succeeds.
+/// Fake creation spec: wire content is irrelevant, so conversion always
+/// succeeds.
 #[derive(Debug, Clone)]
 pub struct FakeSpec;
+
+impl Spec<'_> for FakeSpec {}
 
 /// Fake VM handle with programmable health (T06 heartbeat tests reuse this).
 #[derive(Debug)]
@@ -79,8 +81,11 @@ impl Handle for FakeHandle {
         &self.ip
     }
 
-    fn routes(&self) -> &[crate::ingress::IngressRoute] {
-        &self.routes
+    fn route(&self, host: &str) -> Option<crate::ingress::IngressRoute> {
+        self.routes
+            .iter()
+            .find(|route| route.host().eq_ignore_ascii_case(host))
+            .cloned()
     }
 
     fn record_request(&self, path: &str, status: u16, latency_ms: u64) {
@@ -139,15 +144,14 @@ impl Factory for FakeFactory {
     type BackendConfig = capnp::any_pointer::Owned;
     type CreateVmSpec<'a> = FakeSpec;
 
-    fn create_id() -> String {
-        "fake-id".to_string()
-    }
-
     async fn create_vm(
         &self,
         _source: Self::CreateVmSpec<'_>,
-    ) -> Result<CreateCommand<Self>, VmmError> {
-        Ok(CreateCommand::new(FakeHandle::healthy(), Self::create_id()))
+    ) -> Result<(CreateCommand<Self>, Ready), VmmError> {
+        Ok((
+            CreateCommand::new(FakeHandle::healthy(), String::from("fake-id")),
+            Ready::now(),
+        ))
     }
 }
 
@@ -191,4 +195,19 @@ impl Drop for TempDb {
             let _ = std::fs::remove_file(PathBuf::from(path));
         }
     }
+}
+
+/// An executor over `registry` whose supervisor never answers, and whose
+/// applied specs live in a directory no test writes.
+pub fn executor(
+    registry: crate::vmm::Registry<FakeFactory, crate::vmm::Reader>,
+) -> crate::executor::Executor<FakeFactory> {
+    let (tx, _rx) = tokio::sync::mpsc::channel(1);
+    crate::executor::Executor::new(
+        registry,
+        FakeFactory,
+        tx,
+        crate::applied::Applied::new(std::env::temp_dir().join("procurator-worker-tests-none")),
+        None,
+    )
 }

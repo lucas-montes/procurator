@@ -1,13 +1,15 @@
+use std::time::Duration;
+
 use serde::de::DeserializeOwned;
+use service_runtime::{RuntimeError, Systemd};
+use tokio::sync::watch;
 
 use super::{Error, supervisor::CreateCommand};
 use crate::guest::{EndpointStats, LogPage, ServiceHealth};
 use crate::ingress::IngressRoute;
 
-/// This is the interface that should create process and talk to the hypervisor or whatever backend we are using to manage vms/vmms
-/// The questions is, do all backends need a client and a process like cloud hypervisor?
+/// Creates VMs on one backend (cloud-hypervisor in production, a fake in tests).
 pub trait Factory: Clone + 'static + std::fmt::Debug {
-    //NOTE: we need the Clone + 'static either way
     type VmHandle: Handle + Send + 'static + Sync;
     type Config: DeserializeOwned + std::fmt::Debug;
 
@@ -19,16 +21,164 @@ pub trait Factory: Clone + 'static + std::fmt::Debug {
     type CreateVmSpec<'a>: TryFrom<
             commands::common_capnp::vm_spec::Reader<'a, Self::BackendConfig>,
             Error = capnp::Error,
-        >;
+        > + Spec<'a>;
 
-    fn create_id() -> String; //TODO: maybe this should be a tpye of the interface?
-
+    /// Creates the VM `source` describes, not booted yet; the [`Ready`]
+    /// turns true once its guest is up.
     fn create_vm(
         &self,
         source: Self::CreateVmSpec<'_>,
-    ) -> impl Future<Output = Result<CreateCommand<Self>, Error>>
+    ) -> impl Future<Output = Result<(CreateCommand<Self>, Ready), Error>>
     where
         Self: Sized;
+
+    /// How far a VM may grow live on this worker. Backends without hotplug
+    /// keep the default (none: any resize is a replace).
+    fn ceiling(&self) -> Ceiling {
+        Ceiling::new(0, 0)
+    }
+
+    /// Sets `cpus` and `memory_mib` in a stored spec's backend config, so a
+    /// restored VM boots at the size it was resized to.
+    ///
+    /// # Errors
+    ///
+    /// When the backend config can't be read.
+    fn resize_spec(
+        spec: <Self::BackendConfig as capnp::traits::Owned>::Builder<'_>,
+        cpus: u32,
+        memory_mib: u64,
+    ) -> capnp::Result<()> {
+        let _ = (spec, cpus, memory_mib);
+        Ok(())
+    }
+}
+
+/// What the worker reads from a backend's creation spec besides the VM itself.
+pub trait Spec<'a> {
+    /// Each volume's virtio serial and mount point in the guest.
+    fn volumes(&self) -> Vec<(&'a str, &'a str)> {
+        Vec::new()
+    }
+
+    /// The store paths the VM boots from, realised before creating it.
+    fn store_paths(&self) -> Vec<&str> {
+        Vec::new()
+    }
+}
+
+/// How far a VM may grow live: the hotplug room it boots with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ceiling {
+    cpus: u32,
+    memory_mib: u64,
+}
+
+impl Ceiling {
+    #[must_use]
+    pub fn new(cpus: u32, memory_mib: u64) -> Self {
+        Self { cpus, memory_mib }
+    }
+
+    #[must_use]
+    pub fn cpus(self) -> u32 {
+        self.cpus
+    }
+
+    #[must_use]
+    pub fn memory_mib(self) -> u64 {
+        self.memory_mib
+    }
+}
+
+/// A VM's identity (`Labels`), owned by its handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Labels {
+    project: String,
+    environment: String,
+    vm: String,
+}
+
+impl Labels {
+    #[must_use]
+    pub fn new(project: String, environment: String, vm: String) -> Self {
+        Self {
+            project,
+            environment,
+            vm,
+        }
+    }
+
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    #[must_use]
+    pub fn environment(&self) -> &str {
+        &self.environment
+    }
+
+    #[must_use]
+    pub fn vm(&self) -> &str {
+        &self.vm
+    }
+}
+
+/// A VM's network identity on the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Network<'a> {
+    tap: &'a str,
+    mac: &'a str,
+    bridge: &'a str,
+}
+
+impl<'a> Network<'a> {
+    #[must_use]
+    pub fn new(tap: &'a str, mac: &'a str, bridge: &'a str) -> Self {
+        Self { tap, mac, bridge }
+    }
+
+    #[must_use]
+    pub fn tap(&self) -> &'a str {
+        self.tap
+    }
+
+    #[must_use]
+    pub fn mac(&self) -> &'a str {
+        self.mac
+    }
+
+    #[must_use]
+    pub fn bridge(&self) -> &'a str {
+        self.bridge
+    }
+}
+
+/// Turns true once the VM's guest said it is up (systemd's `READY=1`).
+#[derive(Debug)]
+pub struct Ready(watch::Receiver<bool>);
+
+impl Ready {
+    #[must_use]
+    pub fn new(receiver: watch::Receiver<bool>) -> Self {
+        Self(receiver)
+    }
+
+    /// Already up: backends without a ready signal.
+    #[cfg(test)]
+    #[must_use]
+    pub fn now() -> Self {
+        Self(watch::channel(true).1)
+    }
+
+    /// Whether the guest came up within `timeout`.
+    pub async fn wait(mut self, timeout: Duration) -> bool {
+        matches!(
+            tokio::time::timeout(timeout, self.0.wait_for(|ready| *ready)).await,
+            Ok(Ok(_))
+        )
+    }
 }
 
 /// Point-in-time resource sample of one VM. Counters are cumulative; the
@@ -127,10 +277,7 @@ impl std::fmt::Display for HandleError {
 
 impl std::error::Error for HandleError {}
 
-/// This is the interface used to communicate with the the VM itself, either a process in case of cloud hypervisor or whatever else is needed
-/// However we might want an id? is good enough to have it in the registry.s map only?
-/// A handle that holds the process running the VM and the client to communicate with him.
-/// maybe don't needed actually, or yes because the registry needs to hold it and do stuff with it. at least check that everything is running ok, start, stop and other stuff from either the registry or the server
+/// One VM a backend runs.
 pub trait Handle
 where
     Self: Sized,
@@ -176,9 +323,45 @@ where
         Vec::new()
     }
 
-    /// What the ingress routes to this VM. Backends without routes keep the
-    /// default (none).
-    fn routes(&self) -> &[IngressRoute] {
-        &[]
+    /// The route for requests to `host`, if this VM serves it. Backends
+    /// without routes keep the default (none).
+    fn route(&self, host: &str) -> Option<IngressRoute> {
+        let _ = host;
+        None
+    }
+
+    /// Replaces the routes of `service` with `routes`.
+    fn set_routes(&self, service: &str, routes: Vec<IngressRoute>) {
+        let _ = (service, routes);
+    }
+
+    /// The VM's identity, from its spec.
+    fn labels(&self) -> Option<&Labels> {
+        None
+    }
+
+    /// The VM's network identity on the host.
+    fn network(&self) -> Option<Network<'_>> {
+        None
+    }
+
+    /// Grows or shrinks the running VM within its ceiling.
+    fn resize(
+        &self,
+        cpus: u32,
+        memory_bytes: u64,
+    ) -> impl Future<Output = Result<(), HandleError>> + Send {
+        let _ = (cpus, memory_bytes);
+        async { Err(HandleError::Lifecycle(String::from("resize unsupported"))) }
+    }
+
+    /// A connection to the guest's systemd, which runs the VM's services.
+    fn services(&self) -> impl Future<Output = Result<Systemd, RuntimeError>> + Send {
+        async {
+            Err(RuntimeError::Connect(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "no guest bus",
+            )))
+        }
     }
 }

@@ -18,6 +18,7 @@
 {
   config,
   lib,
+  pkgs,
   ...
 }: let
   cfg = config.procurator.vm.runtime;
@@ -54,6 +55,10 @@ in {
         neededForBoot = true;
       };
     };
+
+    # Volumes are formatted ext4 on their first mount (service_runtime's
+    # `mount_volume` runs mkfs.ext4 in the guest).
+    environment.systemPackages = [pkgs.e2fsprogs];
 
     boot = {
       initrd = {

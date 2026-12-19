@@ -106,6 +106,16 @@ impl Client {
         Ok(())
     }
 
+    /// Grows or shrinks the VM live (`vm.resize`): vCPUs up to its
+    /// `max_vcpus`, memory within its hotplug room.
+    pub async fn resize(&self, cpus: u32, memory_bytes: u64) -> Result<(), Error> {
+        let body = serde_json::json!({ "desired_vcpus": cpus, "desired_ram": memory_bytes });
+        let _: serde_json::Value = self
+            .call(Method::PUT, "vm.resize", Bytes::from(body.to_string()))
+            .await?;
+        Ok(())
+    }
+
     /// Cumulative per-device counters (`vm.counters`): net `rx_bytes` /
     /// `tx_bytes`, block `read_bytes` / `write_bytes`, keyed by device id.
     pub async fn counters(&self) -> Result<serde_json::Value, Error> {

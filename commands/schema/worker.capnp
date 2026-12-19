@@ -6,29 +6,26 @@ using Common = import "common.capnp";
 interface Worker(BackendConfig) {
   read @0 () -> (data :Common.WorkerStatus);
   listVms @1 () -> (vms :List(Common.VmStatus));
-  createVm @2 (spec :Common.VmSpec(BackendConfig)) -> (id :Text);
-  deleteVm @3 (id :Text) -> ();
-
   # Pause a running VM. Returns once the VM is fully paused.
-  pauseVm @4 (id :Text) -> ();
+  pauseVm @2 (id :Text) -> ();
 
   # Resume a previously paused VM. Fire-and-forget: the worker returns
   # immediately and runs the resume in the background.
-  resumeVm @5 (id :Text) -> ();
+  resumeVm @3 (id :Text) -> ();
 
   # The VM's journal as the worker keeps it (its last `guest_log_bytes`):
   # up to `limit` entries after `after` (0: the oldest kept), oldest first.
   # `next` is the seq to pass as `after` next time; `dropped` is true when
   # entries after `after` were already evicted.
-  readLogs @6 (id :Text, after :UInt64, limit :UInt32)
+  readLogs @4 (id :Text, after :UInt64, limit :UInt32)
       -> (entries :List(Common.LogEntry), next :UInt64, dropped :Bool);
 
   # Schema 3 (context/specs/deployment-schema.md, "Worker commands"). The
   # control plane calls these on the capability the worker registered.
   # Runs one command; the reply is its result.
-  execute @7 (command :Common.Command(BackendConfig)) -> (result :Common.CommandResult);
+  execute @5 (command :Common.Command(BackendConfig)) -> (result :Common.CommandResult);
   # Each VM's network identity.
-  inventory @8 () -> (inventory :Common.Inventory);
+  inventory @6 () -> (inventory :Common.Inventory);
   # The samples taken after `since` (0: the oldest kept).
-  metrics @9 (since :UInt64) -> (batch :Common.MetricsBatch);
+  metrics @7 (since :UInt64) -> (batch :Common.MetricsBatch);
 }

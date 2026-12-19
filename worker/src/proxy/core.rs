@@ -634,6 +634,8 @@ mod tests {
     #[derive(Debug)]
     struct FakeCreateVmSpec;
 
+    impl crate::vmm::Spec<'_> for FakeCreateVmSpec {}
+
     impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, ::capnp::any_pointer::Owned>>
         for FakeCreateVmSpec
     {
@@ -673,14 +675,10 @@ mod tests {
         type BackendConfig = ::capnp::any_pointer::Owned;
         type CreateVmSpec<'a> = FakeCreateVmSpec;
 
-        fn create_id() -> String {
-            "fake-id".to_string()
-        }
-
         async fn create_vm(
             &self,
             _source: Self::CreateVmSpec<'_>,
-        ) -> Result<crate::vmm::CreateCommand<Self>, crate::vmm::Error>
+        ) -> Result<(crate::vmm::CreateCommand<Self>, crate::vmm::Ready), crate::vmm::Error>
         where
             Self: Sized,
         {

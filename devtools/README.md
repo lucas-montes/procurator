@@ -72,15 +72,16 @@ Example: `devtools/examples/spec.json` publishes one VM, `example-a`, from `vm-i
 |---|---|
 | `read` | Id, health, generation, VM count |
 | `list` | VMs: id, worker, status, IP, uptime, drifted, health, requests |
-| `create --image <dir> [--cpus 1] [--memory-mib 1024]` | Start a VM directly. Prints the id the worker picked |
-| `delete <id>` · `pause <id>` · `resume <id>` | Act on one VM |
+| `apply <deployment.json> --worker <id> [--vm <vm>.<env>.<project>]` | Send the worker each `createVm` the deployment file (`lib.deployment`) places on it, through `execute`; prints `created <key>` or the worker's error |
+| `delete <vm>.<env>.<project>` | `execute(deleteVm)`; its volumes are kept |
+| `pause <id>` · `resume <id>` | Act on one VM |
 | `logs <id> [--after <seq>] [--limit 500]` | The VM's journal, oldest first. `--limit` is the page size: the command reads every page |
 | `curl <vm> <path> --config <worker.toml> [--proxy 127.0.0.1:8443] -- <curl args>` | GET through the worker's TLS proxy; mints the JWT from the config |
 
 ```sh
 cargo run -p devtools -- worker --addr 127.0.0.1:7102 read      # worker-2
-cargo run -p devtools -- worker create --image ./vm-image
-cargo run -p devtools -- worker delete <vm-id>
+cargo run -p devtools -- worker apply ./deployment.json --worker worker-1
+cargo run -p devtools -- worker delete web.dev.shop
 ```
 
 `curl` reads the worker's config from the unit's `ExecStart`:
@@ -106,10 +107,9 @@ cargo run -p devtools -- worker curl <vm-id> / --config "$CFG" -- -sS -w '%{http
 
 Tracked in the findings table of `context/plans/platform-local.md`:
 
-- **VMs you create with `worker create` are removed when the control plane publishes a generation** that doesn't list them (F3). Use `cp publish` for VMs that should stay.
-- `create --id` is ignored; the worker picks a UUID (F2).
+- **VMs you create with `worker apply` are deleted by the control plane's reconciler** when no current deployment file of its own places them there (F3).
+- `worker apply` needs a worker that can create TAPs on its bridge (the NixOS unit has `CAP_NET_ADMIN`); the store paths must be in the worker's store or a substituter it trusts.
 - `worker read` always reports generation 0 (F7).
-- A VM keeps the routes it was created with: publishing new routes for an existing VM id does nothing, and drift doesn't catch it (F12). Publish under a new id.
 - `worker list` never shows `paused` (F8).
 - `worker curl` on a VM with no service on the route port returns 504 after a timeout; an unknown VM returns 404 (F9).
 - A control-plane restart leaves every worker with no VMs (F6).

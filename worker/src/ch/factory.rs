@@ -6,42 +6,77 @@ use std::time::Duration;
 use serde::Deserialize;
 use tokio::process::{Child, Command};
 use tracing::{debug, error, info, warn};
-use uuid::Uuid;
 
-use crate::ch::dtos::{DiskRole, NetConfigRef};
+use crate::ch::dtos::{NetConfigRef, Runtime};
 use crate::ch::tap::Tap;
 use crate::guest::GuestChannel;
 use crate::ingress::IngressRoute;
-use crate::vmm::{CreateCommand, Error as VmError, Factory as VmFactory};
+use crate::vmm::{
+    Ceiling, CreateCommand, Error as VmError, Factory as VmFactory, Labels, Ready, Spec as _,
+};
 
-use super::{client::Client, dtos::CreateVmSpecRef, handle::Handle, ip_allocator::IpAllocator};
+use super::{
+    client::Client, dtos::CreateVmSpecRef, handle::Handle, ip_allocator::IpAllocator, ready,
+};
 
-/// Mode of a VM's writable root disk copy: read and write for the worker only.
-const WRITABLE_DISK_MODE: u32 = 0o600;
+/// Mode of a volume file: read and write for the worker only.
+const VOLUME_MODE: u32 = 0o600;
+/// Mode of the VM's vsock socket: whoever opens it drives the guest's
+/// systemd as root, so only the worker may.
+const VSOCK_MODE: u32 = 0o600;
+/// The store every VM shares, read-only.
+const STORE: &str = "/nix/store";
 
-/// The structure responsible to spin up vm managed with cloud hypervisor. We need the socket and the binary to be able to call and communicate
-/// with the child processes. We also need to have a bridge name to be able to attach the TAP interfaces to it. I don't really mind cloning it,
-/// even if maybe using an Arc would be better? Not, sure, some path we need to modify them to add the uuid to identify each vmm/vm, but not the
-/// binary path nor the `bridge_name`. Also instead of cloning them I should have a function that returns a hadnle, which whil hold the logic
-/// to make the vm do stuff?
+/// Creates cloud-hypervisor VMs: one `cloud-hypervisor` and one
+/// `virtiofsd` process per VM, a TAP on the bridge, a leased IP.
 #[derive(Debug, Clone)]
 pub struct Factory {
     runtime_dir: PathBuf,
     state_dir: PathBuf,
     ch_binary: PathBuf,
+    virtiofsd_binary: PathBuf,
     bridge_name: String,
     /// Gateway IP pushed into the guest via the `procurator.gw=` cmdline
     /// token. Must be the address the host bridge (`bridge_name`) carries.
     bridge_gateway: Ipv4Addr,
     ip_allocator: IpAllocator,
-    artifact_sources: Vec<String>,
     guest_log_bytes: usize,
+    ceiling: Ceiling,
 }
 
 impl Factory {
+    /// The VM's TAP on the bridge, its `virtiofsd` and its
+    /// `cloud-hypervisor`; nothing is left behind when one fails.
+    async fn processes(
+        &self,
+        vm_id: &str,
+        vm_dir: &VmDir,
+        fs_socket: &Path,
+    ) -> Result<(Tap<crate::ch::tap::Persisted>, Child, Child), VmError> {
+        let tap = Tap::new(None)
+            .map_err(Error::from)?
+            .persist()
+            .map_err(Error::from)?
+            .attach_to_bridge(self.bridge_name.clone())
+            .await
+            .map_err(Error::from)?;
+        debug!(vm_id, tap = %tap.name(), "tap created and attached to bridge");
+        let spawned = async {
+            let virtiofsd =
+                spawn_virtiofsd(&vm_dir.vm_dir, fs_socket, &self.virtiofsd_binary).await?;
+            let child = spawn_cloud_hypervisor(vm_id, vm_dir, &self.ch_binary).await?;
+            Ok::<_, VmError>((virtiofsd, child))
+        };
+        match spawned.await {
+            Ok((virtiofsd, child)) => Ok((tap, virtiofsd, child)),
+            Err(error) => {
+                let _ = tap.delete().await;
+                Err(error)
+            }
+        }
+    }
+
     pub fn new(config: Config, db: crate::database::Database) -> Self {
-        //TODO: I don't like this, but as we don't have an interface and I don't really know what the interafce should look like, let it be
-        // I'll make it more generic once the ArtifactsResolver thing is also generic and implemented here
         let ip_allocator = IpAllocator::new(
             db,
             config.ip_pool_start,
@@ -53,12 +88,19 @@ impl Factory {
             runtime_dir: config.runtime_dir,
             state_dir: config.state_dir,
             ch_binary: config.binary_path,
+            virtiofsd_binary: config.virtiofsd_path,
             bridge_name: config.bridge_name,
             bridge_gateway: config.bridge_gateway,
             ip_allocator,
-            artifact_sources: config.artifact_sources,
             guest_log_bytes: config.guest_log_bytes,
+            ceiling: Ceiling::new(config.hotplug_cpus, config.hotplug_memory_mib),
         }
+    }
+
+    /// Frees every IP lease: at startup no VM of an earlier run is left
+    /// (they ran in the worker's cgroup), and restored ones lease again.
+    pub async fn release_leases(&self) -> Result<(), sqlx::Error> {
+        self.ip_allocator.release_all().await
     }
 }
 
@@ -66,7 +108,7 @@ impl Factory {
 enum Error {
     ArtifactsMissing(String),
     InvalidPathUtf8 {
-        field: String,
+        field: &'static str,
         path: String,
     },
     /// Errors originating from TAP management code.
@@ -105,137 +147,132 @@ impl VmFactory for Factory {
     type BackendConfig = commands::ch_capnp::vm_config::Owned;
     type CreateVmSpec<'a> = CreateVmSpecRef<'a>;
 
-    fn create_id() -> String {
-        Uuid::now_v7().to_string()
+    fn ceiling(&self) -> Ceiling {
+        self.ceiling
+    }
+
+    fn resize_spec(
+        spec: commands::ch_capnp::vm_config::Builder<'_>,
+        cpus: u32,
+        memory_mib: u64,
+    ) -> capnp::Result<()> {
+        let mut spec = spec;
+        let mut boot = spec.reborrow().get_cpus()?;
+        boot.set_boot_vcpus(cpus);
+        boot.set_max_vcpus(cpus);
+        spec.get_memory()?.set_size(memory_mib * 1024 * 1024);
+        Ok(())
     }
 
     async fn create_vm(
         &self,
         spec: Self::CreateVmSpec<'_>,
-    ) -> Result<CreateCommand<Self>, VmError> {
-        let vm_id = Self::create_id();
+    ) -> Result<(CreateCommand<Self>, Ready), VmError> {
+        let vm_id = spec.id();
+        if !valid_key(vm_id) {
+            return Err(VmError::Internal(format!(
+                "VM key {vm_id:?} can't name a directory"
+            )));
+        }
+        info!(vm_id, volumes = spec.disks().len(), "starting VM creation");
+        for path in spec.store_paths() {
+            verify(Path::new(path))?;
+        }
 
-        info!(
-            vm_id = %vm_id,
-            kernel = %spec.kernel(),
-            initramfs = %spec.initramfs(),
-            disks = spec.disks().len(),
-            runtime_dir = %self.runtime_dir.display(),
-            state_dir = %self.state_dir.display(),
-            ch_binary = %self.ch_binary.display(),
-            bridge_name = %self.bridge_name,
-            artifact_sources = self.artifact_sources.len(),
-            "starting VM creation"
-        );
-
-        let vm_dir = create_vm_dir(&self.runtime_dir, &vm_id).await?;
-        debug!(vm_id = %vm_id, vm_dir = %vm_dir.vm_dir.display(), "VM directory created");
-
+        let vm_dir = create_vm_dir(&self.runtime_dir, vm_id).await?;
         let cleanup = VmDirCleanup::new(&vm_dir.vm_dir);
-        let volumes_dir = self.state_dir.join("volumes");
-        let artifacts =
-            prepare_artifacts::<LocalArtifactResolver>(&vm_dir.vm_dir, &volumes_dir, &spec).await?;
+        let volume_paths = prepare_volumes(
+            &self.state_dir.join("volumes"),
+            vm_id,
+            spec.disks()
+                .iter()
+                .map(|disk| (disk.serial(), disk.size_mib())),
+        )
+        .await?;
+        let serial_log = utf8(vm_dir.vm_dir.join("serial.log"), "serial_log")?;
 
-        debug!(
-            vm_id = %vm_id,
-            kernel = %spec.kernel(),
-            initramfs = %spec.initramfs(),
-            serial_log = %artifacts.serial_log.display(),
-            disks = ?artifacts.disk_paths(),
-            "artifacts prepared"
-        );
-
-        // Let the kernel assign automatically the TAP name for now and let's see what happens
-        // let tap_name = tap_name_from_id(&vm_id);
-        // let tap = Tap::new(Some(&tap_name))
-        let tap = Tap::new(None)
-            .map_err(Error::from)?
-            .persist()
-            .map_err(Error::from)?
-            .attach_to_bridge(self.bridge_name.clone())
-            .await
-            .map_err(Error::from)?;
-
+        let fs_socket = vm_dir.vm_dir.join("fs.sock");
+        let (tap, virtiofsd, child) = self.processes(vm_id, &vm_dir, &fs_socket).await?;
         let tap_name = tap.name();
-
-        debug!(%vm_id, %tap_name, "tap create and attached to bridge");
-
-        // we pass vm_id only to debug if something goes wrong
-        let child = spawn_cloud_hypervisor(&vm_id, &vm_dir, &self.ch_binary).await?;
 
         let lease = self
             .ip_allocator
-            .reserve(&vm_id)
+            .reserve(vm_id)
             .await
             .map_err(|err| VmError::Internal(err.to_string()))?;
+        debug!(vm_id, ip = %lease.ip(), mac = %lease.mac(), "static IP lease reserved");
 
-        debug!(
-            vm_id = %vm_id,
-            ip = %lease.ip(),
-            mask = %lease.mask(),
-            mac = %lease.mac(),
-            "static IP lease reserved"
-        );
-
-        let vm_leased_ip = lease.ip().to_string();
         let routes = spec
             .routes()
             .iter()
             .map(|route| IngressRoute::new(route.host(), route.service(), route.port()))
             .collect();
+        let labels = spec.labels();
+        let labels = Labels::new(
+            labels.project().to_owned(),
+            labels.environment().to_owned(),
+            labels.vm().to_owned(),
+        );
 
         // The guest agent's logs and health checks. A VM without one still runs.
         let vsock_socket = vm_dir.vm_dir.join("vsock.sock");
         let guest = match GuestChannel::listen(&vsock_socket, self.guest_log_bytes) {
             Ok(guest) => Some(guest),
             Err(err) => {
-                warn!(vm_id = %vm_id, error = %err, "guest channel unavailable: no logs or health checks");
+                warn!(vm_id, error = %err, "guest channel unavailable: no logs or health checks");
                 None
             }
         };
-        let vsock_socket = vsock_socket.to_str().ok_or_else(|| {
-            VmError::Internal(format!(
-                "non UTF-8 VM directory {}",
-                vm_dir.vm_dir.display()
-            ))
-        })?;
+        let (ready, notify) = ready::listen(&vsock_socket)
+            .map_err(|e| VmError::Internal(format!("ready listener: {e}")))?;
+        let vsock = utf8(vsock_socket.clone(), "vsock_socket")?;
+        let fs = utf8(fs_socket, "fs_socket")?;
 
-        // The capnp payload carries the image-specific base cmdline produced
-        // by the flake's `artifacts` derivation (kernel params + `init=`
-        // with the NixOS toplevel hash). `finalize_for_runtime` layers all
-        // per-VM mutations on top in a single pass.
-        let vm_config = spec.vm_config().finalize_for_runtime(
+        let vm_config = spec.vm_config().finalize_for_runtime(Runtime::new(
             *lease.ip(),
             self.bridge_gateway,
             *lease.mask(),
-            artifacts.disk_paths(),
-            artifacts.serial_log(),
-            vsock_socket,
+            &volume_paths,
+            &serial_log,
+            &vsock,
+            &fs,
             NetConfigRef::new(&tap_name, lease.mac()),
-        );
+            self.ceiling,
+        ));
 
-        let client = Client::new(vm_dir.socket_path, vm_id.as_str());
-
-        client.create(&vm_config).await.map_err(|e| {
-            error!(vm_id = %vm_id, ?e, "vm.create API call failed");
-            VmError::ProcessFailed(format!("vm.create API call failed: {e}"))
-        })?;
-
-        info!(vm_id = %vm_id, "vm.create succeeded — VM is ready to boot");
+        let client = Client::new(vm_dir.socket_path, vm_id);
+        if let Err(e) = client.create(&vm_config).await {
+            error!(vm_id, ?e, "vm.create API call failed");
+            notify.abort();
+            let _ = tap.delete().await;
+            let _ = self.ip_allocator.release(vm_id).await;
+            return Err(VmError::ProcessFailed(format!(
+                "vm.create API call failed: {e}"
+            )));
+        }
+        // Why after vm.create: cloud-hypervisor creates the socket then.
+        if let Err(e) =
+            std::fs::set_permissions(&vsock_socket, std::fs::Permissions::from_mode(VSOCK_MODE))
+        {
+            warn!(vm_id, error = %e, "cannot restrict the vsock socket");
+        }
+        info!(vm_id, "vm.create succeeded — VM is ready to boot");
 
         cleanup.disarm();
         let handle = Handle::new(
             client,
             child,
+            virtiofsd,
             vm_dir.vm_dir,
             tap,
-            vm_id.clone(),
-            self.ip_allocator.clone(),
-            vm_leased_ip,
-            guest,
+            (tap_name, lease.mac().to_owned(), self.bridge_name.clone()),
+            vm_id.to_owned(),
+            (self.ip_allocator.clone(), lease.ip().to_string()),
+            (guest, notify),
             routes,
+            labels,
         );
-        Ok(CreateCommand::new(handle, vm_id))
+        Ok((CreateCommand::new(handle, vm_id.to_owned()), ready))
     }
 }
 
@@ -243,6 +280,8 @@ impl VmFactory for Factory {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     binary_path: PathBuf,
+    /// Serves the store to each VM.
+    virtiofsd_path: PathBuf,
     runtime_dir: PathBuf,
     state_dir: PathBuf,
     bridge_name: String,
@@ -255,14 +294,22 @@ pub struct Config {
     ip_pool_start: Ipv4Addr,
     ip_pool_end: Ipv4Addr,
     ip_netmask: Ipv4Addr,
-    artifact_sources: Vec<String>, //TODO: this hsould probably come from the ArtifactsResolver or something
     /// How much of each VM's journal is kept for `readLogs`, in bytes.
     guest_log_bytes: usize,
+    /// Most vCPUs a VM may grow to live.
+    hotplug_cpus: u32,
+    /// Most memory a VM may grow to live, in MiB.
+    hotplug_memory_mib: u64,
 }
 
 impl Config {
     pub fn state_db_path(&self) -> std::path::PathBuf {
         self.state_dir.join("worker.sqlite")
+    }
+
+    /// Where the worker keeps the specs it applied.
+    pub fn applied_dir(&self) -> std::path::PathBuf {
+        self.state_dir.join("applied")
     }
 }
 
@@ -274,8 +321,6 @@ struct VmDir {
 /// Removes a VM directory when dropped armed: on every failure between
 /// creating it and handing it to the VM's handle. Errors are only logged;
 /// the creation error is what the caller reports.
-/// Why: each attempt copies the root disk (GBs) into it; without this, the
-/// retries of a failing creation fill the runtime dir.
 struct VmDirCleanup<'a> {
     vm_dir: Option<&'a Path>,
 }
@@ -303,178 +348,44 @@ impl Drop for VmDirCleanup<'_> {
     }
 }
 
-/// Creates the per-VM working directory under `<runtime_dir>/<vm_id>/`
-/// and returns `(vm_dir, socket_path)`.
+/// Creates the per-VM working directory `<runtime_dir>/<vm_id>/`:
 ///
-/// The directory layout:
 /// ```text
 /// <runtime_dir>/<vm_id>/
-/// ├── ch-api.sock   (created later by CH)
-/// ├── root.img      (writable copy, created in step 2)
-/// └── serial.log    (created later by CH)
+/// ├── ch-api.sock      cloud-hypervisor's API
+/// ├── fs.sock          virtiofsd, the store
+/// ├── vsock.sock       the guest's vsock (0600); `_1024` logs, `_5001` ready
+/// └── serial.log
 /// ```
 async fn create_vm_dir(runtime_dir: &Path, vm_id: &str) -> Result<VmDir, VmError> {
     let vm_dir = runtime_dir.join(vm_id);
-    debug!(vm_id = %vm_id, vm_dir = %vm_dir.display(), "creating VM directory");
+    // A leftover from a run that ended without cleaning up.
+    let _ = tokio::fs::remove_dir_all(&vm_dir).await;
     if let Err(err) = tokio::fs::create_dir_all(&vm_dir).await {
-        error!(
-            vm_id = %vm_id,
-            runtime_dir = %runtime_dir.display(),
-            ?err,
-            "Failed creating runtime VM directory"
-        );
+        error!(vm_id, runtime_dir = %runtime_dir.display(), ?err, "Failed creating runtime VM directory");
         return Err(VmError::Internal(format!(
             "failed to create VM dir {}",
             vm_dir.display()
         )));
     }
-
     let socket_path = vm_dir.join("ch-api.sock");
-    debug!(vm_dir = %vm_dir.display(), socket = %socket_path.display(), "VM directory created");
     Ok(VmDir {
         vm_dir,
         socket_path,
     })
 }
 
-trait ArtifactsResolver {
-    async fn fetch(source_path: &Path, destination: &Path) -> Result<(), VmError>;
-    async fn verify(path: &Path) -> Result<(), VmError>;
-}
-
-// TODO: maybe only used for tests, therefor move it to the test part?
-struct LocalArtifactResolver;
-
-/// Make the store path `path` exist here, substituting it from the host's
-/// substituters. Why: a deployment's boot files were built on the CI host, so
-/// a worker usually has to fetch them from the cache first.
-async fn substitute(path: &Path) -> Result<(), VmError> {
-    // Why: boot files are paths inside a store path (`…-initrd/initrd`);
-    // what can be realised is the store path itself.
-    let store_path: PathBuf = path.components().take(4).collect();
-    let output = Command::new("nix-store")
-        .arg("--realise")
-        .arg(&store_path)
-        .output()
-        .await
-        .map_err(|e| VmError::Internal(format!("cannot run nix-store: {e}")))?;
-    if output.status.success() && path.exists() {
+/// Fails unless `path` exists: the executor realised every store path
+/// before creating the VM.
+fn verify(path: &Path) -> Result<(), VmError> {
+    if path.exists() {
         return Ok(());
     }
-    Err(Error::ArtifactsMissing(format!(
-        "cannot substitute {}: {}",
-        path.display(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
-    .into())
+    error!(path = %path.display(), "required artifact path missing");
+    Err(Error::ArtifactsMissing(format!("artifact not found locally: {}", path.display())).into())
 }
 
-impl ArtifactsResolver for LocalArtifactResolver {
-    async fn fetch(source_path: &Path, destination: &Path) -> Result<(), VmError> {
-        if !source_path.exists() && source_path.starts_with("/nix/store") {
-            substitute(source_path).await?;
-        }
-        if !source_path.exists() {
-            error!(
-                source = %source_path.display(),
-                destination = %destination.display(),
-                "artifact source missing during fetch"
-            );
-            return Err(Error::ArtifactsMissing(format!(
-                "artifact not found locally: {}",
-                source_path.display()
-            ))
-            .into());
-        }
-
-        debug!(
-            source = %source_path.display(),
-            destination = %destination.display(),
-            "copying artifact"
-        );
-
-        tokio::fs::copy(source_path, destination)
-            .await
-            .map_err(|e| {
-                error!(
-                    source = %source_path.display(),
-                    destination = %destination.display(),
-                    ?e,
-                    "artifact copy failed"
-                );
-                VmError::Internal(format!(
-                    "failed to copy artifact {} → {}: {e}",
-                    source_path.display(),
-                    destination.display()
-                ))
-            })?;
-
-        // Why: the copy keeps the store's read-only mode, and the VM writes
-        // to its root disk; cloud-hypervisor runs as the worker's user, so
-        // the owner needs write access.
-        tokio::fs::set_permissions(
-            destination,
-            std::fs::Permissions::from_mode(WRITABLE_DISK_MODE),
-        )
-        .await
-        .map_err(|e| {
-            VmError::Internal(format!(
-                "failed to make {} writable: {e}",
-                destination.display()
-            ))
-        })?;
-
-        debug!(
-            source = %source_path.display(),
-            destination = %destination.display(),
-            "artifact copy completed"
-        );
-
-        Ok(())
-    }
-
-    async fn verify(path: &Path) -> Result<(), VmError> {
-        if !path.exists() {
-            // Why: kernel and initrd come from the CI's build, like the disk.
-            if path.starts_with("/nix/store") {
-                return substitute(path).await;
-            }
-            error!(path = %path.display(), "required artifact path missing");
-            return Err(Error::ArtifactsMissing(format!(
-                "artifact not found locally: {}",
-                path.display()
-            ))
-            .into());
-        }
-        debug!(path = %path.display(), "artifact path exists");
-        Ok(())
-    }
-}
-
-/// What a VM boots from, prepared on this worker.
-struct Artifacts {
-    /// One path per disk of the spec, in order, as cloud-hypervisor opens it.
-    disk_paths: Vec<String>,
-    serial_log: PathBuf,
-}
-
-impl Artifacts {
-    fn disk_paths(&self) -> &[String] {
-        &self.disk_paths
-    }
-
-    fn serial_log(&self) -> &str {
-        self.serial_log
-            .to_str()
-            .ok_or_else(|| Error::InvalidPathUtf8 {
-                field: "serial_log".to_string(),
-                path: self.serial_log.display().to_string(),
-            })
-            .expect("let's deal with that shit later")
-    }
-}
-
-/// A VM key names a directory of volumes, so it must be a plain name.
+/// A VM key names a directory, so it must be a plain name.
 fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key != "."
@@ -484,10 +395,10 @@ fn valid_key(key: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-fn utf8(path: PathBuf, field: &str) -> Result<String, VmError> {
+fn utf8(path: PathBuf, field: &'static str) -> Result<String, VmError> {
     path.into_os_string().into_string().map_err(|path| {
         Error::InvalidPathUtf8 {
-            field: field.to_string(),
+            field,
             path: PathBuf::from(path).display().to_string(),
         }
         .into()
@@ -513,71 +424,65 @@ async fn ensure_volume(path: &Path, size_mib: u64) -> Result<(), VmError> {
     file.set_len(size_mib * 1024 * 1024)
         .await
         .map_err(|e| VmError::Internal(format!("failed to size {}: {e}", path.display())))?;
-    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(WRITABLE_DISK_MODE))
+    tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(VOLUME_MODE))
         .await
         .map_err(|e| VmError::Internal(format!("failed to chmod {}: {e}", path.display())))?;
     info!(volume = %path.display(), size_mib, "volume created");
     Ok(())
 }
 
-/// Verifies that kernel and initramfs exist locally (read-only access),
-/// then prepares each disk by role:
-/// - root: copied into the VM directory (writable);
-/// - store: used in place from the store, read-only, substituted if missing;
-/// - volume: `<volumes_dir>/<vm key>/<serial>.img`, created once and kept.
-async fn prepare_artifacts<A: ArtifactsResolver>(
-    vm_dir: &Path,
+/// Each volume's file, `<volumes_dir>/<vm key>/<serial>.img`, created once
+/// and kept across runs of the VM.
+async fn prepare_volumes(
     volumes_dir: &Path,
-    spec: &CreateVmSpecRef<'_>,
-) -> Result<Artifacts, VmError> {
-    A::verify(Path::new(spec.kernel())).await?;
-    A::verify(Path::new(spec.initramfs())).await?;
-
-    let mut disk_paths = Vec::with_capacity(spec.disks().len());
-    for disk in spec.disks() {
-        let path = match disk.role() {
-            DiskRole::Root => {
-                let source = Path::new(disk.source());
-                A::verify(source).await?;
-                let copy = vm_dir.join("root.img");
-                A::fetch(source, &copy).await?;
-                copy
-            }
-            DiskRole::Store => {
-                A::verify(Path::new(disk.source())).await?;
-                PathBuf::from(disk.source())
-            }
-            DiskRole::Volume => {
-                if !valid_key(spec.id()) {
-                    return Err(VmError::Internal(format!(
-                        "VM key {:?} can't name a volume directory",
-                        spec.id()
-                    )));
-                }
-                // The serial was checked when the spec was read.
-                let serial = disk.serial().unwrap_or_default();
-                let file = volumes_dir.join(spec.id()).join(format!("{serial}.img"));
-                ensure_volume(&file, disk.size_mib()).await?;
-                file
-            }
-        };
-        disk_paths.push(utf8(path, "disk")?);
+    key: &str,
+    volumes: impl IntoIterator<Item = (&str, u64)>,
+) -> Result<Vec<String>, VmError> {
+    let mut paths = Vec::new();
+    for (serial, size_mib) in volumes {
+        let file = volumes_dir.join(key).join(format!("{serial}.img"));
+        ensure_volume(&file, size_mib).await?;
+        paths.push(utf8(file, "volume")?);
     }
+    Ok(paths)
+}
 
-    let serial_log = vm_dir.join("serial.log");
-
-    debug!(
-        kernel = %spec.kernel(),
-        initramfs = %spec.initramfs(),
-        serial_log = %serial_log.display(),
-        disks = ?disk_paths,
-        "artifacts prepared"
-    );
-
-    Ok(Artifacts {
-        disk_paths,
-        serial_log,
-    })
+/// Spawns the VM's `virtiofsd`, sharing the store read-only, and waits for
+/// its socket.
+async fn spawn_virtiofsd(vm_dir: &Path, socket: &Path, binary: &Path) -> Result<Child, VmError> {
+    let log = std::fs::File::create(vm_dir.join("virtiofsd.log"))
+        .map_err(|e| VmError::ProcessFailed(format!("virtiofsd log: {e}")))?;
+    let mut child = Command::new(binary)
+        .arg("--socket-path")
+        .arg(socket)
+        .arg("--shared-dir")
+        .arg(STORE)
+        .args(["--readonly", "--sandbox=namespace", "--cache=always"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| {
+            VmError::ProcessFailed(format!("failed to spawn {}: {e}", binary.display()))
+        })?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !socket.exists() {
+        if let Ok(Some(status)) = child.try_wait() {
+            let said = output_tail(&vm_dir.join("virtiofsd.log"), Path::new("")).await;
+            return Err(VmError::ProcessFailed(format!(
+                "virtiofsd exited with {status}: {said}"
+            )));
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill().await;
+            return Err(VmError::ProcessFailed(String::from(
+                "virtiofsd did not create its socket within 2s",
+            )));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(child)
 }
 
 /// Spawns the `cloud-hypervisor` process with the given socket path and log file.
@@ -687,135 +592,47 @@ async fn output_tail(stderr_file: &Path, log_file: &Path) -> String {
     said
 }
 
-//TODO: need to add cleanup for the files and dir created
 #[cfg(test)]
 mod tests {
-    use capnp::message::{Builder, HeapAllocator};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
+    use capnp::message::{Builder, HeapAllocator};
+
+    use super::{create_vm_dir, prepare_volumes, valid_key};
     use crate::ch::dtos::CreateVmSpecRef;
 
-    use super::{ArtifactsResolver, LocalArtifactResolver, create_vm_dir, prepare_artifacts};
-    use crate::ch::dtos::DiskRole;
-
-    use std::sync::Once;
-    use tracing_subscriber::{EnvFilter, fmt};
-
-    static TRACING_INIT: Once = Once::new();
-
-    fn build_vm_spec_message(
-        root_disk: &str,
-        kernel: &str,
-        initramfs: &str,
-    ) -> Builder<HeapAllocator> {
+    /// A spec with one volume of `serial`, keyed by its labels.
+    fn spec_message(serial: &str) -> Builder<HeapAllocator> {
         let mut message = Builder::new_default();
-        let mut vm_spec =
-            message.init_root::<commands::common_capnp::vm_spec::Builder<commands::ch_capnp::vm_config::Owned>>();
-        let mut vm_cfg = vm_spec.reborrow().init_spec();
-
-        {
-            let mut cpus = vm_cfg.reborrow().init_cpus();
-            cpus.set_boot_vcpus(1);
-            cpus.set_max_vcpus(1);
-        }
-
-        {
-            let mut memory = vm_cfg.reborrow().init_memory();
-            memory.set_size(512 * 1024 * 1024);
-        }
-
-        {
-            let mut payload = vm_cfg.reborrow().init_payload();
-            payload.set_kernel(kernel);
-            payload
-                .set_cmdline("console=ttyS0 root=/dev/vda rw init=/nix/store/fake-toplevel/init");
-            payload.set_initramfs(initramfs);
-        }
-
-        {
-            let mut disks = vm_cfg.reborrow().init_disks(1);
-            let mut disk = disks.reborrow().get(0);
-            disk.set_path(root_disk);
-        }
-
-        {
-            let mut console = vm_cfg.reborrow().init_console();
-            console.set_mode("Off");
-        }
-
-        {
-            let mut serial = vm_cfg.reborrow().init_serial();
-            serial.set_mode("Tty");
-        }
-
-        message
-    }
-
-    fn vm_spec_from_message<'a>(message: &'a Builder<HeapAllocator>) -> CreateVmSpecRef<'a> {
-        let reader: commands::common_capnp::vm_spec::Reader<
-            'a,
+        let mut vm_spec = message.init_root::<commands::common_capnp::vm_spec::Builder<
+            '_,
             commands::ch_capnp::vm_config::Owned,
-        > = message
-            .get_root_as_reader()
-            .expect("capnp root reader should be available");
-        CreateVmSpecRef::try_from(reader).expect("CreateVmSpecRef conversion should succeed")
-    }
-
-    /// Creates a temp dir with fake kernel, initramfs and root disk files.
-    /// Returns `(temp_dir_guard, kernel_path, initramfs_path, root_disk_path)`.
-    fn create_fake_artifacts(tmp: &Path) -> (PathBuf, PathBuf, PathBuf) {
-        let kernel = tmp.join("kernel");
-        let initramfs = tmp.join("initramfs");
-        let root_disk = tmp.join("root.img");
-
-        std::fs::write(&kernel, b"fake-kernel").unwrap();
-        std::fs::write(&initramfs, b"fake-initramfs").unwrap();
-        std::fs::write(&root_disk, b"fake-root-disk").unwrap();
-
-        (kernel, initramfs, root_disk)
-    }
-
-    fn init_tracing() {
-        TRACING_INIT.call_once(|| {
-            let _ = fmt()
-                .with_env_filter(EnvFilter::new("debug"))
-                .with_test_writer()
-                .try_init();
-        });
-    }
-
-    /// A missing artifact is refused: a path outside the store is never
-    /// substituted, and a store path nothing provides cannot be realised.
-    #[tokio::test]
-    async fn a_missing_artifact_is_refused_when_nothing_can_provide_it() {
-        init_tracing();
-        let destination = std::env::temp_dir().join(format!("artifact-{}", std::process::id()));
-        let outside = Path::new("/nonexistent/procurator-artifact");
-        assert!(
-            LocalArtifactResolver::fetch(outside, &destination)
-                .await
-                .is_err()
-        );
-        let unknown = Path::new("/nix/store/00000000000000000000000000000000-procurator-missing");
-        assert!(
-            LocalArtifactResolver::fetch(unknown, &destination)
-                .await
-                .is_err()
-        );
-        assert!(!destination.exists(), "nothing was copied");
+        >>();
+        vm_spec.set_id("db.dev.shop");
+        let mut labels = vm_spec.reborrow().init_labels();
+        labels.set_project("shop");
+        labels.set_environment("dev");
+        labels.set_vm("db");
+        let mut spec = vm_spec.init_spec();
+        let mut payload = spec.reborrow().init_payload();
+        payload.set_kernel("/k");
+        payload.set_initramfs("/i");
+        payload.set_cmdline("init=/nix/store/x-system/init");
+        let mut volume = spec.init_disks(1).get(0);
+        volume.set_role("volume");
+        volume.set_serial(serial);
+        volume.set_size_mi_b(4);
+        volume.set_mount("/var/lib/db");
+        message
     }
 
     #[tokio::test]
     async fn create_vm_dir_creates_directory_and_socket_path() {
-        init_tracing();
         let runtime_dir = PathBuf::from("tests/data/tmp/sockets");
-
-        let vm_id = "test-vm-001";
-        let result = create_vm_dir(&runtime_dir, vm_id).await.unwrap();
-
+        let result = create_vm_dir(&runtime_dir, "test-vm-001").await.unwrap();
         assert_eq!(
-            result.vm_dir.to_str(),
-            Some("tests/data/tmp/sockets/test-vm-001")
+            result.vm_dir,
+            PathBuf::from("tests/data/tmp/sockets/test-vm-001")
         );
         assert_eq!(
             result.socket_path,
@@ -823,116 +640,43 @@ mod tests {
         );
         // Socket file itself is NOT created — CH will create it.
         assert!(!result.socket_path.exists());
-        tokio::fs::remove_dir_all(&result.vm_dir)
-            .await
-            .expect("cleanup should succeed");
+        tokio::fs::remove_dir_all(&result.vm_dir).await.unwrap();
     }
 
     #[tokio::test]
-    async fn prepare_artifacts_copies_disk_and_verifies_ro_files() {
-        init_tracing();
-        let tmp = PathBuf::from("tests/data");
-        let (kernel, initramfs, root_disk) = create_fake_artifacts(&tmp);
-        let vm_dir = tmp.join("vm-artifacts-test");
-        std::fs::create_dir_all(&vm_dir).unwrap();
-
-        let message = build_vm_spec_message(
-            root_disk.to_str().unwrap(),
-            kernel.to_str().unwrap(),
-            initramfs.to_str().unwrap(),
-        );
-        let spec = vm_spec_from_message(&message);
-
-        let result =
-            prepare_artifacts::<LocalArtifactResolver>(&vm_dir, &tmp.join("volumes"), &spec)
-                .await
-                .unwrap();
-
-        // Writable disk is a copy inside vm_dir.
-        let copy = vm_dir.join("root.img");
-        assert_eq!(result.disk_paths, [copy.to_str().unwrap()]);
-        assert!(copy.exists());
-        assert_eq!(std::fs::read(copy).unwrap(), b"fake-root-disk");
-
-        // Serial log path is defined but not yet created.
-        assert_eq!(result.serial_log, vm_dir.join("serial.log"));
-        assert!(!result.serial_log.exists());
-    }
-
-    /// A format 2 spec: a store image and one volume, keyed `key`.
-    fn build_release_spec_message(
-        key: &str,
-        store: &str,
-        kernel: &str,
-        initramfs: &str,
-        volume_serial: &str,
-    ) -> Builder<HeapAllocator> {
-        let mut message = build_vm_spec_message(store, kernel, initramfs);
-        {
-            let mut vm_spec = message
-                .get_root::<commands::common_capnp::vm_spec::Builder<commands::ch_capnp::vm_config::Owned>>()
-                .unwrap();
-            vm_spec.set_id(key);
-            let mut disks = vm_spec.get_spec().unwrap().init_disks(2);
-            let mut disk = disks.reborrow().get(0);
-            disk.set_path(store);
-            disk.set_role("store");
-            let mut volume = disks.get(1);
-            volume.set_role("volume");
-            volume.set_serial(volume_serial);
-            volume.set_size_mi_b(4);
-        }
-        message
-    }
-
-    #[tokio::test]
-    async fn prepare_artifacts_uses_the_store_in_place_and_keeps_volumes() {
-        init_tracing();
-        let tmp = PathBuf::from("tests/data/release-disks");
-        std::fs::create_dir_all(&tmp).unwrap();
-        let (kernel, initramfs, store) = create_fake_artifacts(&tmp);
-        let vm_dir = tmp.join("vm");
-        let volumes = tmp.join("volumes");
+    async fn volumes_live_under_the_vm_key_and_keep_their_data() {
+        let volumes = PathBuf::from("tests/data/volumes-kept");
         let _ = std::fs::remove_dir_all(&volumes);
-        std::fs::create_dir_all(&vm_dir).unwrap();
 
-        let message = build_release_spec_message(
-            "all",
-            store.to_str().unwrap(),
-            kernel.to_str().unwrap(),
-            initramfs.to_str().unwrap(),
-            "db-data",
-        );
-        let spec = vm_spec_from_message(&message);
-        assert_eq!(spec.disks()[0].role(), DiskRole::Store);
-        assert_eq!(spec.disks()[1].role(), DiskRole::Volume);
-
-        let first = prepare_artifacts::<LocalArtifactResolver>(&vm_dir, &volumes, &spec)
+        let first = prepare_volumes(&volumes, "db.dev.shop", [("data", 4)])
             .await
             .unwrap();
-        let volume = volumes.join("all").join("db-data.img");
-        assert_eq!(
-            first.disk_paths,
-            [store.to_str().unwrap(), volume.to_str().unwrap()],
-            "the store image is used in place, the volume lives under the VM key"
-        );
-        assert!(!vm_dir.join("root.img").exists(), "nothing is copied");
+        let volume = volumes.join("db.dev.shop").join("data.img");
+        assert_eq!(first, [volume.to_str().unwrap()]);
         assert_eq!(std::fs::metadata(&volume).unwrap().len(), 4 * 1024 * 1024);
 
         // What the guest wrote survives the next start of the VM.
         std::fs::write(&volume, b"postgres data").unwrap();
-        prepare_artifacts::<LocalArtifactResolver>(&vm_dir, &volumes, &spec)
+        prepare_volumes(&volumes, "db.dev.shop", [("data", 4)])
             .await
             .unwrap();
         assert_eq!(std::fs::read(&volume).unwrap(), b"postgres data");
 
-        std::fs::remove_dir_all(&tmp).unwrap();
+        std::fs::remove_dir_all(&volumes).unwrap();
+    }
+
+    #[test]
+    fn a_vm_key_that_is_a_path_is_refused() {
+        for key in ["", ".", "..", "../escape", "a/b"] {
+            assert!(!valid_key(key), "key {key:?} must be refused");
+        }
+        assert!(valid_key("db.dev.shop"));
     }
 
     #[test]
     fn a_volume_serial_that_is_not_a_plain_name_is_rejected() {
         for serial in ["", "../etc", "a/b", "this-serial-is-too-long-for-virtio"] {
-            let message = build_release_spec_message("all", "/s", "/k", "/i", serial);
+            let message = spec_message(serial);
             let reader: commands::common_capnp::vm_spec::Reader<
                 '_,
                 commands::ch_capnp::vm_config::Owned,
@@ -942,46 +686,11 @@ mod tests {
                 "serial {serial:?} must be rejected"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn prepare_artifacts_refuses_a_vm_key_that_is_a_path() {
-        init_tracing();
-        let tmp = PathBuf::from("tests/data/bad-key");
-        std::fs::create_dir_all(&tmp).unwrap();
-        let (kernel, initramfs, store) = create_fake_artifacts(&tmp);
-        let message = build_release_spec_message(
-            "../escape",
-            store.to_str().unwrap(),
-            kernel.to_str().unwrap(),
-            initramfs.to_str().unwrap(),
-            "data",
-        );
-        let spec = vm_spec_from_message(&message);
-        let result =
-            prepare_artifacts::<LocalArtifactResolver>(&tmp, &tmp.join("volumes"), &spec).await;
-        assert!(result.is_err());
-        assert!(!tmp.join("escape").exists());
-        std::fs::remove_dir_all(&tmp).unwrap();
-    }
-
-    #[tokio::test]
-    async fn prepare_artifacts_fails_when_kernel_missing() {
-        init_tracing();
-        let tmp = PathBuf::from("tests/data");
-        let (_kernel, initramfs, root_disk) = create_fake_artifacts(&tmp);
-        let vm_dir = tmp.join("vm-kernel-missing");
-        std::fs::create_dir_all(&vm_dir).unwrap();
-
-        let message = build_vm_spec_message(
-            root_disk.to_str().unwrap(),
-            "/nonexistent/kernel",
-            initramfs.to_str().unwrap(),
-        );
-        let spec = vm_spec_from_message(&message);
-
-        let result =
-            prepare_artifacts::<LocalArtifactResolver>(&vm_dir, &tmp.join("volumes"), &spec).await;
-        assert!(result.is_err());
+        let message = spec_message("data");
+        let reader: commands::common_capnp::vm_spec::Reader<
+            '_,
+            commands::ch_capnp::vm_config::Owned,
+        > = message.get_root_as_reader().unwrap();
+        assert!(CreateVmSpecRef::try_from(reader).is_ok());
     }
 }

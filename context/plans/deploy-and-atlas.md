@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T12 done. Next: T13. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T13 done. Next: T14. T17 (directory) can run at any time. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -326,7 +326,13 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **From T10:** run virtiofsd with `--cache=always` (it saved about 0.4 s of boot), and keep the guest's `procurator.ip=` settings on the cmdline so `procurator-netcfg` succeeds.
   - **From T09, checked here** against a control plane: the reconciler's `applied` path (ledger moves and is persisted, `plan_applied`), `busy`, the in-flight bound with several steps, an emptied worker refilled, a stopped unit restarted, and a move deleting the old copy only after the new one is applied.
 - **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** `worker/src/executor.rs` (the eight commands, `busy` per VM, secrets from `secrets_file`, `nix-store --realise` of missing paths, restore at startup), `applied.rs` (applied specs per VM, edited by each command), `spec.rs`, `ch/ready.rs` (`READY=1` on vsock 5001), the factory keyed by labels with a `virtiofsd` per VM, hotplug ceilings (`vmm.hotplug_cpus`, `vmm.hotplug_memory_mib`) and `vm.resize`; heartbeat with labels and units; `inventory()` with TAP, MAC, bridge; `service_runtime` `mount_volume` (format ext4 on first use, mount by virtio serial); `e2fsprogs` in the base image. Removed: `Worker.createVm`/`deleteVm`, `VmSpec.targetWorker`, the root and store disk roles, `artifact_sources`, devtools `worker create` and `spec.rs` (replaced by `worker apply <deployment.json> --worker <id>` and `worker delete <key>`, both through `execute`). F2 and F12 marked fixed.
+  - **Not needed:** a per-VM share directory for config links: configs are store paths, linked in the guest (`RuntimeDirectory`, T12).
+  - **Checked:** `cargo clippy --workspace --all-targets -D warnings` clean; `cargo test --workspace` passes (worker 67, with the factory tests adapted to volumes and the session test now reaching the executor). By hand, a VM created through cloud-hypervisor's API with the worker's `vm.create` shape (store over virtiofs, shared memory, virtio-mem hotplug 1.5 GiB, `max_vcpus` 4, a volume, vsock): `READY=1` after about 5.2–5.6 s; `vm.resize` to 3 vCPUs and 1 GiB applied live and seen in the guest (`nproc` 3, MemTotal over 900 MB); `mount_volume`'s script over systemd's bus formatted and mounted the volume ext4, a second run was a no-op, and after a restart on the same file the data was kept (once written and synced).
+  - **Not verified (needs a worker that can create TAPs: this host's user is not in `netdev`):** the worker's own `createVm` end to end, `virtiofsd` under the NixOS unit's sandbox, restore at startup, the units in heartbeats, and the T09 checks against a control plane (`applied` path, `busy`, in-flight bound, refill, stopped unit restarted, move order). All move to T16.
+  - **Not done:** `contentHash`/`drifted` stay empty/false: drift is computed by the control plane from its ledger and the heartbeat; T33 decides whether to drop the fields. The done check's worker tests (each command, idempotence, restore, runtime status after a manual stop) need the user's go-ahead; proposed in the report.
+  - **Found:** a deleted VM loses what its guest had not flushed (`vm.delete` is abrupt); a graceful stop (ACPI power button, then delete) is a follow-up. TAPs of a worker that stopped without deleting its VMs stay on the bridge.
 
 ### T14: Observability
 - **Boundaries:**
@@ -389,6 +395,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   9. Stop the unit by hand inside the VM: the reconciler restarts it.
   10. `worker logs <vm> --service hello` shows the app's lines. Per-service metrics and the events of every step are visible.
   11. Break the health path: the service turns failing, with an event.
+  - **From T13, checked here:** restart the worker unit with the VM running: it is restored before the worker registers (`vm_restore_failed` absent), and its units show in the heartbeat; `virtiofsd --sandbox=namespace` works under the NixOS unit (else switch to `--sandbox=none`); the T09 checks (`applied` path and persisted ledger, `busy`, in-flight bound, refill of an emptied worker, move order).
 - **Verify:** the commands and outputs are recorded in the README's verified section, with the date.
 - Status: todo
 

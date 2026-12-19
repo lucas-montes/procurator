@@ -11,22 +11,17 @@ struct Result(Ok, Err) {
 
 struct VmSpec(BackendConfig) {
   spec @0 :BackendConfig;
-  # Stable logical identity for pull reconciliation (plan T09). Publishers
-  # must set a non-empty id; the control plane rejects blank ids loudly.
-  # Absent (pre-T09 data) reads as "".
+  # The worker's key for the VM: `<vm>.<environment>.<project>` of its
+  # labels. Names its directory and volumes.
   id @1 :Text;
-  # Explicit target worker for v1 placement. The control plane rejects
-  # targets outside its declared inventory. Absent reads as "".
-  targetWorker @2 :Text;
-  # What the worker's ingress routes to this VM (format 2 releases): a
-  # request whose Host is `<host>.<ingress domain>` goes to `port` on the
-  # VM, counted for `service`. Absent: no routes.
-  routes @3 :List(Route);
-  # Schema 3 (context/specs/deployment-schema.md). Empty in older specs.
-  placement @4 :Placement;
-  services @5 :List(Service);
+  # What the worker's ingress routes to this VM: a request whose Host is
+  # `<host>.<ingress domain>` goes to `port` on the VM, counted for
+  # `service`.
+  routes @2 :List(Route);
+  placement @3 :Placement;
+  services @4 :List(Service);
   # Identity only: attached to every metric, event and log line.
-  labels @6 :Labels;
+  labels @5 :Labels;
 }
 
 # One ingress route: the host before the worker's ingress domain

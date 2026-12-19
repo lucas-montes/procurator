@@ -825,6 +825,7 @@ dependencies = [
  "capnp-rpc",
  "clap",
  "commands",
+ "deployment",
  "futures",
  "jsonwebtoken",
  "libc",
@@ -4380,6 +4381,7 @@ dependencies = [
  "rustls-pemfile 2.2.0",
  "serde",
  "serde_json",
+ "service_runtime",
  "sqlx",
  "tokio",
  "tokio-rustls",
@@ -4388,7 +4390,6 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "uuid",
 ]
 
 [[package]]

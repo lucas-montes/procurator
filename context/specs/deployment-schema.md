@@ -2,7 +2,7 @@
 
 The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md).
 
-Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, publishing by store path with generations per scope, and the reconciler (`../control-plane/node-state.md`) are built; the worker executor is not.
+Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, publishing by store path with generations per scope, and the reconciler (`../control-plane/node-state.md`) and the worker executor (`../worker/runtime.md`) are built.
 
 Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 
@@ -178,12 +178,11 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 ```capnp
 struct VmSpec(BackendConfig) {
   spec @0 :BackendConfig;        # ch.VmConfig: boot files, cpus (max = boot; the worker raises it to its ceiling), memory, volumes (role "volume", serial, sizeMiB, mount)
-  id @1 :Text;                   # cluster key <id>.<environment>.<project>
-  targetWorker @2 :Text;         # older specs only; deleted in T13
-  routes @3 :List(Route);        # every service's routes, port resolved to its number
-  placement @4 :Placement;
-  services @5 :List(Service);
-  labels @6 :Labels;             # identity, attached to every metric, event and log line
+  id @1 :Text;                   # the worker's key <vm>.<environment>.<project>, from labels
+  routes @2 :List(Route);        # every service's routes, port resolved to its number
+  placement @3 :Placement;
+  services @4 :List(Service);
+  labels @5 :Labels;             # identity, attached to every metric, event and log line
 }
 
 enum PlacementStrategy { static @0; }

@@ -1,12 +1,18 @@
-//! `pcr-test worker …`: one worker over its Cap'n Proto `Worker`. No control
-//! plane is involved; the worker reconciles to its own assignment.
+//! `pcr-test worker …`: one worker over its Cap'n Proto `Worker`, for
+//! testing it on its own. No control plane is involved: `apply` sends the
+//! worker the `createVm` commands a deployment file plans for it.
 
 use std::{net::SocketAddr, path::PathBuf, process::Command};
 
-use commands::{ch_capnp::vm_config, worker_capnp::worker};
+use commands::{
+    ch_capnp::vm_config,
+    common_capnp::{command, command_result},
+    worker_capnp::worker,
+};
+use deployment::{Applied, Ceiling, Cluster, Effect, Model, Status, Worker};
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Error, output::Table, rpc, spec};
+use crate::{error::Error, output::Table, rpc};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum WorkerCommand {
@@ -14,10 +20,11 @@ pub enum WorkerCommand {
     Read,
     /// The VMs the worker runs, with their state and routes' request counts.
     List,
-    /// Create a VM from an image directory (`nix build .#vm-image`).
-    Create(CreateArgs),
-    /// Delete a VM.
-    Delete { id: String },
+    /// Create the VMs a deployment file (`lib.deployment`) places on this
+    /// worker.
+    Apply(ApplyArgs),
+    /// Delete a VM, named `<vm>.<environment>.<project>`.
+    Delete { key: String },
     /// Pause a running VM.
     Pause { id: String },
     /// Resume a paused VM.
@@ -30,17 +37,15 @@ pub enum WorkerCommand {
 }
 
 #[derive(Debug, clap::Args)]
-pub struct CreateArgs {
-    /// The image directory: kernel, initrd, rootfs.img and cmdline.
+pub struct ApplyArgs {
+    /// The deployment file (schema 3 JSON).
+    file: PathBuf,
+    /// This worker's id, as the file's placements name it.
     #[arg(long)]
-    image: PathBuf,
-    /// The VM's id. Omit it to let the worker pick one.
+    worker: String,
+    /// Only this VM, `<vm>.<environment>.<project>`.
     #[arg(long)]
-    id: Option<String>,
-    #[arg(long, default_value_t = 1)]
-    cpus: u32,
-    #[arg(long, default_value_t = 1024)]
-    memory_mib: u64,
+    vm: Option<String>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -99,14 +104,8 @@ pub async fn run(
     match command {
         WorkerCommand::Read => read(client, json).await,
         WorkerCommand::List => list(client, json).await,
-        WorkerCommand::Create(args) => create(client, args).await,
-        WorkerCommand::Delete { id } => {
-            let mut request = client.delete_vm_request();
-            request.get().set_id(&id);
-            request.send().promise.await?;
-            println!("deleted {id}");
-            Ok(())
-        }
+        WorkerCommand::Apply(args) => apply(&client, &args).await,
+        WorkerCommand::Delete { key } => delete(&client, &key).await,
         WorkerCommand::Pause { id } => {
             let mut request = client.pause_vm_request();
             request.get().set_id(&id);
@@ -176,21 +175,76 @@ async fn list(client: worker::Client<vm_config::Owned>, json: bool) -> Result<()
     table.print(json)
 }
 
-async fn create(client: worker::Client<vm_config::Owned>, args: CreateArgs) -> Result<(), Error> {
-    let image = spec::Image::load(&args.image)?;
-    let mut request = client.create_vm_request();
-    let vm = spec::VmInput::new(
-        args.id.as_deref().unwrap_or(""),
-        "",
-        &image,
-        args.cpus,
-        args.memory_mib * 1024 * 1024,
-        &[],
-    );
-    spec::fill(request.get().init_spec(), &vm)?;
-    let response = request.send().promise.await?;
-    println!("created {}", rpc::text(response.get()?.get_id()?)?);
+/// Sends this worker each `createVm` the deployment file plans for it.
+async fn apply(client: &worker::Client<vm_config::Owned>, args: &ApplyArgs) -> Result<(), Error> {
+    let input = |what: String| Error::Input(format!("{}: {what}", args.file.display()));
+    let text = std::fs::read_to_string(&args.file).map_err(|err| input(err.to_string()))?;
+    let models = [Model::parse(&text).map_err(|err| input(err.to_string()))?];
+    let workers = [Worker::new(&args.worker, Ceiling::new(0, 0))];
+    let cluster = Cluster::new(&models, &workers).map_err(|err| input(err.to_string()))?;
+    let plan = cluster.plan(&Applied::new(), &Status::new());
+    let mut sent = 0;
+    for step in plan.steps() {
+        let key = step.vm().to_string();
+        if !matches!(step.effect(), Effect::Created { .. })
+            || args.vm.as_ref().is_some_and(|vm| *vm != key)
+        {
+            continue;
+        }
+        let mut message = capnp::message::Builder::new_default();
+        step.encode(message.init_root())?;
+        let mut request = client.execute_request();
+        request
+            .get()
+            .set_command(message.get_root_as_reader::<command::Reader<'_, vm_config::Owned>>()?)?;
+        report(
+            &key,
+            "created",
+            request.send().promise.await?.get()?.get_result()?,
+        )?;
+        sent += 1;
+    }
+    if sent == 0 {
+        return Err(input(format!("no VM to create on {}", args.worker)));
+    }
     Ok(())
+}
+
+/// Sends `deleteVm` for `key`, `<vm>.<environment>.<project>`.
+async fn delete(client: &worker::Client<vm_config::Owned>, key: &str) -> Result<(), Error> {
+    let mut parts = key.splitn(3, '.');
+    let (Some(vm), Some(environment), Some(project)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err(Error::Input(format!(
+            "{key}: expected <vm>.<environment>.<project>"
+        )));
+    };
+    let mut request = client.execute_request();
+    let mut labels = request.get().init_command().init_delete_vm();
+    labels.set_project(project);
+    labels.set_environment(environment);
+    labels.set_vm(vm);
+    report(
+        key,
+        "deleted",
+        request.send().promise.await?.get()?.get_result()?,
+    )
+}
+
+/// Prints what the worker answered for `key`.
+fn report(key: &str, done: &str, result: command_result::Reader<'_>) -> Result<(), Error> {
+    match result.which()? {
+        command_result::Which::Applied(()) => {
+            println!("{done} {key}");
+            Ok(())
+        }
+        command_result::Which::Busy(()) => Err(Error::Input(format!(
+            "{key}: busy, another command for it runs"
+        ))),
+        command_result::Which::Failed(error) => {
+            Err(Error::Input(format!("{key}: {}", rpc::text(error?)?)))
+        }
+    }
 }
 
 async fn logs(

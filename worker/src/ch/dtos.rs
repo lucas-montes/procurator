@@ -1,34 +1,38 @@
 use std::net::Ipv4Addr;
-use std::ops::Not;
 
 use serde::Serialize;
 use tracing::debug;
+
+use crate::spec::{LabelsRef, RouteRef};
+use crate::vmm::{Ceiling, Spec};
 
 /// The disk image type Cloud Hypervisor reads a raw image as (its API takes
 /// the variant name, not the lowercase spelling).
 const RAW_IMAGE: &str = "Raw";
 
+/// The virtiofs tag the base image mounts `/nix/store` from
+/// (`nix/lib/vm/runtime.nix`).
+const STORE_TAG: &str = "store";
+
+/// Bytes per MiB.
+const MIB: u64 = 1024 * 1024;
+
+/// virtio-mem hotplug sizes are kept to whole 128 MiB blocks.
+const HOTPLUG_BLOCK: u64 = 128 * MIB;
+
 /// Convert a dotted-quad netmask (e.g. `255.0.0.0`) to a CIDR prefix length
-/// (e.g. `8`). Used by `VmConfigRef::apply_runtime_network` to emit the
-/// standalone `procurator.pfx=<n>` token; the in-image `procurator-netcfg`
-/// unit recombines it with the IP (`ip addr add <ip>/<pfx>`) before applying.
+/// (e.g. `8`), for the standalone `procurator.pfx=<n>` token the in-image
+/// `procurator-netcfg` unit reads.
 fn netmask_to_prefix(mask: Ipv4Addr) -> u8 {
-    // SAFETY: count_ones on a u32 is always 0..=32, which fits in u8.
     u8::try_from(u32::from_be_bytes(mask.octets()).count_ones())
         .expect("count_ones of IPv4 netmask fits in u8")
 }
 
-//TODO: we should use more types to know if we are receiving it from the server or using it for the client
-// meaning that it contains the latest and updated config
-
 // ── CH API-facing DTOs ────────────────────────────────────────────────────────
 // These types serialise to the JSON body sent to the cloud-hypervisor REST API.
-// All string fields borrow from the capnp message to avoid extra allocations.
-// Optional CH fields use Option<T> + skip_serializing_if so they are omitted
-// entirely from JSON when absent (CH treats missing fields as their defaults).
+// String fields borrow from the capnp message to avoid extra allocations.
 
-/// Top-level VM configuration sent to POST /api/v1/vm.create.
-/// Mirrors `VmConfig` in ch.capnp / cloud-hypervisor.yaml.
+/// Top-level VM configuration sent to `PUT /api/v1/vm.create`.
 #[derive(Debug, Clone, Serialize)]
 pub struct VmConfigRef<'a> {
     cpus: CpusConfigRef,
@@ -37,15 +41,19 @@ pub struct VmConfigRef<'a> {
     disks: Vec<DiskConfigRef<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     net: Option<Vec<NetConfigRef<'a>>>,
+    /// The worker's store, shared read-only (virtiofs); set at runtime.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    fs: Vec<FsConfigRef<'a>>,
     console: ConsoleConfigRef<'a>,
     serial: ConsoleConfigRef<'a>,
-    /// The guest channel (`crate::guest`); set at runtime.
+    /// The guest channel (`crate::guest`) and systemd's bus; set at runtime.
     #[serde(skip_serializing_if = "Option::is_none")]
     vsock: Option<VsockConfigRef<'a>>,
 }
 
 /// Cloud-hypervisor's `VsockConfig`: the guest's connections to host port
-/// `p` arrive on the Unix socket `<socket>_<p>`.
+/// `p` arrive on the Unix socket `<socket>_<p>`, and the host reaches a
+/// guest port through `socket` itself.
 #[derive(Debug, Clone, Serialize)]
 struct VsockConfigRef<'a> {
     cid: u64,
@@ -55,76 +63,58 @@ struct VsockConfigRef<'a> {
 /// The guest's vsock address; any value from 3 works, each VM has its own device.
 const GUEST_CID: u64 = 3;
 
-/// Maps to `CpusConfig` in ch.capnp.
 #[derive(Debug, Clone, Serialize)]
 struct CpusConfigRef {
     boot_vcpus: u32,
     max_vcpus: u32,
 }
 
-/// Maps to `MemoryConfig` in ch.capnp. `size` is required by the CH API.
+/// `shared` is required by virtiofs; `hotplug_*` give the VM room to grow
+/// live up to the worker's ceiling.
 #[derive(Debug, Clone, Serialize)]
 struct MemoryConfigRef {
     size: u64,
+    shared: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hotplug_method: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hotplug_size: Option<u64>,
 }
 
-/// Maps to `DiskConfig` in ch.capnp. The worker overrides `path` at runtime
-/// with the per-VM writable copy.
-///
-/// `image_type` is forwarded verbatim to CH as `image_type` in the JSON body.
-/// CH would otherwise probe the disk by magic bytes, which has misidentified
-/// NixOS raw images as qcow on recent releases — explicit is safer.
+/// Cloud-hypervisor's `FsConfig`: a virtiofs share served by `virtiofsd`
+/// on `socket`.
+#[derive(Debug, Clone, Serialize)]
+struct FsConfigRef<'a> {
+    tag: &'a str,
+    socket: &'a str,
+    num_queues: u32,
+    queue_size: u32,
+}
+
+/// A persistent volume (`DiskConfig` in ch.capnp, role `volume`): a sparse
+/// file the worker keeps across VM restarts, found by the guest by serial.
 #[derive(Debug, Clone, Serialize)]
 pub struct DiskConfigRef<'a> {
+    /// Set at runtime to the volume's file.
     path: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    image_type: Option<&'a str>,
-    #[serde(skip_serializing_if = "is_false")]
-    readonly: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    serial: Option<&'a str>,
-    /// What the worker does with the disk before boot; not sent to CH.
-    #[serde(skip)]
-    role: DiskRole,
+    image_type: &'static str,
+    serial: &'a str,
     /// Size of a new volume; not sent to CH.
     #[serde(skip)]
     size_mib: u64,
+    /// Where the guest mounts it; not sent to CH.
+    #[serde(skip)]
+    mount: &'a str,
 }
 
 impl<'a> DiskConfigRef<'a> {
-    pub fn role(&self) -> DiskRole {
-        self.role
-    }
-
-    /// Where the disk comes from: a store path (root, store); empty for a volume.
-    pub fn source(&self) -> &'a str {
-        self.path
-    }
-
-    pub fn serial(&self) -> Option<&'a str> {
+    pub fn serial(&self) -> &'a str {
         self.serial
     }
 
     pub fn size_mib(&self) -> u64 {
         self.size_mib
     }
-}
-
-/// How the worker prepares a disk (`DiskConfig.role` in ch.capnp).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum DiskRole {
-    /// Copied into the VM directory per start, writable (format 1).
-    #[default]
-    Root,
-    /// Attached in place from the store, read-only.
-    Store,
-    /// Created once under the worker's state directory, kept across restarts.
-    Volume,
-}
-
-#[allow(clippy::trivially_copy_pass_by_ref)] // serde's skip_serializing_if signature
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 /// Longest virtio-blk serial.
@@ -139,15 +129,9 @@ fn valid_serial(serial: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Maps to `NetConfig` in ch.capnp.
-///
-/// IMPORTANT: CH's `ip` / `mask` fields configure the **host-side TAP device**,
-/// not the guest. Because our TAPs are always enslaved to the host bridge
-/// (`br0`), the TAP itself must NOT carry an L3 address — the bridge owns it.
-/// We therefore send only `tap` and `mac`. The guest receives its IP via the
-/// `procurator.ip=` / `procurator.gw=` / `procurator.pfx=` cmdline tokens
-/// appended by `factory::append_runtime_tokens`, which the in-image
-/// `procurator-netcfg` systemd unit applies to `eth0` before `network.target`.
+/// Cloud-hypervisor's `NetConfig`, `tap` and `mac` only: the TAP is a
+/// bridge port without an address, and the guest gets its IP from the
+/// `procurator.ip=`/`gw=`/`pfx=` cmdline tokens.
 #[derive(Debug, Clone, Serialize)]
 pub struct NetConfigRef<'a> {
     tap: &'a str,
@@ -160,142 +144,133 @@ impl<'a> NetConfigRef<'a> {
     }
 }
 
-/// Maps to `ConsoleConfig` in ch.capnp.
-/// Used for both `console` and `serial` in `VmConfigRef`.
 /// `mode` is required; `file` is only meaningful when `mode = "File"`.
 #[derive(Debug, Clone, Serialize)]
 struct ConsoleConfigRef<'a> {
-    mode: &'a str, //TODO: this could be an enum I think
+    mode: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     file: Option<&'a str>,
 }
 
-impl<'a> VmConfigRef<'a> {
-    /// Apply every per-VM mutation in a single pass and return the finalised
-    /// config ready to POST to Cloud Hypervisor.
-    ///
-    /// Mutations performed:
-    ///
-    /// 1. **Cmdline** — append three independent runtime tokens:
-    ///    ```text
-    ///     <base> procurator.ip=<ip> procurator.gw=<gw> procurator.pfx=<prefix>
-    ///    ```
-    ///    This is a contract with the in-image `procurator-netcfg` systemd
-    ///    unit (see `nix/lib/vm/base.nix`), which parses `/proc/cmdline` and
-    ///    refuses to start unless **all three** tokens are present.
-    ///    Combining IP and prefix into a single `procurator.ip=<ip>/<pfx>`
-    ///    (CIDR form) breaks that guard — the unit exits 1, leaving `eth0`
-    ///    down and the VM unreachable. Mirrors the dev launcher in
-    ///    `examples/.../flake.nix` byte-for-byte.
-    ///
-    ///    We do NOT use the stock Linux `ip=<...>:::off` boot parameter:
-    ///    NixOS ships its kernel with `CONFIG_IP_PNP=n`, so it is silently
-    ///    ignored. Dotted namespaced keys also suppress the kernel's
-    ///    "Unknown kernel command line parameters" warning.
-    ///
-    /// 2. **Disks** — point each disk at the path the factory prepared for
-    ///    it: the per-VM copy `<runtime_dir>/<vm_id>/root.img` (root), the
-    ///    store image in place (store), or the kept volume file (volume).
-    ///    `image_type`, `readonly` and `serial` from `TryFrom` are preserved.
-    ///
-    /// 3. **Net** — install the (tap, mac) pair allocated for this VM. Only
-    ///    `tap` and `mac` are sent to CH; the guest IP is applied inside the
-    ///    VM by `procurator-netcfg`, never by CH's `NetConfig` (which would
-    ///    assign an IP to the host-side TAP — wrong, the TAP is a bridge
-    ///    slave and must stay L3-less).
-    ///
-    /// 4. **Console / serial** — console off (CH spam goes nowhere), serial
-    ///    redirected to the per-VM `serial.log`.
-    ///
-    /// 5. **Vsock** — the guest channel's device on `vsock_socket`.
+/// What the worker set up for one VM, applied by `finalize_for_runtime`.
+#[derive(Debug, Clone)]
+pub struct Runtime<'a> {
+    ip: Ipv4Addr,
+    gateway: Ipv4Addr,
+    mask: Ipv4Addr,
+    /// One file per volume of the spec, in order.
+    volume_paths: &'a [String],
+    serial_log: &'a str,
+    vsock_socket: &'a str,
+    fs_socket: &'a str,
+    network: NetConfigRef<'a>,
+    ceiling: Ceiling,
+}
+
+impl<'a> Runtime<'a> {
     #[allow(clippy::too_many_arguments)]
-    pub fn finalize_for_runtime(
-        mut self,
+    pub fn new(
         ip: Ipv4Addr,
         gateway: Ipv4Addr,
         mask: Ipv4Addr,
-        disk_paths: &'a [String],
-        serial_log_path: &'a str,
+        volume_paths: &'a [String],
+        serial_log: &'a str,
         vsock_socket: &'a str,
+        fs_socket: &'a str,
         network: NetConfigRef<'a>,
+        ceiling: Ceiling,
     ) -> Self {
-        // ── 1. Cmdline ───────────────────────────────────────────────
-        // Mutate the existing `String` in place to reuse its allocation.
+        Self {
+            ip,
+            gateway,
+            mask,
+            volume_paths,
+            serial_log,
+            vsock_socket,
+            fs_socket,
+            network,
+            ceiling,
+        }
+    }
+}
+
+impl<'a> VmConfigRef<'a> {
+    /// Applies every per-VM setting the worker owns:
+    ///
+    /// 1. **Cmdline:** appends ` procurator.ip=<ip> procurator.gw=<gw>
+    ///    procurator.pfx=<prefix>`, three tokens the in-image
+    ///    `procurator-netcfg` unit (`nix/lib/vm/base.nix`) requires
+    ///    separately (a CIDR `ip=` leaves the VM without an address).
+    /// 2. **Volumes:** each disk points at the worker's file for it.
+    /// 3. **Net:** the VM's TAP and MAC.
+    /// 4. **Store:** `/nix/store` over virtiofs (tag `store`).
+    /// 5. **Hotplug:** CPUs up to the ceiling; memory shared (virtiofs needs
+    ///    it) with virtio-mem room up to the ceiling.
+    /// 6. **Console / serial:** console off, serial to `serial_log`.
+    /// 7. **Vsock:** the guest channel, systemd's bus and the ready signal.
+    pub fn finalize_for_runtime(mut self, runtime: Runtime<'a>) -> Self {
         use std::fmt::Write as _;
-        let prefix = netmask_to_prefix(mask);
+        let prefix = netmask_to_prefix(runtime.mask);
         let cmdline = &mut self.payload.cmdline;
-        // Drop trailing whitespace/newline from the image-baked cmdline so
-        // we don't end up with `init=...\n procurator.ip=...`. capnp
-        // already rejects empty cmdlines, so this only trims stray bytes.
         let trimmed_len = cmdline.trim_end().len();
         cmdline.truncate(trimmed_len);
-        // `write!` to a `String` is infallible; only allocates if the
-        // appended tokens push past the current capacity (typically once).
         let _ = write!(
             cmdline,
-            " procurator.ip={ip} procurator.gw={gateway} procurator.pfx={prefix}"
+            " procurator.ip={} procurator.gw={} procurator.pfx={prefix}",
+            runtime.ip, runtime.gateway
         );
 
-        // ── 2. Disk ──────────────────────────────────────────────────
-        // One prepared path per disk, in order (see `factory::prepare_artifacts`).
-        // image_type, readonly and serial from capnp are preserved.
-        for (disk, path) in self.disks.iter_mut().zip(disk_paths) {
+        for (disk, path) in self.disks.iter_mut().zip(runtime.volume_paths) {
             disk.path = path;
         }
 
-        // ── 3. Net ───────────────────────────────────────────────────
-        let tap = network.tap;
-        let mac = network.mac;
-        self.net = Some(vec![network]);
+        self.net = Some(vec![runtime.network]);
+        self.fs = vec![FsConfigRef {
+            tag: STORE_TAG,
+            socket: runtime.fs_socket,
+            num_queues: 1,
+            queue_size: 1024,
+        }];
 
-        // ── 4. Console / serial ──────────────────────────────────────
+        self.cpus.max_vcpus = self.cpus.boot_vcpus.max(runtime.ceiling.cpus());
+        let ceiling = runtime.ceiling.memory_mib().saturating_mul(MIB);
+        let room = ceiling.saturating_sub(self.memory.size) / HOTPLUG_BLOCK * HOTPLUG_BLOCK;
+        self.memory.shared = true;
+        if room > 0 {
+            self.memory.hotplug_method = Some("VirtioMem");
+            self.memory.hotplug_size = Some(room);
+        }
+
         self.console = ConsoleConfigRef {
             mode: "Off",
             file: None,
         };
         self.serial = ConsoleConfigRef {
             mode: "File",
-            file: Some(serial_log_path),
+            file: Some(runtime.serial_log),
         };
-
-        // ── 5. Guest channel ─────────────────────────────────────────
         self.vsock = Some(VsockConfigRef {
             cid: GUEST_CID,
-            socket: vsock_socket,
+            socket: runtime.vsock_socket,
         });
 
         debug!(
             cmdline = %self.payload.cmdline,
-            disk = %self.disks[0].path,
-            disk_image_type = ?self.disks[0].image_type,
-            tap,
-            mac,
-            console_mode = self.console.mode,
-            serial_mode = self.serial.mode,
-            serial_file = ?self.serial.file,
+            volumes = self.disks.len(),
+            max_vcpus = self.cpus.max_vcpus,
+            hotplug_size = ?self.memory.hotplug_size,
             "VmConfigRef finalised for runtime"
         );
-
         self
     }
 }
 
-// ── Capnp reader → Rust struct DTOs ──────────────────────────────────────────
-// These types deserialise from capnp messages coming from the control plane.
-
 #[derive(Debug, Clone, Serialize)]
 struct PayloadConfigRef<'a> {
     kernel: &'a str,
-    // Image-specific base cmdline received over capnp (originally written by
-    // the flake's `artifacts` derivation into `$out/cmdline`). The worker
-    // overwrites this field in `factory::create_vm` by calling
-    // `VmConfigRef::set_cmdline` with the base + runtime tokens appended.
+    /// The base image's cmdline; the worker appends its network tokens.
     cmdline: String,
     initramfs: &'a str,
-}
-
-fn non_empty(value: &str) -> Option<&str> {
-    if value.is_empty() { None } else { Some(value) }
 }
 
 fn require_non_empty<'a>(value: &'a str, field: &'static str) -> Result<&'a str, capnp::Error> {
@@ -308,92 +283,53 @@ fn require_non_empty<'a>(value: &'a str, field: &'static str) -> Result<&'a str,
     }
 }
 
-/// One disk of a VM spec, checked for its role.
+/// One volume of a VM spec.
 fn read_disk(
     disk: commands::ch_capnp::disk_config::Reader<'_>,
 ) -> Result<DiskConfigRef<'_>, capnp::Error> {
-    // Default `image_type` to Raw when the control plane omits it.
-    // The root disk produced by `nix/lib/vm/disk-image.nix` is a raw
-    // ext4 image (`make-disk-image.nix` with `format = "raw"`).
-    // Without an explicit type, CH may misidentify it as qcow.
-    // Why "Raw": Cloud Hypervisor's API takes the variant name
-    // (`Raw`, `Qcow2`, …) and rejects the lowercase spelling.
-    let image_type = match disk.get_image_type()?.to_str()? {
-        "" | "raw" => Some(RAW_IMAGE),
-        other => Some(other),
-    };
-    let role = match disk.get_role()?.to_str()? {
-        "" | "root" => DiskRole::Root,
-        "store" => DiskRole::Store,
-        "volume" => DiskRole::Volume,
+    match disk.get_role()?.to_str()? {
+        "volume" => {}
         other => {
-            return Err(capnp::Error::failed(format!("unknown disk role '{other}'")));
-        }
-    };
-    let serial = non_empty(disk.get_serial()?.to_str()?);
-    let path = disk.get_path()?.to_str()?;
-    let size_mib = disk.get_size_mi_b();
-    match role {
-        DiskRole::Root | DiskRole::Store => {
-            require_non_empty(path, "disk.path")?;
-        }
-        DiskRole::Volume => {
-            if !serial.is_some_and(valid_serial) {
-                return Err(capnp::Error::failed(format!(
-                    "volume serial must be 1-{MAX_SERIAL} characters of [A-Za-z0-9_-], got {serial:?}"
-                )));
-            }
-            if size_mib == 0 {
-                return Err(capnp::Error::failed(format!(
-                    "volume {} has no sizeMiB",
-                    serial.unwrap_or_default()
-                )));
-            }
+            return Err(capnp::Error::failed(format!(
+                "disk role {other:?}: only volumes are attached (the store comes over virtiofs)"
+            )));
         }
     }
+    let serial = disk.get_serial()?.to_str()?;
+    if !valid_serial(serial) {
+        return Err(capnp::Error::failed(format!(
+            "volume serial must be 1-{MAX_SERIAL} characters of [A-Za-z0-9_-], got {serial:?}"
+        )));
+    }
+    let size_mib = disk.get_size_mi_b();
+    if size_mib == 0 {
+        return Err(capnp::Error::failed(format!(
+            "volume {serial} has no sizeMiB"
+        )));
+    }
+    let mount = disk.get_mount()?.to_str()?;
+    if !mount.starts_with('/') {
+        return Err(capnp::Error::failed(format!(
+            "volume {serial}: mount {mount:?} is not an absolute path"
+        )));
+    }
     Ok(DiskConfigRef {
-        path,
-        image_type,
-        readonly: role == DiskRole::Store || disk.get_readonly(),
+        path: "",
+        image_type: RAW_IMAGE,
         serial,
-        role,
         size_mib,
+        mount,
     })
 }
 
 #[derive(Debug)]
 pub struct CreateVmSpecRef<'a> {
-    /// The desired VM's key (`VmSpec.id`): names its volumes, which outlive
-    /// any one run of the VM.
+    /// The VM's key (`VmSpec.id`): names its directory and volumes.
     id: &'a str,
+    labels: LabelsRef<'a>,
     vm_config: VmConfigRef<'a>,
     /// What the ingress routes to the VM (`VmSpec.routes`).
     routes: Vec<RouteRef<'a>>,
-}
-
-/// One ingress route of the spec, borrowed from the message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RouteRef<'a> {
-    host: &'a str,
-    service: &'a str,
-    port: u16,
-}
-
-impl<'a> RouteRef<'a> {
-    #[must_use]
-    pub fn host(&self) -> &'a str {
-        self.host
-    }
-
-    #[must_use]
-    pub fn service(&self) -> &'a str {
-        self.service
-    }
-
-    #[must_use]
-    pub fn port(&self) -> u16 {
-        self.port
-    }
 }
 
 impl<'a> CreateVmSpecRef<'a> {
@@ -401,16 +337,36 @@ impl<'a> CreateVmSpecRef<'a> {
         self.vm_config
     }
 
-    pub fn kernel(&self) -> &str {
+    pub fn kernel(&self) -> &'a str {
         self.vm_config.payload.kernel
     }
 
-    pub fn initramfs(&self) -> &str {
+    pub fn initramfs(&self) -> &'a str {
         self.vm_config.payload.initramfs
+    }
+
+    /// The store path of the system the cmdline's `init=` boots
+    /// (`/nix/store/<hash>-nixos-system-…`, without `/init`).
+    fn system_path(&self) -> Option<&str> {
+        let init = self
+            .vm_config
+            .payload
+            .cmdline
+            .split_whitespace()
+            .find_map(|token| token.strip_prefix("init="))?;
+        let name = init.strip_prefix("/nix/store/")?;
+        let end = name
+            .find('/')
+            .map_or(init.len(), |at| at + "/nix/store/".len());
+        Some(&init[..end])
     }
 
     pub fn id(&self) -> &'a str {
         self.id
+    }
+
+    pub fn labels(&self) -> LabelsRef<'a> {
+        self.labels
     }
 
     pub fn disks(&self) -> &[DiskConfigRef<'a>] {
@@ -422,6 +378,22 @@ impl<'a> CreateVmSpecRef<'a> {
     }
 }
 
+impl<'a> Spec<'a> for CreateVmSpecRef<'a> {
+    fn volumes(&self) -> Vec<(&'a str, &'a str)> {
+        self.vm_config
+            .disks
+            .iter()
+            .map(|disk| (disk.serial, disk.mount))
+            .collect()
+    }
+
+    fn store_paths(&self) -> Vec<&str> {
+        let mut paths = vec![self.kernel(), self.initramfs()];
+        paths.extend(self.system_path());
+        paths
+    }
+}
+
 impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp::vm_config::Owned>>
     for CreateVmSpecRef<'a>
 {
@@ -430,70 +402,29 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
     fn try_from(
         reader: commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp::vm_config::Owned>,
     ) -> Result<Self, Self::Error> {
-        let id = reader.get_id()?.to_str()?;
+        let id = require_non_empty(reader.get_id()?.to_str()?, "id")?;
+        let labels = LabelsRef::read(reader.get_labels()?)?;
+        if !labels.is_key(id) {
+            return Err(capnp::Error::failed(format!(
+                "spec id {id:?} is not <vm>.<environment>.<project> of its labels"
+            )));
+        }
         let mut routes = Vec::new();
         for route in reader.get_routes()? {
-            routes.push(RouteRef {
-                host: require_non_empty(route.get_host()?.to_str()?, "routes.host")?,
-                service: require_non_empty(route.get_service()?.to_str()?, "routes.service")?,
-                port: route.get_port(),
-            });
+            routes.push(RouteRef::read(route)?);
         }
         let reader = reader.get_spec()?;
         let cpus = reader.get_cpus()?;
         let memory = reader.get_memory()?;
         let payload = reader.get_payload()?;
-
         let disks_reader = reader.get_disks()?;
-        if disks_reader.is_empty() {
-            return Err(capnp::Error::failed(
-                "vm config must contain at least one disk".to_string(),
-            ));
-        }
-        let mut disks: Vec<DiskConfigRef<'_>> = Vec::with_capacity(disks_reader.len() as usize);
+        let mut disks = Vec::with_capacity(disks_reader.len() as usize);
         for disk in disks_reader {
             disks.push(read_disk(disk)?);
         }
-        if disks.iter().filter(|d| d.role == DiskRole::Root).count() > 1 {
-            return Err(capnp::Error::failed(
-                "vm config has more than one root disk".to_string(),
-            ));
-        }
-
-        // NOTE: the capnp `NetConfig` still carries legacy `ip` / `mask` fields
-        // for schema backward-compatibility, but we deliberately do not read
-        // them here. The worker assigns the guest IP via the
-        // `procurator.ip=`/`procurator.gw=`/`procurator.pfx=` cmdline tokens
-        // (see `factory::append_runtime_tokens`). The TAP itself must not
-        // carry an L3 address because it is enslaved to the host bridge.
-        let net = match reader.get_net() {
-            Ok(net_reader) if net_reader.is_empty().not() => {
-                let mut nets = Vec::with_capacity(net_reader.len() as usize);
-                for net_cfg in net_reader {
-                    nets.push(NetConfigRef {
-                        tap: require_non_empty(net_cfg.get_tap()?.to_str()?, "net.tap")?,
-                        mac: require_non_empty(net_cfg.get_mac()?.to_str()?, "net.mac")?,
-                    });
-                }
-                Some(nets)
-            }
-            _ => None,
-        };
-
-        let console_reader = reader.get_console()?;
-        let console = ConsoleConfigRef {
-            mode: require_non_empty(console_reader.get_mode()?.to_str()?, "console.mode")?,
-            file: non_empty(console_reader.get_file()?.to_str()?),
-        };
-
-        let serial_reader = reader.get_serial()?;
-        let serial = ConsoleConfigRef {
-            mode: require_non_empty(serial_reader.get_mode()?.to_str()?, "serial.mode")?,
-            file: non_empty(serial_reader.get_file()?.to_str()?),
-        };
-
         Ok(Self {
             id,
+            labels,
             routes,
             vm_config: VmConfigRef {
                 cpus: CpusConfigRef {
@@ -502,13 +433,12 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
                 },
                 memory: MemoryConfigRef {
                     size: memory.get_size(),
+                    shared: true,
+                    hotplug_method: None,
+                    hotplug_size: None,
                 },
                 payload: PayloadConfigRef {
                     kernel: require_non_empty(payload.get_kernel()?.to_str()?, "payload.kernel")?,
-                    // Base cmdline from the capnp message (produced by the
-                    // flake's `artifacts` derivation). The worker appends
-                    // runtime tokens and overwrites this field before POSTing
-                    // to Cloud Hypervisor.
                     cmdline: require_non_empty(
                         payload.get_cmdline()?.to_str()?,
                         "payload.cmdline",
@@ -520,9 +450,16 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
                     )?,
                 },
                 disks,
-                net,
-                console,
-                serial,
+                net: None,
+                fs: Vec::new(),
+                console: ConsoleConfigRef {
+                    mode: "Off",
+                    file: None,
+                },
+                serial: ConsoleConfigRef {
+                    mode: "Off",
+                    file: None,
+                },
                 vsock: None,
             },
         })
@@ -532,14 +469,12 @@ impl<'a> TryFrom<commands::common_capnp::vm_spec::Reader<'a, commands::ch_capnp:
 #[cfg(test)]
 mod tests {
     use super::{
-        ConsoleConfigRef, CpusConfigRef, CreateVmSpecRef, DiskConfigRef, DiskRole, MemoryConfigRef,
-        NetConfigRef, PayloadConfigRef, RAW_IMAGE, VmConfigRef,
+        Ceiling, ConsoleConfigRef, CpusConfigRef, CreateVmSpecRef, MemoryConfigRef, NetConfigRef,
+        PayloadConfigRef, Runtime, VmConfigRef,
     };
+    use std::net::Ipv4Addr;
 
-    fn make_vm_config<'a>(
-        disk_path: &'a str,
-        net: Option<Vec<NetConfigRef<'a>>>,
-    ) -> VmConfigRef<'a> {
+    fn make_vm_config<'a>() -> VmConfigRef<'a> {
         VmConfigRef {
             cpus: CpusConfigRef {
                 boot_vcpus: 2,
@@ -547,21 +482,18 @@ mod tests {
             },
             memory: MemoryConfigRef {
                 size: 512 * 1024 * 1024,
+                shared: true,
+                hotplug_method: None,
+                hotplug_size: None,
             },
             payload: PayloadConfigRef {
                 kernel: "/path/to/kernel",
-                cmdline: "console=ttyS0 root=/dev/vda init=/nix/store/fake/init".to_string(),
+                cmdline: "console=ttyS0 init=/nix/store/fake/init".to_string(),
                 initramfs: "/path/to/initramfs",
             },
-            disks: vec![DiskConfigRef {
-                path: disk_path,
-                image_type: Some(RAW_IMAGE),
-                readonly: false,
-                serial: None,
-                role: DiskRole::Root,
-                size_mib: 0,
-            }],
-            net,
+            disks: Vec::new(),
+            net: None,
+            fs: Vec::new(),
             console: ConsoleConfigRef {
                 mode: "Pty",
                 file: None,
@@ -574,27 +506,33 @@ mod tests {
         }
     }
 
-    #[test]
-    fn finalize_for_runtime_overrides_disk_serial_console_and_enables_net() {
-        use std::net::Ipv4Addr;
-        let config = make_vm_config("/original/disk.raw", None);
-
-        let disk_paths = [String::from("/runtime/overlay.qcow2")];
-
-        let finalized = config.finalize_for_runtime(
-            Ipv4Addr::new(10, 0, 0, 2),
+    fn finalize(config: VmConfigRef<'_>, ip: Ipv4Addr) -> VmConfigRef<'_> {
+        config.finalize_for_runtime(Runtime::new(
+            ip,
             Ipv4Addr::new(10, 0, 0, 1),
             Ipv4Addr::new(255, 0, 0, 0),
-            &disk_paths,
+            &[],
             "/var/log/serial.log",
             "/runtime/vsock.sock",
+            "/runtime/fs.sock",
             NetConfigRef::new("tap0", "02:00:00:00:00:01"),
-        );
+            Ceiling::new(4, 2048),
+        ))
+    }
 
-        assert_eq!(finalized.disks.len(), 1);
-        assert_eq!(finalized.disks[0].path, "/runtime/overlay.qcow2");
+    #[test]
+    fn finalize_for_runtime_sets_store_hotplug_serial_console_and_net() {
+        let finalized = finalize(make_vm_config(), Ipv4Addr::new(10, 0, 0, 2));
+
         assert_eq!(finalized.cpus.boot_vcpus, 2);
-        assert_eq!(finalized.cpus.max_vcpus, 2);
+        assert_eq!(finalized.cpus.max_vcpus, 4);
+        assert!(finalized.memory.shared);
+        assert_eq!(finalized.memory.hotplug_size, Some(1536 * 1024 * 1024));
+        assert_eq!(finalized.fs.len(), 1);
+        assert_eq!(
+            (finalized.fs[0].tag, finalized.fs[0].socket),
+            ("store", "/runtime/fs.sock")
+        );
 
         let vsock = finalized.vsock.as_ref().expect("vsock is set at runtime");
         assert_eq!((vsock.cid, vsock.socket), (3, "/runtime/vsock.sock"));
@@ -605,12 +543,8 @@ mod tests {
 
         assert_eq!(finalized.console.mode, "Off");
         assert!(finalized.console.file.is_none());
-
         assert_eq!(finalized.serial.mode, "File");
         assert_eq!(finalized.serial.file, Some("/var/log/serial.log"));
-
-        // Cmdline now carries the procurator.* tokens too — the network
-        // contract is part of `finalize_for_runtime`.
         assert!(
             finalized
                 .payload
@@ -625,35 +559,38 @@ mod tests {
 
         let mut builder = Builder::new_default();
         {
-            let vm_spec =
+            let mut vm_spec =
                 builder.init_root::<commands::common_capnp::vm_spec::Builder<
                     '_,
                     commands::ch_capnp::vm_config::Owned,
                 >>();
+            vm_spec.set_id("web.dev.shop");
+            let mut labels = vm_spec.reborrow().init_labels();
+            labels.set_project("shop");
+            labels.set_environment("dev");
+            labels.set_vm("web");
+            let mut service = vm_spec.reborrow().init_services(1).get(0);
+            service.set_name("web");
+            service.set_package("/nix/store/aaaa-web");
+            service
+                .reborrow()
+                .init_command(1)
+                .set(0, "/nix/store/aaaa-web/bin/web");
             let mut spec = vm_spec.init_spec();
 
             let mut cpus = spec.reborrow().init_cpus();
             cpus.set_boot_vcpus(4);
             cpus.set_max_vcpus(4);
-
-            let mut memory = spec.reborrow().init_memory();
-            memory.set_size(1024 * 1024 * 1024);
-
+            spec.reborrow().init_memory().set_size(1024 * 1024 * 1024);
             let mut payload = spec.reborrow().init_payload();
             payload.set_kernel("/boot/vmlinux");
-            payload.set_cmdline("console=ttyS0 root=/dev/vda init=/nix/store/fake/init");
+            payload.set_cmdline("console=ttyS0 init=/nix/store/fake/init");
             payload.set_initramfs("/boot/initramfs.img");
-
-            let mut disks = spec.reborrow().init_disks(1);
-            disks.reborrow().get(0).set_path("/images/rootfs.raw");
-
-            let mut console = spec.reborrow().init_console();
-            console.set_mode("Off");
-            console.set_file("");
-
-            let mut serial = spec.reborrow().init_serial();
-            serial.set_mode("Tty");
-            serial.set_file("");
+            let mut disk = spec.reborrow().init_disks(1).get(0);
+            disk.set_role("volume");
+            disk.set_serial("data");
+            disk.set_size_mi_b(64);
+            disk.set_mount("/var/lib/web");
         }
 
         let reader = builder
@@ -664,25 +601,25 @@ mod tests {
 
         assert_eq!(spec.kernel(), "/boot/vmlinux");
         assert_eq!(spec.initramfs(), "/boot/initramfs.img");
-        assert_eq!(spec.disks()[0].source(), "/images/rootfs.raw");
-        assert_eq!(spec.disks()[0].role(), DiskRole::Root);
+        assert_eq!(spec.system_path(), Some("/nix/store/fake"));
+        assert_eq!(spec.labels().key(), "web.dev.shop");
+        assert_eq!(
+            (spec.disks()[0].serial(), spec.disks()[0].size_mib()),
+            ("data", 64)
+        );
 
         let vm = spec.vm_config();
         assert_eq!(vm.cpus.boot_vcpus, 4);
-        assert_eq!(vm.cpus.max_vcpus, 4);
         assert_eq!(vm.memory.size, 1024 * 1024 * 1024);
-        // `cmdline` is the base cmdline read from capnp; the worker appends
-        // runtime tokens via `apply_runtime_network` before POSTing to CH.
         assert_eq!(
             vm.payload.cmdline,
-            "console=ttyS0 root=/dev/vda init=/nix/store/fake/init"
+            "console=ttyS0 init=/nix/store/fake/init"
         );
         assert!(vm.net.is_none());
     }
 
     #[test]
     fn netmask_to_prefix_common_masks() {
-        use std::net::Ipv4Addr;
         assert_eq!(super::netmask_to_prefix(Ipv4Addr::BROADCAST), 32);
         assert_eq!(super::netmask_to_prefix(Ipv4Addr::new(255, 255, 0, 0)), 16);
         assert_eq!(
@@ -692,92 +629,19 @@ mod tests {
         assert_eq!(super::netmask_to_prefix(Ipv4Addr::UNSPECIFIED), 0);
     }
 
-    #[test]
-    fn finalize_preserves_base_cmdline_and_appends_procurator() {
-        use std::net::Ipv4Addr;
-        let base = "console=ttyS0 root=/dev/vda rw init=/nix/store/abcd-nixos-system/init";
-        let mut config = make_vm_config("/disk.raw", None);
-        config.payload.cmdline = base.to_string();
-
-        let disk_paths = [String::from("/runtime/disk.img")];
-
-        let finalized = config.finalize_for_runtime(
-            Ipv4Addr::new(10, 0, 0, 2),
-            Ipv4Addr::new(10, 0, 0, 1),
-            Ipv4Addr::new(255, 0, 0, 0),
-            &disk_paths,
-            "/runtime/serial.log",
-            "/runtime/vsock.sock",
-            NetConfigRef::new("tap0", "02:00:00:00:00:01"),
-        );
-
-        let out = &finalized.payload.cmdline;
-        // Base is preserved verbatim (Nix owns what goes in it); runtime
-        // tokens are appended at the end.
-        assert!(out.starts_with(base));
-        // Three independent tokens — must match the contract enforced by
-        // the in-image `procurator-netcfg` unit.
-        assert!(out.contains(" procurator.ip=10.0.0.2 "));
-        assert!(out.contains(" procurator.gw=10.0.0.1 "));
-        assert!(out.ends_with(" procurator.pfx=8"));
-        // No stock `ip=` token (we use `procurator.ip=` instead).
-        assert!(!out.split_whitespace().any(|t: &str| t.starts_with("ip=")));
-    }
-
-    /// Regression guard for the bug we hit on 2026-04-20: emitting
-    /// `procurator.ip=<ip>/<pfx>` (CIDR) instead of three independent
-    /// tokens makes the in-image `procurator-netcfg` unit fail because it
-    /// looks for `procurator.pfx=` separately. The VM then comes up with
-    /// no IP and the worker reports `status=running` while ARP fails on
-    /// the bridge — a particularly confusing failure mode.
-    ///
-    /// Locking the exact shape of the produced cmdline keeps the worker
-    /// in lock-step with the Nix-side contract in `nix/lib/vm/base.nix`.
+    /// Regression guard (2026-04-20): a CIDR `procurator.ip=<ip>/<pfx>`
+    /// makes the in-image `procurator-netcfg` unit fail, since it reads
+    /// `procurator.pfx=` separately, and the VM comes up without an IP.
     #[test]
     fn finalize_emits_three_separate_tokens_no_cidr() {
-        use std::net::Ipv4Addr;
-        let mut config = make_vm_config("/disk.raw", None);
+        let mut config = make_vm_config();
         config.payload.cmdline = "BASE".to_string();
 
-        let disk_paths = [String::from("/runtime/disk.img")];
+        let finalized = finalize(config, Ipv4Addr::new(10, 0, 0, 11));
 
-        let finalized = config.finalize_for_runtime(
-            Ipv4Addr::new(10, 0, 0, 11),
-            Ipv4Addr::new(10, 0, 0, 1),
-            Ipv4Addr::new(255, 0, 0, 0),
-            &disk_paths,
-            "/runtime/serial.log",
-            "/runtime/vsock.sock",
-            NetConfigRef::new("tap0", "02:00:00:00:00:01"),
-        );
-
-        let out = &finalized.payload.cmdline;
-
-        // Expected exact shape — matches the dev launcher in
-        // `examples/python-workload/flake.nix` byte-for-byte after the
-        // base cmdline.
         assert_eq!(
-            out,
+            finalized.payload.cmdline,
             "BASE procurator.ip=10.0.0.11 procurator.gw=10.0.0.1 procurator.pfx=8"
         );
-
-        // The IP token must NOT include a `/<prefix>` suffix.
-        let ip_token = out
-            .split_whitespace()
-            .find(|t| t.starts_with("procurator.ip="))
-            .expect("procurator.ip token must be present");
-        assert!(
-            !ip_token.contains('/'),
-            "procurator.ip must not be CIDR; got {ip_token:?}"
-        );
-
-        // All three tokens must be present and parseable independently.
-        let tokens: std::collections::HashMap<&str, &str> = out
-            .split_whitespace()
-            .filter_map(|t| t.split_once('='))
-            .collect();
-        assert_eq!(tokens.get("procurator.ip"), Some(&"10.0.0.11"));
-        assert_eq!(tokens.get("procurator.gw"), Some(&"10.0.0.1"));
-        assert_eq!(tokens.get("procurator.pfx"), Some(&"8"));
     }
 }

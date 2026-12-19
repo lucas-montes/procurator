@@ -38,8 +38,9 @@ flake output procuratorDeployment: a schema 3 file (deployment-schema.md);
   (control_plane/src/deployments/, ../control-plane/node-state.md);
   placement = static { worker }
 → the reconciler calls each planned step on the worker's session
-  (control_plane/src/reconcile/); workers run nothing until the worker
-  executor (T13); `pcr-test worker create` boots a VM on a worker by hand
+  (control_plane/src/reconcile/); the worker's executor applies it
+  (worker/src/executor.rs); `pcr-test worker apply` sends a worker the
+  createVm commands of a deployment file by hand
 ```
 
 The control plane knows only VMs pinned to workers: no services, relations,

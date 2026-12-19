@@ -1,5 +1,4 @@
 use std::net::SocketAddr;
-use tokio::sync::mpsc::Sender;
 
 use capnp::message::ReaderOptions;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
@@ -7,31 +6,40 @@ use futures::AsyncReadExt;
 use tracing::{debug, error, info, instrument, warn};
 
 use super::{
+    executor::{Executor, Outcome},
     msglog::logged,
-    vmm::{Command, Factory, Handle, Reader, Registry},
+    vmm::{Factory, Handle, Reader, Registry},
 };
 
-#[derive(Clone)]
 pub struct Server<F: Factory> {
     state: Registry<F, Reader>,
-    factory: F,
-    tx: Sender<Command<F>>,
+    executor: Executor<F>,
     listen_addr: SocketAddr,
     /// Remote address of the connection this bootstrap capability serves.
     peer: Option<SocketAddr>,
 }
 
+impl<F: Factory> Clone for Server<F> {
+    fn clone(&self) -> Self {
+        Self {
+            state: self.state.clone(),
+            executor: self.executor.clone(),
+            listen_addr: self.listen_addr,
+            peer: self.peer,
+        }
+    }
+}
+
 impl<F: Factory> Server<F> {
-    pub fn new(
-        state: Registry<F, Reader>,
-        factory: F,
-        tx: Sender<Command<F>>,
-        listen_addr: SocketAddr,
-    ) -> Self {
+    #[must_use]
+    pub fn executor(&self) -> &Executor<F> {
+        &self.executor
+    }
+
+    pub fn new(state: Registry<F, Reader>, executor: Executor<F>, listen_addr: SocketAddr) -> Self {
         Self {
             state,
-            factory,
-            tx,
+            executor,
             listen_addr,
             peer: None,
         }
@@ -78,104 +86,6 @@ impl<F: Factory> Server<F> {
 }
 
 impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Server<F> {
-    fn create_vm(
-        &mut self,
-        request: commands::worker_capnp::worker::CreateVmParams<F::BackendConfig>,
-        mut response: commands::worker_capnp::worker::CreateVmResults<F::BackendConfig>,
-    ) -> capnp::capability::Promise<(), capnp::Error> {
-        let factory = self.factory.clone();
-        let tx = self.tx.clone();
-
-        logged("createVm", self.peer, async move {
-            debug!("Received create_vm RPC request");
-
-            let vm_spec = request
-                .get()
-                .and_then(commands::worker_capnp::worker::create_vm_params::Reader::get_spec)
-                .inspect_err(|err| {
-                    error!(
-                        ?err,
-                        "Invalid create_vm RPC payload: missing or unreadable spec"
-                    );
-                })?;
-
-            debug!("create_vm RPC payload parsed; converting backend VmSpec");
-            let create_spec = vm_spec.try_into().inspect_err(|err| {
-                error!(
-                    ?err,
-                    "Failed converting create_vm payload to backend CreateVmSpec"
-                );
-            })?;
-
-            let msg = factory.create_vm(create_spec).await.inspect_err(|err| {
-                error!(?err, "Factory failed to create VM command from spec");
-            })?;
-
-            let id = msg.id().to_string();
-
-            debug!(id, "VM creation command created successfully");
-            response.get().set_id(&id);
-
-            // TODO: this could be an issue, and maybe we need a better way to handle the fact that sending a message with the process could fail
-            // The current idea is to prepare, create and spawn the vm here.
-            // Do we want to retry ourself or we let the user handle the retries?
-            if tx.send(Command::Create(msg)).await.is_err() {
-                error!(
-                    vm_id = id,
-                    "Failed to enqueue VM create command to supervisor"
-                );
-                return Err(capnp::Error::failed(
-                    "Failed to send create command to node".into(),
-                ));
-            }
-
-            info!(vm_id = id, "create_vm RPC handled successfully");
-            Ok(())
-        })
-    }
-
-    fn delete_vm(
-        &mut self,
-        request: commands::worker_capnp::worker::DeleteVmParams<F::BackendConfig>,
-        _: commands::worker_capnp::worker::DeleteVmResults<F::BackendConfig>,
-    ) -> capnp::capability::Promise<(), capnp::Error> {
-        let tx = self.tx.clone();
-        let state = self.state.clone();
-
-        logged("deleteVm", self.peer, async move {
-            debug!("Received delete_vm RPC request");
-            let vm_id = request
-                .get()
-                .and_then(commands::worker_capnp::worker::delete_vm_params::Reader::get_id)
-                .inspect_err(|err| {
-                    error!(?err, "Invalid delete_vm RPC payload: missing id");
-                })?;
-
-            let vm_id = vm_id.to_string().map_err(|err| {
-                error!(?err, "Invalid delete_vm id: non-UTF8 text");
-                capnp::Error::failed(format!("invalid vm id utf8: {err}"))
-            })?;
-
-            debug!(vm_id = %vm_id, "delete_vm request parsed");
-            if !state.exists(&vm_id).await {
-                warn!(vm_id = %vm_id, "delete_vm requested unknown VM id");
-                return Err(capnp::Error::failed(format!(
-                    "VM with id {vm_id} doesn't exists"
-                )));
-            }
-            // TODO: or we could save it in the sqlite database instead of sending a message
-            if tx.send(Command::Delete(vm_id)).await.is_err() {
-                error!("Failed to enqueue VM delete command to supervisor");
-                return Err(capnp::Error::failed(
-                    "Failed to send delete command to node".into(),
-                ));
-            }
-
-            info!("delete_vm RPC handled successfully");
-            Ok(())
-        })
-    }
-
     fn list_vms(
         &mut self,
         _: commands::worker_capnp::worker::ListVmsParams<F::BackendConfig>,
@@ -330,22 +240,30 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         })
     }
 
-    /// Schema 3 commands run from T13; until then each answers failed.
+    /// Runs one command (`crate::executor`).
     fn execute(
         &mut self,
-        _: commands::worker_capnp::worker::ExecuteParams<F::BackendConfig>,
+        request: commands::worker_capnp::worker::ExecuteParams<F::BackendConfig>,
         mut response: commands::worker_capnp::worker::ExecuteResults<F::BackendConfig>,
     ) -> capnp::capability::Promise<(), capnp::Error> {
+        let executor = self.executor.clone();
         logged("execute", self.peer, async move {
-            response
-                .get()
-                .init_result()
-                .set_failed("not implemented: commands run from T13");
+            let command = request.get()?.get_command()?;
+            let outcome = executor.execute(command).await;
+            let mut result = response.get().init_result();
+            match outcome {
+                Outcome::Applied => result.set_applied(()),
+                Outcome::Busy => result.set_busy(()),
+                Outcome::Failed(error) => {
+                    warn!(%error, "command failed");
+                    result.set_failed(&error);
+                }
+            }
             Ok(())
         })
     }
 
-    /// Each VM by id and IP; tap, MAC and bridge come with T13.
+    /// Each VM's network identity.
     fn inventory(
         &mut self,
         _: commands::worker_capnp::worker::InventoryParams<F::BackendConfig>,
@@ -355,15 +273,21 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         logged("inventory", self.peer, async move {
             let data = state.get().await;
             let mut inventory = response.get().init_inventory();
-            inventory.set_version(super::session::inventory_version(
-                data.iter().map(|(id, handle)| (id.as_str(), handle.ip())),
-            ));
+            inventory.set_version(super::session::inventory_version(data.iter()));
             let count = u32::try_from(data.len()).unwrap_or(u32::MAX);
             let mut vms = inventory.init_vms(count);
             for (index, (id, handle)) in (0..).zip(data.iter()) {
                 let mut vm = vms.reborrow().get(index);
                 vm.set_id(id.as_str());
                 vm.set_ip(handle.ip());
+                if let Some(labels) = handle.labels() {
+                    super::session::write_labels(labels, vm.reborrow().init_labels());
+                }
+                if let Some(network) = handle.network() {
+                    vm.set_tap(network.tap());
+                    vm.set_mac(network.mac());
+                    vm.set_bridge(network.bridge());
+                }
             }
             Ok(())
         })

@@ -1359,22 +1359,6 @@ mod tests {
             capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
         }
 
-        fn create_vm(
-            &mut self,
-            _: commands::worker_capnp::worker::CreateVmParams<capnp::any_pointer::Owned>,
-            _: commands::worker_capnp::worker::CreateVmResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
-        fn delete_vm(
-            &mut self,
-            _: commands::worker_capnp::worker::DeleteVmParams<capnp::any_pointer::Owned>,
-            _: commands::worker_capnp::worker::DeleteVmResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
         fn pause_vm(
             &mut self,
             _: commands::worker_capnp::worker::PauseVmParams<capnp::any_pointer::Owned>,
@@ -1587,12 +1571,5 @@ mod tests {
             )
             .expect("root");
         assert_eq!(root.get_id().expect("id").to_str().expect("text"), "");
-        assert_eq!(
-            root.get_target_worker()
-                .expect("target")
-                .to_str()
-                .expect("text"),
-            ""
-        );
     }
 }

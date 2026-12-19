@@ -1,15 +1,20 @@
 # Worker runtime
 
 What a worker runs and how it talks to the control plane. Code:
-`worker/src/lib.rs` (task wiring), `heartbeat.rs`, `session.rs`,
-`server.rs`, `vmm/supervisor.rs`, `ch/`, `guest/`; config in
-`worker/src/config.rs`. Decision: `../decisions/deployment-pipeline.md` P2, P8.
+`worker/src/lib.rs` (task wiring), `executor.rs`, `applied.rs`,
+`heartbeat.rs`, `session.rs`, `server.rs`, `spec.rs`, `vmm/`, `ch/`,
+`guest/`; config in `worker/src/config.rs`. Decision:
+`../decisions/deployment-pipeline.md` P2, P8.
 
 ## Tasks (`lib.rs` `run`)
 
 RPC server (`server.rs`), TLS proxy, ingress, VM supervisor, heartbeat loop
-and state lines, on one Tokio runtime; RPC and heartbeat run on a
+and state lines, on one Tokio runtime; RPC, executor and heartbeat run on a
 `LocalSet` (capability clients are thread-local).
+
+- **Startup:** creates `state_dir`, frees every IP lease of the last run
+  (its VMs ran in the worker's cgroup and are gone), then
+  `run_heartbeat_loop` first restores the applied VMs (below), then dials.
 
 ## Connection to the control plane (`heartbeat.rs`, `session.rs`)
 
@@ -19,58 +24,118 @@ and state lines, on one Tokio runtime; RPC and heartbeat run on a
   capped exponential backoff (30 s). A refusal (`Rejected`) backs off in
   place; errors never escape the loop.
 - **`register`:** the worker's id, host capacity (CPUs, memory MiB), the
-  hotplug ceiling (0 until T13 reads it from config), and the worker's own
-  `Worker` server as a capability. A refusal is logged and heartbeats go on.
-- **`heartbeat`:** each VM by id and state (`running`/`failed` from
-  `Handle::health`), sorted by id, without labels or units (they come with
-  schema 3 specs, T13), and `inventoryVersion`: an order-independent hash of
-  the VMs' ids and IPs (`session::inventory_version`).
+  hotplug ceiling (`vmm.hotplug_cpus`, `vmm.hotplug_memory_mib`), and the
+  worker's own `Worker` server as a capability.
+- **`heartbeat`:** each VM by key, with its labels, its state
+  (`running`/`failed` from `Handle::health`) and each service unit its
+  guest's systemd has loaded (`active` for active/activating/reloading,
+  `failed`, else `inactive`; read over vsock each beat, none while the
+  guest is unreachable), sorted by key, and `inventoryVersion`: an
+  order-independent hash of each VM's key, IP, TAP, MAC and bridge
+  (`session::inventory_version`).
 - **Served back on the capability** (`server.rs`), over the same connection:
+  - `execute(Command)`: the executor (below);
+  - `inventory()`: each VM's key, labels, IP, TAP, MAC and bridge, with the
+    same version;
   - `metrics(since)`: one sample taken now (no buffer until T14; `seq` and
     `next` are `since + 1`): host memory, load and CPUs; per VM `uptime`,
     cumulative `cpuMs`, RSS, network rx/tx, disk read/write bytes, each
-    service's last health result, and the proxy's counters per path;
-  - `inventory()`: each VM's id and IP, with the same version (tap, MAC and
-    bridge come with T13);
-  - `execute(Command)`: answers `failed` until T13.
-- **No desired state reaches the worker** until T09 (the reconciler calls
-  `execute`) and T13 (the worker runs it). VMs come from `pcr-test worker
-  create` on the worker's own RPC listener.
+    service's last health result, and the proxy's counters per path.
+- **The worker's own listener** (`rpc_listen_addr`, no auth, trusted
+  networks only) serves the same `Worker`, for `pcr-test worker …`.
 
-## Config (`worker/src/config.rs`)
+## Executor (`executor.rs`)
+
+- **Commands** (`execute`), each replying `applied`, `failed(error)` or
+  `busy`; all idempotent:
+  - `createVm(VmSpec)`: key `<vm>.<environment>.<project>` of its labels
+    (the spec's `id` must equal it). Already running with the same spec
+    (canonical bytes): `applied`; with another: `failed`. Otherwise: read
+    the services' secrets, `nix-store --realise` the missing store paths
+    (kernel, initrd, the system of `init=`, each service's package and
+    config), create the VM (factory), boot it (supervisor), wait up to 60 s
+    for the guest's `READY=1`, mount each volume, start each service. Any
+    failure after creation deletes the VM again.
+  - `deleteVm(labels)`: deletes it if it runs; forgets its applied spec;
+    volumes are kept.
+  - `resizeVm`: cloud-hypervisor `vm.resize` (vCPUs up to `max_vcpus`,
+    memory within the hotplug room).
+  - `startService`/`restartService`: the full service through the guest's
+    systemd; a start of a loaded unit restarts it.
+  - `reloadService`: the stored service with the new config; `SIGHUP`,
+    `SIGUSR1`, `SIGUSR2` signal the main process, empty restarts.
+  - `updateService`: replaces the service's ingress routes on the running
+    VM (`Handle::set_routes`); ports, health and metrics are stored only.
+  - `stopService`: stops the unit and drops its routes.
+- **One command per VM at a time:** a second one for the same key answers
+  `busy` (`Claims`).
+- **Secrets:** `secrets_file`, a TOML table `name = "value"`, read at each
+  command; a missing name fails the command. Services get them as systemd
+  credentials.
+- **Applied specs** (`applied.rs`): `<state_dir>/applied/<key>.spec`, the
+  canonical `VmSpec` of each applied VM, written through a temporary file.
+  Every applied command edits it (resize through `Factory::resize_spec`,
+  services and routes through `put_service`/`drop_service`/
+  `reload_service`/`update_service`). `restore` creates every stored VM
+  at startup, before registering; a VM that fails to restore is logged
+  (`vm_restore_failed`) and left to the control plane.
+
+## Config (`worker/src/config.rs`, defaults in `nix/modules/worker/config.nix`)
 
 - `worker_id: String` — required, blank rejected at startup (fail-fast).
 - `master_addr: SocketAddr` — required.
-- `heartbeat_interval_millis` — default 5000. The Nix config builder
-  (`nix/modules/worker/config.nix`) emits every key.
+- `heartbeat_interval_millis` — 5000.
+- `secrets_file` — optional.
+- `vmm`: `binary_path`, `virtiofsd_path`, `runtime_dir`, `state_dir`,
+  bridge and IP pool, `guest_log_bytes`, `hotplug_cpus` (8),
+  `hotplug_memory_mib` (16384).
 
 ## VM creation (`worker/src/ch/factory.rs`, `create_vm`)
 
-These are the steps in order. The 2026-11-30 bring-up through a QEMU worker hit each of these points:
+Every VM boots the base image (`nix/lib/baseImage.nix`) with the worker's
+`/nix/store` shared read-only.
 
-1. **Startup:** the worker creates `state_dir` (`worker/src/lib.rs`), because SQLite doesn't create the database's directory. Before, a manual run crashed with `unable to open database file`.
-2. **VM directory:** `<runtime_dir>/<vm_id>/` is guarded by `VmDirCleanup`, an RAII guard that removes it on any failure until `vm.create` succeeds.
-   - **Why:** each attempt copies the root disk (about 1.3 GB). Retries of a failing creation used to fill the disk.
-3. **Artifacts** (`LocalArtifactResolver`):
-   - **Missing paths:** a `/nix/store` path that's missing is substituted with `nix-store --realise <store path>`, from the host's substituters (for the QEMU dev workers: the monolith's cache, then cache.nixos.org). Covers the disk image, kernel and initrd. `verify` returns the substitution's result; before, it returned "missing" even after a successful fetch.
-   - **The disk copy:** the root disk is copied into the VM directory, then set to mode `0600`. The copy keeps the store's `0444`, and cloud-hypervisor runs as the worker user, not root, so a read-only copy fails at boot with `Permission denied`.
-   - **Disks by role (format 2, 2026-12-01):** `DiskConfig.role` in `ch.capnp`.
-     - `root` (or empty, format 1): copied as above.
-     - `store`: the release's store image, attached in place from `/nix/store`, read-only, substituted if missing.
-     - `volume`: `<state_dir>/volumes/<vm key>/<serial>.img`, sparse, created once at `sizeMiB` and kept across VM restarts; attached with virtio `serial`, which the guest mounts by.
-     - The VM key (`VmSpec.id`) and serial must be plain names, since they become paths. `ch/dtos.rs` `read_disk` checks the spec; `ch/factory.rs` `prepare_artifacts` prepares the disks.
-4. **Network:** tap, attached to the bridge, plus an IP lease from the pool.
-5. **API calls:** spawn cloud-hypervisor, then `vm.create`, then boot through the supervisor.
-   - **Disk `image_type`** is sent as `Raw`, the variant name the API takes (`RAW_IMAGE` in `ch/dtos.rs`). The control plane encodes `Raw` (`control_plane/src/embedded.rs` `DISK_TYPE`), and the worker maps `""` and `"raw"` to `Raw`.
-   - **Why:** cloud-hypervisor's API rejects `"raw"` (`unknown variant raw`). The `--disk image_type=raw` CLI flag is a different parser and is fine.
+1. **Checks:** the key is a plain name (it names directories); kernel,
+   initrd and system exist (the executor realised them).
+2. **VM directory** `<runtime_dir>/<key>/` (a leftover is removed first),
+   guarded by `VmDirCleanup` until `vm.create` succeeds: `ch-api.sock`,
+   `fs.sock`, `vsock.sock` (mode 0600: whoever opens it drives the guest's
+   systemd as root), `vsock.sock_1024` (journal), `vsock.sock_5001`
+   (ready), `serial.log`, `virtiofsd.log`.
+3. **Volumes:** `<state_dir>/volumes/<key>/<serial>.img`, sparse, created
+   once at `sizeMiB` and kept; attached with virtio `serial`. The guest
+   formats a fresh one ext4 and mounts it (`mount_volume`).
+4. **Processes:** a TAP on the bridge, `virtiofsd --readonly
+   --sandbox=namespace --cache=always` on `/nix/store`, then
+   `cloud-hypervisor`; a failure removes the TAP.
+5. **Lease:** an IP from the pool, reused when the key already holds one.
+6. **`vm.create`** (`dtos.rs` `finalize_for_runtime`): the base cmdline plus
+   `procurator.ip=/gw=/pfx=`; volumes; net (TAP, MAC); `fs` tag `store`;
+   `max_vcpus` raised to the ceiling; memory `shared` with virtio-mem
+   `hotplug_size` up to the ceiling (128 MiB blocks); console off, serial
+   to the log; vsock cid 3.
+7. **Boot** through the supervisor, which keeps the handle in the registry.
 
-The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `path` and the user in `kvm` and `netdev` (declared by `vmm.nix`). State and runtime dirs are under its `StateDirectory`, `/var/lib/procurator-worker`.
+The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `path` and the user in `kvm` and `netdev` (declared by `vmm.nix`), with `CAP_NET_ADMIN` and `CAP_NET_RAW`. State and runtime dirs are under its `StateDirectory`, `/var/lib/procurator-worker`.
 
-## Failed VMs
+## Failed and deleted VMs
 
-- **Health:** `ch/handle.rs` `health` reads `/proc/<pid>/stat` of the VM's cloud-hypervisor. A process that is gone or a zombie means the VM failed.
-- **The supervisor** (`vmm/supervisor.rs` `check_health`, every health tick) logs change `vm_failed` with the reason and deletes the VM (cleanup, change `vm_deleted`). The volumes keep the data.
-- **Recreating it** is the control plane's job once its reconciler runs (T09); until then a failed VM stays gone.
+- **Health:** `ch/handle.rs` `health` reads `/proc/<pid>/stat` of the VM's
+  cloud-hypervisor and virtiofsd. A process that is gone or a zombie means
+  the VM failed.
+- **The supervisor** (`vmm/supervisor.rs` `check_health`, every health
+  tick) logs change `vm_failed` and deletes the VM (change `vm_deleted`).
+  The volumes and the applied spec are kept; the control plane creates it
+  again (missing in the next heartbeat).
+- **Delete is abrupt** (`vm.delete`, then the processes are killed): what
+  the guest has not flushed to a volume is lost.
+
+## Limits
+
+- TAPs of a worker that stopped without deleting its VMs are left on the
+  bridge.
+- `VmStatus.contentHash`/`drifted` (`listVms`) stay empty/false: drift is
+  the control plane's (ledger and heartbeat).
 
 ## Guest channel: logs and health checks
 
@@ -91,6 +156,10 @@ The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `pa
   refusal mapping, and the redial loop without a control plane.
 - `session.rs`: a real embedded control plane calls a registered worker
   back (`inventory`, `metrics`, `execute`) through `getWorker`.
+- `ch/factory.rs`: VM directory layout, volumes kept across runs, keys and
+  serials that are not plain names refused. `ch/dtos.rs`: the spec read
+  from capnp and the runtime settings (store share, hotplug, cmdline
+  tokens).
 
 ## See also
 

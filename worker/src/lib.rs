@@ -1,6 +1,8 @@
+mod applied;
 mod ch;
 mod config;
 mod database;
+mod executor;
 mod guest;
 mod heartbeat;
 mod ingress;
@@ -10,6 +12,7 @@ mod msglog;
 mod proxy;
 mod server;
 mod session;
+mod spec;
 mod vmm;
 
 #[cfg(test)]
@@ -51,8 +54,14 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let heartbeat_interval =
         std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
     let ingress = config.take_ingress();
+    let secrets = config.take_secrets_file();
     let (proxy, vmm, worker_id) = config.into_owned_parts();
+    let applied = applied::Applied::new(vmm.applied_dir());
     let factory = ch::Factory::new(vmm, db.clone());
+    if let Err(error) = factory.release_leases().await {
+        tracing::error!(%error, "cannot free the IP leases of the last run");
+        std::process::exit(1);
+    }
 
     run(
         rpc_listen_addr,
@@ -60,7 +69,7 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
         ingress,
         health_tick_millis,
         heartbeat::HeartbeatConfig::new(worker_id, master_addr, heartbeat_interval),
-        factory,
+        executor::Setup::new(factory, applied, secrets),
         db,
     )
     .await;
@@ -72,7 +81,7 @@ async fn run<F>(
     ingress: Option<config::IngressConfig>,
     health_tick_millis: std::num::NonZeroU64,
     heartbeat_config: heartbeat::HeartbeatConfig,
-    factory: F,
+    setup: executor::Setup<F>,
     db: database::Database,
 ) where
     F: Factory,
@@ -83,7 +92,8 @@ async fn run<F>(
 
     let (tx, rx) = mpsc::channel(100);
 
-    let server = Server::new(reader_registry.clone(), factory, tx, rpc_listen_addr);
+    let executor = setup.into_executor(reader_registry.clone(), tx);
+    let server = Server::new(reader_registry.clone(), executor, rpc_listen_addr);
     let supervisor = Supervisor::new(writer_registry, rx);
 
     let supervisor_task = task::spawn(supervisor.run(health_tick_millis));

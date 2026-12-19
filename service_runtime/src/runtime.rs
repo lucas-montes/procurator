@@ -303,6 +303,14 @@ pub trait ServiceRuntime {
     /// Every service this runtime started that is loaded now.
     fn units(&self) -> impl Future<Output = Result<Vec<UnitStatus>, RuntimeError>>;
 
+    /// Makes the volume with virtio `serial` available at `mount`: formats
+    /// it (ext4) when it holds no filesystem yet, then mounts it.
+    fn mount_volume(
+        &self,
+        serial: &str,
+        mount: &str,
+    ) -> impl Future<Output = Result<(), RuntimeError>>;
+
     /// systemd's accounting for service `name`.
     fn metrics(&self, name: &str) -> impl Future<Output = Result<UnitMetrics, RuntimeError>>;
 

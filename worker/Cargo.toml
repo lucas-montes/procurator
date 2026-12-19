@@ -13,7 +13,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 commands.workspace = true
-uuid.workspace = true
+service_runtime = { path = "../service_runtime" }
 sqlx.workspace = true
 
 # low-level netlink library used for attaching TAPs to bridges without spawning `ip`

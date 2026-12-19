@@ -17,9 +17,10 @@
   every interval. On each heartbeat the control plane calls back on that
   capability: `metrics` (counters, health, proxy counters) and, when the
   heartbeat's inventory version changed, `inventory` (IPs).
-- **Nothing delivers the desired state yet:** the worker pull loop is gone,
-  and the reconciler that calls `execute` on sessions is T09; the worker
-  runs `execute` from T13. VMs come only from `pcr-test worker create`.
+- **Desired state reaches workers as commands:** the reconciler calls
+  `execute` on each worker's session; the worker's executor applies them
+  (`worker/runtime.md`). `pcr-test worker apply` sends a worker the
+  `createVm` commands of a deployment file directly.
 - Inventory is Nix-declared on both sides (CP `settings.workers` list,
   worker `worker_id`); heartbeats add dynamic liveness. No persistence, no
   worker↔master auth (private net assumption).

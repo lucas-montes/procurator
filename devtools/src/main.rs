@@ -7,7 +7,6 @@ mod cp;
 mod error;
 mod output;
 mod rpc;
-mod spec;
 mod worker;
 
 use std::{net::SocketAddr, process::ExitCode};
