@@ -59,6 +59,7 @@ Quick navigation for AI sessions working on Procurator.
   - `ci_service/src/adapters/` - `sqlite.rs`, `memory.rs` (held to `store_contract.rs`), `nix/` (`NixBuilder`: nix-eval-jobs, nix build, internal-json, systems, requisites; `GitConfigSource`: procurator.nix), `webhook.rs` (`WebhookNotifier`, `HttpDeploy`), `notify.rs` (`Routed`), `secrets.rs`, `access.rs` (`OpenAccess`), `system.rs`, `http/` (incl. SSE)
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
   - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
+- `service_runtime/` - services as systemd units over D-Bus (plan T12; zbus, tokio). `ServiceRuntime` (`apply(UnitSpec, Action)`, `stop`, `status`, `units`, `metrics`, `subscribe`) and `Systemd` (`system()`, `session()`, `vsock(socket, port)`): transient `<name>.service` units in `procurator.slice` described `procurator: <name>`, `Restart=on-failure`, secrets via `SetCredential`; `${config}` → `<run>/procurator/<name>/config`, a link a transient oneshot swaps (`ln -sfn`). Files: `runtime.rs` (trait, types, `RuntimeError`), `systemd.rs`, `proxies.rs` (Manager, Unit, Service), `vsock.rs` (CONNECT handshake).
 - `deployment/` - The deployment file (schema 3, `specs/deployment-schema.md`). Used by the control plane to read `register` and `heartbeat`.
   - **API:**
     - `Model::parse(&json)` (strings borrowed from the input) → `Model`; `Model::diff(&new)` → `Changes`;

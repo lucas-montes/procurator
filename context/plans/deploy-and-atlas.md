@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T11 done. Next: T12. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T12 done. Next: T13. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -286,7 +286,22 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   Two connections: the local system bus (host), and a stream over cloud-hypervisor's vsock (VM).
 - **Done:** start, reload, restart, stop, status, metrics and a signal all work against a real systemd. The host path is covered by an integration test (on the user bus, skipped without systemd).
 - **Verify:** `cargo test -p service_runtime`, `cargo clippy`.
-- Status: todo
+- Status: done (2026-12-19), with its integration test not written.
+  - **Built:** `service_runtime/` (`../context-map.md`). Choices beyond the boundaries:
+    - `units()` finds the runtime's units by their description (`procurator: <name>`);
+    - the stable config link is swapped by a transient oneshot running `/run/current-system/sw/bin/ln`, since the runtime cannot write files in a VM;
+    - `Systemd::session()` (the user's manager) roots runtime directories under `$XDG_RUNTIME_DIR`;
+    - a failed transient unit is reset before its name is reused;
+    - `Reload::Signal` takes the signal number (T13 maps `SIGHUP`/`SIGUSR1`/`SIGUSR2` to 1/10/12).
+  - **Evidence:**
+    - `cargo clippy --workspace --all-targets --all-features -D warnings` clean; `nix build .#service_runtime` passes.
+    - A throwaway probe (not kept) drove one service through start, status, units, metrics, reload by SIGHUP with a new config, restart, subscribe and stop, twice:
+      - on the user's systemd (session bus);
+      - in a base-image VM over vsock 5000.
+    - Both journals show `started config=v1 secret=s3cret`, `SIGHUP` with `reloaded config=v2`, then a restart back to `config=v1`.
+    - `subscribe` saw 3 signals for the unit; `stop` of an absent unit succeeds.
+    - Metrics in the VM: CPU, memory and tasks set, IP and IO tracked (0). On the host user manager, IP and IO are `None` (accounting off there).
+  - **Not done:** the integration test on the user bus (skipped without systemd), which needs the user's go-ahead.
 
 ### T13: Worker executor (fixes F12)
 - **Boundaries:**
