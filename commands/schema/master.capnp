@@ -182,6 +182,20 @@ struct VmNode {
   services @6 :List(ServiceNode);
   # Connections it opened, each judged against what its services declare.
   flows @7 :List(FlowNode);
+  # Its share of its machine's month (plan T27); monthly < 0: not priced.
+  cost @8 :CostNode;
+}
+
+# What a month costs (plan T27), in `currency`: `fixed` (price, or purchase
+# over lifetime, plus extras) and `power` (average watts over a month at the
+# electricity price). For a VM, `share` of its machine's.
+struct CostNode {
+  monthly @0 :Float64 = -1;
+  fixed @1 :Float64;
+  power @2 :Float64;
+  watts @3 :Float32 = -1;      # the machine's average; < 0: unknown
+  share @4 :Float64;
+  currency @5 :Text;
 }
 
 # One observed flow and its verdict: `declared` (a call through the ingress
@@ -242,6 +256,7 @@ struct Machine {
   subnet @4 :Common.Subnet;
   vms @5 :List(Text);    # keys its last heartbeat reported
   hardware @6 :Common.Hardware;  # from its last inventory; empty until pulled
+  cost @7 :CostNode;             # monthly < 0: not priced
 }
 
 struct Drift {

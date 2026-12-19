@@ -22,6 +22,7 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
+use crate::cost::{CostConfig, PowerAverage};
 use crate::facts::FactRules;
 use crate::metrics::{Measured, Recorder, VmSample};
 use crate::reconcile::{Drift, Inputs, Note, Reconciler};
@@ -71,6 +72,10 @@ struct NodeState {
     facts: FactRules,
     /// The last round of device polls.
     devices: Vec<crate::devices::Device>,
+    /// Machine prices (`[cost]`); none: nothing is priced.
+    cost: Option<CostConfig>,
+    /// Each worker's average power since this node started.
+    power: HashMap<WorkerId, PowerAverage>,
 }
 
 /// One worker's last `register`, `heartbeat` and `inventory` messages
@@ -110,6 +115,8 @@ impl NodeState {
             scopes: BTreeMap::new(),
             facts: FactRules::default(),
             devices: Vec::new(),
+            cost: None,
+            power: HashMap::new(),
             reports: HashMap::new(),
             runtime: HashMap::new(),
         }
@@ -297,6 +304,10 @@ impl NodeState {
         let Some(newest) = newest else {
             return;
         };
+        self.power
+            .entry(worker.clone())
+            .or_default()
+            .add(newest.host().power_watts());
         if let Some(report) = self.reports.remove(worker) {
             let host = newest.host();
             let report = report.measured(newest.into_vms(), host, latest);
@@ -354,15 +365,20 @@ impl NodeState {
         let mut machines = Vec::with_capacity(ids.len());
         for id in &ids {
             let runtime = self.runtime.get(id);
-            machines.push(MachineInput::new(
-                id.as_str(),
-                runtime.is_some_and(|runtime| runtime.connected),
-                (
-                    runtime.and_then(|runtime| runtime.registration.as_deref()),
-                    runtime.and_then(|runtime| runtime.inventory.as_deref()),
-                ),
-                self.reports.get(id).map_or(&[], ObservedReport::vms),
-            ));
+            machines.push(
+                MachineInput::new(
+                    id.as_str(),
+                    runtime.is_some_and(|runtime| runtime.connected),
+                    (
+                        runtime.and_then(|runtime| runtime.registration.as_deref()),
+                        runtime.and_then(|runtime| runtime.inventory.as_deref()),
+                    ),
+                    self.reports.get(id).map_or(&[], ObservedReport::vms),
+                )
+                .with_cost(self.cost.as_ref().and_then(|cost| {
+                    cost.machine(id.as_str(), self.power.get(id).and_then(PowerAverage::mean))
+                })),
+            );
         }
         if let Some(drift) = drift {
             return topology::build(&scopes, &machines, (drift, &self.devices), &self.facts);
@@ -527,6 +543,13 @@ impl Node {
     #[must_use]
     pub fn with_facts(mut self, facts: FactRules) -> Self {
         self.state.facts = facts;
+        self
+    }
+
+    /// Prices machines and VMs in `getTopology`.
+    #[must_use]
+    pub fn with_cost(mut self, cost: Option<CostConfig>) -> Self {
+        self.state.cost = cost;
         self
     }
 

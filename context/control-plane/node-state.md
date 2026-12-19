@@ -130,6 +130,13 @@ With `[deployments]` set, the deployments are loaded once the node runs.
 - **Out:** the node keeps the last round (`NodeEvent::Devices`), and `getTopology` answers it as `devices` (`DeviceNode` with `Common.DevicePort`s). The history keeps each port per tier (`device_ports`, at the poll time), read by `getDeviceSeries(since)`.
 - **Readers:** devtools `cp devices`, `cp device-series`; the console draws a `device` card per device and a `wire` link to each machine either side names as its LLDP neighbour.
 
+## Cost (`cost.rs`, plan T27, D8)
+- **Config:** optional `[cost]`: `currency`, `electricity_per_kwh`, `machines = [{ id, monthly }]` or `[{ id, purchase, lifetime_months }]`, each with an optional `extras_monthly`. Checked at start (`CostConfig::check`): exactly one of the two forms, nothing negative, no zero lifetime; the process exits otherwise. Not reloaded.
+- **Machine month:** `fixed` (monthly, or purchase / lifetime, plus extras) + `power` (the average of every known `powerWatts` pulled since start × 730 h × the kWh price; 0 while unknown). The node keeps the average per worker (`PowerAverage`), so it restarts with the process.
+- **VM share:** ½ × its vCPUs / the machine's registered CPUs + ½ × its memory / the machine's registered memory. A machine fully reserved by its VMs is split exactly among them; unreserved capacity stays with the machine.
+- **Out:** `getTopology` gives `Machine.cost` and `VmNode.cost` (`CostNode`: monthly, fixed, power, watts, share, currency; `monthly < 0`: not priced, i.e. no price for the machine or no registered capacity).
+- **Readers:** devtools `cp cost` (machines, VMs, totals per project); the console's `cost` and `cost_monthly` facts, the card's cost row (one card: its split; several: the sum of priced ones) and the group summary's total over its VMs.
+
 ## See also
 
 - [../worker/runtime.md](../worker/runtime.md) — the worker's side: register, heartbeat, what it serves back

@@ -92,7 +92,7 @@ function overview(ctx, node) {
     node.load ? row("CPU time", `${Math.round(node.load.cpuMs / 1000)} s`, "observed") : null,
     node.load ? row("network", `${bytes(node.load.rx)} in · ${bytes(node.load.tx)} out`, "observed") : null,
     vms.length === 1 && vms[0].state === "running" && vms[0].load ? row("uptime", duration(vms[0].load.uptime_s), "observed") : null,
-    later("cost", "T27"))];
+    costRow(node.units))];
   if (vms.length) {
     const declared = vms[0].facts.filter((f) => f.source === "declared");
     out.push(section(vms.length === 1 ? "Declared" : `Declared (first of ${vms.length})`,
@@ -232,13 +232,15 @@ function group(ctx, name) {
       row("members", `${members.length} cards · ${members.reduce((a, n) => a + n.units.length, 0)} components`, "declared"),
       row("health", Object.entries(health).map(([k, v]) => `${v} ${k}`).join(", "), "observed", Boolean(health.failed || health.missing)),
       row("teams", teams.join(", ") || "—", "directory"),
-      later("cost", "T27"), later("data held", "T22")),
+      costRow(members.flatMap((n) => n.units.filter((u) => u.kind === "vm"))),
+      row("data held", [...new Set(members.flatMap((n) => n.units.flatMap((u) => (u.services ?? [])
+        .flatMap((s) => (s.facts ?? []).filter((f) => f.name === "data").flatMap((f) => f.value.split(", "))))))].join(", ") || "none declared", "declared")),
     section("Traffic across the boundary",
       row("in", `${inbound.length} links · ${sum(inbound)}`, "observed"),
       row("out", `${outbound.length} links · ${sum(outbound)}`, "observed"),
       row("inside", `${internal.length} links · ${sum(internal)}`, "observed"),
       row("worst latency", worstLatency ? `${worstLatency} ms max` : "no data yet", "observed"),
-      later("worst p95", "T23")),
+      row("worst p95", Math.max(0, ...inbound.concat(outbound, internal).map((e) => e.p95 ?? 0)) ? `${Math.max(...inbound.concat(outbound, internal).map((e) => e.p95 ?? 0))} ms` : "no data yet", "observed")),
     details ? section(details.kind === "machine" ? "Machine host" : "Project", details.facts.map((f) => row(f.key.replace("_", " "), f.value, f.source))) : null,
     section(`Members (${members.length})`, members.slice(0, 60).map((n) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "card", id: n.id }) }, n.name))),
     section(`Inbound (${inbound.length})`, list(inbound, "None")),
@@ -248,3 +250,24 @@ function group(ctx, name) {
 }
 
 const commands = () => el("p", { class: "ai-hint" }, "Commands come with console login (T31, T32). The atlas is read-only for now.");
+
+// What the units cost a month (T27): one unit's split, else the sum of the
+// priced ones ("—" when none is), per currency.
+function costRow(units) {
+  if (units.length === 1) {
+    const f = units[0].facts.find((x) => x.key === "cost");
+    return f ? row("cost", f.value, "computed") : null;
+  }
+  const totals = new Map();
+  let priced = 0;
+  for (const unit of units) {
+    const f = unit.facts.find((x) => x.key === "cost_monthly");
+    if (!f) continue;
+    const [amount, currency] = f.value.split(" ");
+    totals.set(currency, (totals.get(currency) ?? 0) + Number(amount));
+    priced += 1;
+  }
+  if (!priced) return row("cost", "—", "computed");
+  const sum = [...totals].map(([currency, amount]) => `${amount.toFixed(2)} ${currency}`).join(" + ");
+  return row("cost", `${sum}/month (${priced} of ${units.length} priced)`, "computed");
+}

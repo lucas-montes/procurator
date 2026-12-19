@@ -14,6 +14,7 @@ use std::{
 
 use serde::Deserialize;
 
+use super::cost::CostConfig;
 use super::deployments::DeploymentsConfig;
 use super::devices::DeviceEntry;
 use super::facts::{FactRules, FactRulesError};
@@ -85,6 +86,8 @@ pub struct Config {
     devices: Vec<DeviceEntry>,
     /// How often each device is polled.
     devices_poll_interval_millis: std::num::NonZeroU64,
+    /// Machine prices (`src/cost.rs`); none: nothing is priced.
+    cost: Option<CostConfig>,
 }
 
 impl Config {
@@ -112,6 +115,11 @@ impl Config {
     pub fn metrics(&self) -> Option<&MetricsConfig> {
         self.metrics.as_ref()
     }
+    #[must_use]
+    pub fn cost(&self) -> Option<&CostConfig> {
+        self.cost.as_ref()
+    }
+
     #[must_use]
     pub fn devices(&self) -> &[DeviceEntry] {
         &self.devices

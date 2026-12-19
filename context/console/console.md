@@ -89,7 +89,10 @@ Log convention:
   the last inventory (cpu, bios, each nic with its LLDP neighbour, each disk
   with SMART, power source) and the power now from worker status. Network
   devices (T26) get `device` cards (ports, model, state) and `wire` links
-  to the machines LLDP names.
+  to the machines LLDP names. Cost (T27): VM and
+  machine cards carry `cost` (the split) and `cost_monthly`; the card panel
+  shows one card's split or the sum of several, the group summary the sum
+  of its VMs, also its declared data classes and worst p95.
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and

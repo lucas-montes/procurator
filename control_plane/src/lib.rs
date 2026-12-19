@@ -5,6 +5,7 @@ use tokio::{sync::mpsc::channel, task};
 use crate::{node::Node, registry::DeclaredWorker, server::Server};
 
 pub mod config;
+pub mod cost;
 pub mod deployments;
 pub mod devices;
 mod directory;
@@ -41,7 +42,8 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
 
     let mut node = Node::new(rx, peers_addr, declared)
         .with_state_log_interval(intervals.state_log())
-        .with_facts(facts);
+        .with_facts(facts)
+        .with_cost(config.cost().cloned());
     let store = match metrics {
         Some(metrics) => match metrics::Store::open(metrics).await {
             Ok(store) => Some(store),

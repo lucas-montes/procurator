@@ -9,6 +9,7 @@ use capnp::message::ReaderOptions;
 use commands::{common_capnp, master_capnp};
 use deployment::{Model, ServiceFacts, ServiceInfo, Value, VmInfo};
 
+use crate::cost::{MachineCost, share};
 use crate::devices::Device;
 use crate::dto::Installed;
 use crate::facts::FactRules;
@@ -26,6 +27,8 @@ pub struct MachineInput<'a> {
     inventory: Option<&'a [u8]>,
     /// The VMs of its last heartbeat, with the last pulled health.
     vms: &'a [VmSample],
+    /// Its month, when the config prices it.
+    cost: Option<MachineCost<'a>>,
 }
 
 impl<'a> MachineInput<'a> {
@@ -42,7 +45,15 @@ impl<'a> MachineInput<'a> {
             registration,
             inventory,
             vms,
+            cost: None,
         }
+    }
+
+    /// The same machine, priced.
+    #[must_use]
+    pub fn with_cost(mut self, cost: Option<MachineCost<'a>>) -> Self {
+        self.cost = cost;
+        self
     }
 }
 
@@ -152,6 +163,14 @@ fn write_vm(
         .find(|machine| machine.id == worker)
         .and_then(|machine| machine.vms.iter().find(|sample| sample.key() == key));
     out.set_state(sample.map_or("absent", VmSample::status));
+    let host = machines.iter().find(|machine| machine.id == worker);
+    if let Some(cost) = host.and_then(|machine| machine.cost)
+        && let Some(share) = host
+            .and_then(capacity)
+            .and_then(|capacity| share((vm.cpus(), vm.memory_mib()), capacity))
+    {
+        cost.write(share, out.reborrow().init_cost());
+    }
     if let Some((_, network)) = networks.iter().find(|(on, network)| {
         *on == worker && network.get_id().ok().and_then(|id| id.to_str().ok()) == Some(key.as_str())
     }) {
@@ -284,6 +303,9 @@ fn write_machine(
     {
         out.reborrow().set_hardware(root.get_hardware()?)?;
     }
+    if let Some(cost) = machine.cost {
+        cost.write(1.0, out.reborrow().init_cost());
+    }
     let mut list = out.init_vms(len(machine.vms.len())?);
     for (index, vm) in machine.vms.iter().enumerate() {
         list.set(len(index)?, vm.key());
@@ -328,4 +350,14 @@ fn judge<'f>(
         }
     }
     ("undeclared", "")
+}
+
+/// A machine's registered `(cpus, memory MiB)`.
+fn capacity(machine: &MachineInput<'_>) -> Option<(u32, u64)> {
+    let registration = machine.registration.and_then(message)?;
+    let root = registration
+        .get_root::<common_capnp::registration::Reader<'_>>()
+        .ok()?;
+    let capacity = root.get_capacity().ok()?;
+    Some((capacity.get_cpus(), capacity.get_memory_mi_b()))
 }

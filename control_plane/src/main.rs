@@ -28,6 +28,10 @@ async fn main() {
         tracing::error!(%err, "Invalid fact settings");
         std::process::exit(1);
     });
+    if let Some(Err(err)) = config.cost().map(control_plane::cost::CostConfig::check) {
+        tracing::error!(%err, "Invalid cost settings");
+        std::process::exit(1);
+    }
     tracing::info!(
         hostname = %config.hostname(),
         addr = %config.addr(),

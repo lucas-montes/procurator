@@ -66,6 +66,9 @@ pub enum CpCommand {
         #[arg(long, default_value_t = 100)]
         limit: u32,
     },
+    /// What each machine and VM costs a month (`[cost]`), and the totals per
+    /// project.
+    Cost,
     /// Network devices from their last poll: state, model, each port with
     /// its counters and LLDP neighbour.
     Devices,
@@ -176,6 +179,7 @@ pub async fn run(
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
         CpCommand::Hardware => hardware(client, json).await,
         CpCommand::Devices => devices(client, json).await,
+        CpCommand::Cost => cost(client, json).await,
         CpCommand::DeviceSeries { since } => device_series(client, since, json).await,
         CpCommand::Flows => flows(client, json).await,
         CpCommand::FlowSeries { since } => flow_series(client, since, json).await,
@@ -1138,4 +1142,87 @@ async fn device_series(
         table.row(row);
     }
     table.print(json)
+}
+
+async fn cost(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.get_topology_request().send().promise.await?;
+    let topology = response.get()?.get_topology()?;
+    let mut table = Table::new(&[
+        "kind", "name", "on", "monthly", "fixed", "power", "watts", "share", "currency",
+    ]);
+    for machine in topology.get_machines()? {
+        let id = rpc::text(machine.get_id()?)?;
+        table.row(cost_row(
+            ("machine", id, String::new()),
+            machine.get_cost()?,
+        )?);
+    }
+    let mut totals: Vec<(String, String, f64)> = Vec::new();
+    for scope in topology.get_scopes()? {
+        let project = rpc::text(scope.get_project()?)?;
+        for vm in scope.get_vms()? {
+            let cost = vm.get_cost()?;
+            table.row(cost_row(
+                (
+                    "vm",
+                    rpc::text(vm.get_key()?)?,
+                    rpc::text(vm.get_worker()?)?,
+                ),
+                cost,
+            )?);
+            if cost.get_monthly() >= 0.0 {
+                let currency = rpc::text(cost.get_currency()?)?;
+                match totals
+                    .iter_mut()
+                    .find(|(name, unit, _)| *name == project && *unit == currency)
+                {
+                    Some(total) => total.2 += cost.get_monthly(),
+                    None => totals.push((project.clone(), currency, cost.get_monthly())),
+                }
+            }
+        }
+    }
+    for (project, currency, monthly) in totals {
+        table.row(vec![
+            String::from("project"),
+            project,
+            String::new(),
+            format!("{monthly:.2}"),
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            currency,
+        ]);
+    }
+    table.print(json)
+}
+
+/// One priced thing's columns; "—" when it has no price.
+fn cost_row(
+    (kind, name, on): (&str, String, String),
+    cost: master_capnp::cost_node::Reader<'_>,
+) -> Result<Vec<String>, Error> {
+    let monthly = cost.get_monthly();
+    if monthly < 0.0 {
+        let mut row = vec![String::from(kind), name, on, String::from("—")];
+        row.resize(9, String::new());
+        return Ok(row);
+    }
+    let watts = cost.get_watts();
+    Ok(vec![
+        String::from(kind),
+        name,
+        on,
+        format!("{monthly:.2}"),
+        format!("{:.2}", cost.get_fixed()),
+        format!("{:.2}", cost.get_power()),
+        if watts < 0.0 {
+            String::from("unknown")
+        } else {
+            format!("{watts:.1}")
+        },
+        format!("{:.3}", cost.get_share()),
+        rpc::text(cost.get_currency()?)?,
+    ])
 }

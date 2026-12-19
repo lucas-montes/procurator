@@ -41,6 +41,10 @@ let
     # Keep that file out of the Nix store (a secrets path).
     devices = [ ];
     devices_poll_interval_millis = 60000;
+    # No default: `cost` (control_plane/src/cost.rs), e.g.
+    # `{ currency = "EUR"; electricity_per_kwh = 0.25; machines = [
+    #   { id = "w1"; purchase = 1200; lifetime_months = 36; extras_monthly = 5; }
+    #   { id = "w2"; monthly = 40; } ]; }`. Without it nothing is priced.
     deployments = {
       profiles_dir = "/var/lib/procurator-control-plane/profiles";
       retention = 10;

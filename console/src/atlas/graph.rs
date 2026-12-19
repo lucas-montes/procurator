@@ -173,6 +173,7 @@ fn vm_card(
         Fact::new("generation", generation.to_string(), "declared"),
         Fact::new("revision", String::from(revision), "declared"),
     ];
+    facts.extend(cost_facts(vm.get_cost()?)?);
     for (name, value) in [
         ("ip", network.get_ip()?),
         ("tap", network.get_tap()?),
@@ -328,6 +329,7 @@ fn machines(
                 "observed",
             ),
         ];
+        facts.extend(cost_facts(machine.get_cost()?)?);
         let bridge = text(subnet.get_bridge()?)?;
         if !bridge.is_empty() {
             facts.push(Fact::new("bridge", bridge, "observed"));
@@ -963,4 +965,36 @@ fn devices(
         ));
     }
     Ok(())
+}
+
+/// `cost`: what a month costs, how it splits, or "—" when not priced; and
+/// `cost_monthly` (a number, for the console's totals) when priced.
+fn cost_facts(cost: master_capnp::cost_node::Reader<'_>) -> Result<Vec<Fact>, capnp::Error> {
+    let monthly = cost.get_monthly();
+    if monthly < 0.0 {
+        return Ok(vec![Fact::new("cost", String::from("—"), "computed")]);
+    }
+    let currency = cost.get_currency()?.to_str()?;
+    let watts = cost.get_watts();
+    let power = if watts < 0.0 {
+        String::from("power unknown")
+    } else {
+        format!("power {:.2} at {watts:.0} W", cost.get_power())
+    };
+    Ok(vec![
+        Fact::new(
+            "cost",
+            format!(
+                "{monthly:.2} {currency}/month (fixed {:.2}, {power}, {:.0} % of the machine)",
+                cost.get_fixed(),
+                cost.get_share() * 100.0
+            ),
+            "computed",
+        ),
+        Fact::new(
+            "cost_monthly",
+            format!("{monthly:.2} {currency}"),
+            "computed",
+        ),
+    ])
 }

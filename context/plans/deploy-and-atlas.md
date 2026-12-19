@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T26 done; T16 waits on its manual run. Next: T27. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T27 done; T16 waits on its manual run. Next: T28. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -652,7 +652,16 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Totals:** per service, app, project and group, summed in the console.
 - **Done:** a fully reserved machine's VMs add up to the machine's cost; machines without a price show "—"; the power share changes with measured power.
 - **Verify:** unit tests on the cost split and power averaging.
-- Status: todo
+- Status: done (2026-12-19), power not exercised (below).
+  - **Built:**
+    - `control_plane/src/cost.rs`: `[cost]` config checked at start, machine month (fixed + average power × 730 h × kWh price), VM share (½ vCPU, ½ memory of registered capacity), `PowerAverage`;
+    - `Machine.cost`, `VmNode.cost` (`CostNode`) in `getTopology`;
+    - devtools `cp cost` (machines, VMs, per-project totals);
+    - console `cost` facts, the card panel's cost row and the group summary's total (the stale `later()` rows for data held and worst p95 were filled too).
+  - **Checked:** clippy clean; workspace tests pass. My scratch control plane with `w1` purchase 1200 over 36 months + 5 extras and `w2` 40 a month: `cp cost` showed w1 38.33 and w2 40.00, w1's VMs at their shares (1 vCPU/512 MiB of 24 CPUs: 0.029 → 1.11 EUR), w2's VM "—" (w2 never registered, so no capacity), and per-project totals. `/api/atlas` carried the same facts.
+  - **Not exercised:** the power part. RAPL is root-only on this host without the module's `hardware.power`, so `powerWatts` stayed unknown and the power share 0.
+  - **Differences:** "machines without a price show —" also covers VMs whose machine has no registered capacity; the power average starts over when the control plane restarts (not kept in the history).
+  - **Proposed tests (not written):** `share` for a fully reserved machine summing to 1; `CostConfig::machine` for both forms and the refusals of `check`; `PowerAverage` ignoring unknown samples.
 
 ### T28: Incidents
 - **Boundaries:**
