@@ -47,7 +47,7 @@ export const teamOf = (atlas, project) => {
   return team ? team.name : "—";
 };
 
-// A unit's effective facts (T22): every service's {name, value, source}.
+// A unit's effective facts: every service's {name, value, source}.
 export const factsOf = (unit) => (unit.services ?? []).flatMap((s) => s.facts ?? []);
 export const tagsOf = (unit) => [...new Set((unit.services ?? []).flatMap((s) => s.tags ?? []))];
 const factValue = (unit, name) => factsOf(unit).find((f) => f.name === name)?.value;

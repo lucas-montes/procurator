@@ -1,5 +1,5 @@
-//! Login, sessions, the audit log, commands and views over HTTP (plan T30,
-//! T31). A token (`console <config> token <user>`) logs its user in for
+//! Login, sessions, the audit log, commands and views over HTTP. A token
+//! (`console <config> token <user>`) logs its user in for
 //! `session_hours`: the session id travels in an `HttpOnly`,
 //! `SameSite=Strict` cookie. Every request that changes something must
 //! carry `X-Procurator: 1`, which a cross-site form cannot send. A user
@@ -271,7 +271,7 @@ struct CommandBody {
 }
 
 /// Runs a command: refused without login or the group, and audited
-/// whether allowed, denied or failed. The catalogue comes with plan T32.
+/// whether allowed, denied, refused or failed (`crate::operate`).
 async fn command(
     State(access): State<Access>,
     Path(name): Path<String>,

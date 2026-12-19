@@ -1,4 +1,4 @@
-// Views (plan T30): a view sets the base picture (detail, grouping, card
+// Views: a view sets the base picture (detail, grouping, card
 // colour, layers, layout, link labels, filter) and may add overlays.
 // Built-in views live here; shared views come from platform config
 // (`services.procurator.console.views`, served by `/api/views`); personal

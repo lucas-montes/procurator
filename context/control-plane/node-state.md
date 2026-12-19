@@ -3,7 +3,7 @@
 The state behind the `Master` RPC surface:
 - **Node:** `NodeState` + channel loop in `control_plane/src/node.rs`, message types in `control_plane/src/dto.rs`, inventory in `control_plane/src/registry.rs`, worker sessions in `control_plane/src/directory.rs`, VM keys in `control_plane/src/store.rs` (`VmKey`), file loading in `control_plane/src/config.rs`.
 - **Deployments:** `control_plane/src/deployments/`: publishing, Nix profiles per scope, cache roots, label index (below).
-- **Reconciler:** `control_plane/src/reconcile/` (below). Workers answer every command "not implemented" until the worker executor (T13), so nothing runs on workers yet.
+- **Reconciler:** `control_plane/src/reconcile/` (below). Workers answer every command "not implemented" until the worker executor, so nothing runs on workers yet.
 
 ## Scopes and generations
 
@@ -82,7 +82,7 @@ Only broken framing or a lost node channel becomes a `Promise` failure.
 |---|---|---|
 | `Validate{file}` | `Valid(file)` or `NodeError::Invalid` | Hands the file back, so it is not copied |
 | `Install(Installed)` | `Installed` | Replaces the scope's current file; logs the change and the state lines |
-| `Preview{file}` | `Plan(text)` or `NodeError::Invalid` | `Cluster::plan` with an empty ledger (the ledger is T09) |
+| `Preview{file}` | `Plan(text)` or `NodeError::Invalid` | `Cluster::plan` against the reconciler's ledger and the last heartbeats: the steps the reconciler would run (an empty ledger without `[deployments]`) |
 | `Register{worker_id, registration}` | `Reported` or `UnknownWorker` | Keeps the registration bytes |
 | `Heartbeat{worker_id, heartbeat, report, inventory}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes and, when this heartbeat's version made the server pull it, the inventory bytes, merges the report (liveness, convergence) with the last measured counters, records VM status events |
 | `Measured{worker_id, samples, latest}` | `Reported` or `UnknownWorker` | Records each pulled sample in history; the report keeps the newest |
@@ -128,24 +128,24 @@ returns a `Publisher` whose `publish(path)` runs `Deployments::publish`.
 With `[deployments]` set, the deployments are loaded once the node runs.
 `Config::read` loads the TOML config without exiting the process.
 
-## Network devices (`devices.rs`, plan T26)
+## Network devices (`devices.rs`)
 - **Config:** `devices = [{ name, address, credentials }]` and `devices_poll_interval_millis` (Nix defaults `[]` and 60 s). The credentials file is TOML: `version = "2c"` with `community`, or `version = "3"` with `user`, `level`, `auth_protocol`, `auth_password`, `priv_protocol`, `priv_password`. Read once at start; the module restarts the unit when the list changes. Empty: no task runs.
 - **Poll:** one task, every interval, all devices at once. It runs net-snmp's `snmpget` (sysDescr, sysName) and `snmpbulkwalk` (IF-MIB ifDescr/ifOperStatus/errors, ifXTable name/HC octets/high speed; LLDP-MIB local port descriptions and remote system name, port description and port id), numeric OIDs, no MIB files, 10 s timeout each. Credentials go into a per-device `snmp.conf` (mode 0600, dir 0700) under `$RUNTIME_DIRECTORY/snmp`, else the temp dir, pointed at by `SNMPCONFPATH` and removed after the poll. Never on the command line. A neighbour goes on the port whose ifIndex is its LLDP local port number, else whose name or description matches.
 - **State:** `up`, `unreachable` (a tool failed; its stderr in `error`), `misconfigured` (credentials unreadable or invalid).
 - **Out:** the node keeps the last round (`NodeEvent::Devices`), and `getTopology` answers it as `devices` (`DeviceNode` with `Common.DevicePort`s). The history keeps each port per tier (`device_ports`, at the poll time), read by `getDeviceSeries(since)`.
 - **Readers:** devtools `cp devices`, `cp device-series`; the console draws a `device` card per device and a `wire` link to each machine either side names as its LLDP neighbour.
 
-## Cost (`cost.rs`, plan T27, D8)
+## Cost (`cost.rs`, D8)
 - **Config:** optional `[cost]`: `currency`, `electricity_per_kwh`, `machines = [{ id, monthly }]` or `[{ id, purchase, lifetime_months }]`, each with an optional `extras_monthly`. Checked at start (`CostConfig::check`): exactly one of the two forms, nothing negative, no zero lifetime; the process exits otherwise. Not reloaded.
 - **Machine month:** `fixed` (monthly, or purchase / lifetime, plus extras) + `power` (the average of every known `powerWatts` pulled since start × 730 h × the kWh price; 0 while unknown). The node keeps the average per worker (`PowerAverage`), so it restarts with the process.
 - **VM share:** ½ × its vCPUs / the machine's registered CPUs + ½ × its memory / the machine's registered memory. A machine fully reserved by its VMs is split exactly among them; unreserved capacity stays with the machine.
 - **Out:** `getTopology` gives `Machine.cost` and `VmNode.cost` (`CostNode`: monthly, fixed, power, watts, share, currency; `monthly < 0`: not priced, i.e. no price for the machine or no registered capacity).
 - **Readers:** devtools `cp cost` (machines, VMs, totals per project); the console's `cost` and `cost_monthly` facts, the card's cost row (one card: its split; several: the sum of priced ones) and the group summary's total over its VMs.
 
-## Incidents (`incidents.rs`, plan T28)
+## Incidents (`incidents.rs`)
 - **Reading:** after every heartbeat or pulled sample, the node lists what reads bad (`NodeState::bad`): a VM its worker reports `failed`, a desired VM its worker does not report (`vm missing`; a worker never heard from misses all of its VMs), a service whose health check reads `failing` (`health check failing: <output>`). Subjects are (worker, VM key, service; empty for the VM).
 - **Watch:** a subject bad for `incident_after_millis` (Nix default 60 s) opens an incident dated from when it turned bad; one that no longer reads bad resolves it (also when its worker leaves the config or its VM stops being desired). A node without the setting opens nothing.
-- **Owner:** the service's `owner` fact, or for a VM the first of its services' that has one; empty when none. On-call (`on_call_at(openedAt)`) and runbook URLs come from the directory when `getIncidents` answers, not stored.
+- **Owner:** the service's `owner` fact, or for a VM the first of its services' that has one; empty when none. On-call at the incident's start (`on_call_at(openedAt)`) and runbook URLs come from the directory loaded now, computed when `getIncidents` answers; neither is stored.
 - **Kept:** in the metrics store (`incidents`: opened_at, resolved_at NULL while open, cause, worker, vm, service, owner) with `incident_opened` / `incident_resolved` events and `WARN`/`INFO` log lines. At start the node reloads the open ones, so a restart neither duplicates nor forgets them. Without `[metrics]` incidents are only logged.
 - **Reads:** `getIncidents(openOnly, since)`, newest first, at most 1000; devtools `cp incidents [--open] [--since]`; the console adds an `incident` fact to each VM card with one open, shown in the owner panel as "open incident".
 - **Not here:** paging, acknowledging, notes.
@@ -186,7 +186,7 @@ Decision: `../decisions/deployment-pipeline.md` P2. Wire: `commands/schema/maste
 - **`heartbeat(heartbeat)`:** read with `deployment::Status::read` (blank id or partial labels refused). Then `server.rs` `observe` calls back on the worker's session, when it has one:
   - `inventory()` when the heartbeat's `inventoryVersion` differs from the one kept on the session (`Sessions::remember`); the session keeps each VM's IP;
   - A blank VM id is refused. The report says what runs; each VM keeps the counters of the last pulled sample (`ObservedReport::carry`).
-- **Metrics pull** (`pull.rs`): every `metrics_pull_interval_millis` (Nix 15 s) `metrics(since)` on each session, from where its last pull ended (`Sessions::pulls`/`pulled`; a new session starts at 0, all the worker keeps). Each service gets the generation and revision its package resolves to through the label index (T08), in a copy of the sample; the node gets every sample mapped (`Measured`) and the newest serialized, which `getClusterStatus` copies from. Evicted samples are logged.
+- **Metrics pull** (`pull.rs`): every `metrics_pull_interval_millis` (Nix 15 s) `metrics(since)` on each session, from where its last pull ended (`Sessions::pulls`/`pulled`; a new session starts at 0, all the worker keeps). Each service gets the generation and revision its package resolves to through the label index, in a copy of the sample; the node gets every sample mapped (`Measured`) and the newest serialized, which `getClusterStatus` copies from. Evicted samples are logged.
 - **`register`** also warns when the history's finest tier is finer than the worker's `collectIntervalMs` (its points would repeat).
-- **Storage:** `NodeState.runtime` keeps each worker's last registration and heartbeat as serialized messages, read again by the reconciler (T09); the mapped report feeds liveness, `getClusterStatus` and the history.
-- **Not yet:** nothing calls `execute` on a session (T09).
+- **Storage:** `NodeState.runtime` keeps each worker's last registration and heartbeat as serialized messages, read again by the reconciler; the mapped report feeds liveness, `getClusterStatus` and the history.
+- **Not yet:** nothing calls `execute` on a session.

@@ -201,6 +201,12 @@ impl Reconciler {
         &self.drift
     }
 
+    /// What each worker applied, as the next plan reads it.
+    #[must_use]
+    pub fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
     /// `worker` registered on a live connection.
     pub fn connected(&mut self, worker: &str) {
         if !self.connected.contains(worker) {

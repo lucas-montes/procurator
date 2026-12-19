@@ -26,7 +26,7 @@ generated flake) but nothing reads it.
 
 ```
 flake output procuratorDeployment: a schema 3 file (deployment-schema.md);
-  no Nix builder writes one until T11, so it is written by hand for now
+  built by lib.<system>.deployment (services from lib.<system>.service)
 → CI: a passing run on deploy.branch builds it (so every VM; pushed to the
   cache) and validates it with the deployment crate
   (ci_service/src/domain/deploy.rs); it keeps only {path, project,
@@ -43,8 +43,10 @@ flake output procuratorDeployment: a schema 3 file (deployment-schema.md);
   createVm commands of a deployment file by hand
 ```
 
-The control plane knows only VMs pinned to workers: no services, relations,
-DNS, volumes or secrets, and it keeps nothing across restarts.
+The control plane knows VMs pinned to workers with their services, routes,
+declared calls, volumes and secret names; generations survive restarts (Nix
+profiles) and so does the ledger. It knows no DNS, and no ready-made services
+(databases, queues) beyond what a deployment file declares.
 
 ### Monolith readiness (2026-11-23)
 

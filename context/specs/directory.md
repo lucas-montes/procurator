@@ -1,8 +1,8 @@
 # Directory
 
-Users, groups, on-call and runbooks, platform-wide (decision D4/D4b in `decisions/console-atlas.md`). Read by the console (owners, on-call, runbook links) and later by incidents (T27).
+Users, groups, on-call and runbooks, platform-wide (decision D4/D4b in `decisions/console-atlas.md`). Read by the console (owners, on-call, runbook links) and incidents (the owner group's on-call).
 
-Status: built (T17). Source: platform config only; syncing from an identity provider (OIDC/LDAP) is later.
+Status: built. Source: platform config only; syncing from an identity provider (OIDC/LDAP) is later.
 
 ## Source and loading
 - Declared in Nix: `services.procurator.directory` (`nix/modules/control-plane.nix`). The module writes it as JSON (`procurator-directory.json`) and sets the control plane's `directory = "<store path>"`.

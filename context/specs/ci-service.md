@@ -88,7 +88,7 @@ What a run deploys is a flake output, not config: with `deploy.url` set
 builds `procuratorDeployment`, shown as a check of that name. It must be a
 derivation whose output is a schema 3 deployment file
 (`deployment-schema.md`): one project and environment, its VMs and their
-services. No Nix builder writes one until plan T11.
+services. `lib.<system>.deployment` builds one (`examples/python-server`).
 
 The file references what it runs, so building it builds them and the cache
 push carries its closure. The CI checks it with the `deployment` crate

@@ -1968,7 +1968,7 @@ mod tests {
 
     #[test]
     fn vm_spec_missing_identity_fields_default_to_empty() {
-        // Simulates pre-T09 bytes: a VmSpec written without ever touching
+        // Simulates bytes from before the reconciler: a VmSpec written without ever touching
         // the additive fields must read them as "" (forward compatibility).
         let mut message = capnp::message::Builder::new_default();
         message.init_root::<commands::common_capnp::vm_spec::Builder<commands::ch_capnp::vm_config::Owned>>();

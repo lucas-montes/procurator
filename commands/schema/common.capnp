@@ -351,7 +351,7 @@ struct Inventory {
   hardware @2 :Hardware;
 }
 
-# The host (plan T25). Empty text: unknown.
+# The host. Empty text: unknown.
 struct Hardware {
   biosVendor @0 :Text;
   biosVersion @1 :Text;
@@ -501,7 +501,7 @@ struct WorkerEvent {
   detail @4 :Text;
 }
 
-# One interface of a network device (plan T26), from IF-MIB and LLDP-MIB.
+# One interface of a network device, from IF-MIB and LLDP-MIB.
 # Octets and errors are the device's own cumulative counters.
 struct DevicePort {
   index @0 :UInt32;              # ifIndex

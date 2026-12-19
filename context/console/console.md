@@ -1,10 +1,10 @@
 # Console (as built)
 
 Web UI that shows the cluster live. The log pages are built
-**only from the logs the services already write**; the atlas data (`src/atlas/`,
-plan T19) is read from the control plane's `Master` RPC. Without `[access]`
+**only from the logs the services already write**; the atlas data (`src/atlas/`)
+is read from the control plane's `Master` RPC. Without `[access]`
 it is read-only and anonymous; with it, users log in and command attempts are
-audited (`src/access/`, T31).
+audited (`src/access/`).
 Log convention:
 `specs/log-events.md`. User-facing doc: `console/README.md`.
 
@@ -67,7 +67,7 @@ Log convention:
   404 for other names); `GET /api/model` snapshot; `GET /api/atlas` snapshot;
   **one** SSE `/api/stream` with `state`, `message`, `log`, `atlas`, `lagged`
   events.
-- `src/atlas/` (T19): a thread (`client.rs`, Cap'n Proto on a `LocalSet`)
+- `src/atlas/`: a thread (`client.rs`, Cap'n Proto on a `LocalSet`)
   reads `getTopology`, `getClusterStatus`, `getDirectory`, and per scope
   `listGenerations` and `getPlan` (lines of that scope only) every
   `[atlas] refresh_millis`, redialing after any failure. `graph.rs` builds
@@ -90,18 +90,18 @@ Log convention:
   connections and verdicts; undeclared ones are dotted. Machine cards carry hardware facts from
   the last inventory (cpu, bios, each nic with its LLDP neighbour, each disk
   with SMART, power source) and the power now from worker status. Network
-  devices (T26) get `device` cards (ports, model, state) and `wire` links
-  to the machines LLDP names. Cost (T27): VM and
+  devices get `device` cards (ports, model, state) and `wire` links
+  to the machines LLDP names. Cost: VM and
   machine cards carry `cost` (the split) and `cost_monthly`; the card panel
   shows one card's split or the sum of several, the group summary the sum
   of its VMs, also its declared data classes and worst p95. Open incidents
-  (T28, `getIncidents`) become `incident` facts on VM cards, listed in the
+  (`getIncidents`) become `incident` facts on VM cards, listed in the
   owner panel.
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and
   switches the page to the dark theme and full width while the atlas shows.
-- `assets/atlas/` (T20): the atlas page at `/`, ES modules loaded by
+- `assets/atlas/`: the atlas page at `/`, ES modules loaded by
   `index.html` (`main.js` mounts into the shell through
   `window.procuratorAtlas`).
   - **Graph** (`graph.js`): server cards become map nodes per detail level
@@ -135,13 +135,13 @@ Log convention:
     (Summary, traffic across the boundary, machine or project facts,
     members, inbound, outbound, Collapse); nothing selected shows live
     generations, convergence and drift. Every value is tagged `declared`,
-    `observed`, `directory` or `new collector · T<n>`.
+    `observed` or `directory`.
   - **Query** (`query.js`): `upstream:` `downstream:` `near:` `path:a>b`
     (`*` for any), filters `owner:` `status:` `kind:` `on:` `port:` `auth:`
     `project:` (exact name) `data:` `change:` `tag:`, `undeclared` and
     `declared`, plain words on names; one answer line; non-matches fade or
     hide, and "fit" then fits the matches.
-  - **Facts** (T22, from each service's effective facts and tags):
+  - **Facts** (from each service's effective facts and tags):
     `owner:` the owner fact's directory team, else the project's team (also
     the Owner grouping and the Owner tab, which names the layer); `auth:`,
     `data:` (each class), `tag:`; Zone grouping by the `zone` fact; card
@@ -153,7 +153,7 @@ Log convention:
     collapsed groups, query, environment) persist in localStorage
     (`procurator.atlas`); "Re-layout" drops pins and collapses. The view
     fits on every layout change until the user pans or zooms.
-  - Overlays (T29, `assets/atlas/overlays.js`): the 12 pills under the top
+  - Overlays (`assets/atlas/overlays.js`): the 12 pills under the top
     bar (default traffic and health), stackable; `overlay()` gives the canvas
     per link width, colour, dark base, halo and moving dots, per card tags,
     status dot, amber border, glow (open incident) and dashed outline
@@ -172,7 +172,7 @@ Log convention:
     `undeclared` label prefix, listed as drift; their inspector shows the
     `calls` Nix to add. `procuratorAtlas.stats().overlay` and `label(id)`
     serve scripted checks.
-  - Views (T30, `views.js`): the dock under the map holds Topology, C4 (with
+  - Views (`views.js`): the dock under the map holds Topology, C4 (with
     its levels Context, Container, Component, Deployment), Physical and Cyber
     range, and "Mine". A view is the config form (`detail`, `groupBy`,
     `cardColour`, `layout`, `overlays`, `linkLabels`, `layers`, `filter`,
@@ -189,7 +189,7 @@ Log convention:
     prints `services.procurator.console.views."<name>" = { … };`, saves, or
     cancels back to the previous settings. `procuratorAtlas.stats().settings`
     and `kind(id)` serve scripted checks.
-  - Commands (T32, `commands.js`): each inspector's target (the card's VM,
+  - Commands (`commands.js`): each inspector's target (the card's VM,
     with a picker when it holds several; the machine; a link's VM end against
     its peer; a project group's scope) gets its catalogue: buttons with their
     fields, a confirm-by-name form for dangerous ones, "Preview plan" before
@@ -198,7 +198,7 @@ Log convention:
     doesn't re-render the inspector while focus is in a command field. Team
     groups (group by owner) show on-call contacts and runbook links.
 
-### Login, sessions, audit (`src/access/`, T31)
+### Login, sessions, audit (`src/access/`)
 - **Mechanism (repohub's model):** `console <config> token <user> [label]`
   (Nix: `procurator-console-token`, run as root) prints a 64-hex token once;
   the store keeps its SHA-256. `POST /api/login {token}` checks the token and
@@ -272,7 +272,7 @@ Log convention:
   host after two reloads, stalling the page. Hence the single merged stream.
 
 ## Known gaps / next
-- **Inside-VM data (plan T15):** deferred; to discuss with the worker's VM
+- **Inside-VM data:** deferred; to discuss with the worker's VM
   logs (ideas: failed/restarting units, guest service logs, boot health via a
   guest journal-gatewayd).
 - **Deployment units** aren't published, so every VM is "ungrouped". Units

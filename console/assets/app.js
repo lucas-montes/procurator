@@ -1,5 +1,5 @@
 // Procurator console UI. Read-only, apart from login and, for allowed
-// groups, commands (plan T31, T32). The atlas (/, in /assets/atlas/) reads
+// groups, commands. The atlas (/, in /assets/atlas/) reads
 // /api/atlas and the stream's `atlas` events; the other pages read /api/model
 // and the `state`, `message` and `log` events, which the console server
 // derives from the services' own logs.
@@ -85,7 +85,6 @@ const fmtTime = (iso) => {
 const badge = (text, cls = text) => el("span", { class: `pill ${cls}` }, text);
 const pct = (v) => (v === undefined || v === null ? "–" : `${v.toFixed(1)} %`);
 
-const workerIdOf = (endpoint) => (endpoint && endpoint.startsWith("worker:") ? endpoint.slice(7) : null);
 const allVms = () => {
   const out = [];
   for (const worker of app.model?.workers ?? []) {
@@ -926,7 +925,7 @@ function notFoundPage() {
   };
 }
 
-// ---------- login and the audit log (plan T31) ----------
+// ---------- login and the audit log ----------
 
 // Changing requests carry this header, which a cross-site form cannot send.
 const MUTATE = { "content-type": "application/json", "x-procurator": "1" };

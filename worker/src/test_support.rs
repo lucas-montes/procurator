@@ -26,7 +26,7 @@ pub struct FakeSpec;
 
 impl Spec<'_> for FakeSpec {}
 
-/// Fake VM handle with programmable health (T06 heartbeat tests reuse this).
+/// Fake VM handle with programmable health (the heartbeat tests reuse it).
 #[derive(Debug)]
 pub struct FakeHandle {
     ip: String,

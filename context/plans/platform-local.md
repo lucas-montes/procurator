@@ -46,12 +46,14 @@ sequenceDiagram
   participant P as control plane (:7001)
   participant W1 as worker-1 (host store)
   participant W2 as worker-2 (own store)
-  U->>U: nix build the VM image and spec (closure in the host store)
+  W1->>P: register (its Worker capability), then heartbeat
+  W2->>P: register, then heartbeat
+  U->>U: nix build procuratorDeployment (closure in the host store)
   U->>C: nix copy --to http://127.0.0.1:8081/public (write token)
-  U->>P: publishState(generation + 1, VM specs with routes)
-  W1->>P: getAssignment → VM on worker-1
+  U->>P: publish(store path): the scope's next generation
+  P->>W1: execute(createVm …) for its VMs
   W1->>W1: paths already in the store, boot
-  W2->>P: getAssignment → VM on worker-2
+  P->>W2: execute(createVm …) for its VMs
   W2->>C: nix-store --realise (substitute the closure)
   W2->>W2: boot
 ```
@@ -403,9 +405,9 @@ per path. Routes come with each VM in the spec (`VmSpec.routes`:
 | F3 | `worker create` | by design | a VM created with `worker create` is kept until the control plane publishes a new generation, which removes every VM outside its assignment. Verified 2026-12-15: a hand-made VM survived several polls, and an empty generation 2 removed it. (The earlier note "removed on the next poll" was wrong.) | `cp publish` of an empty spec removed `01a276cc-…`; `worker list` empty after it |
 | F4 | `cp generations`, `events` | resolved | metrics are active on the running control plane; both commands return rows (verified 2026-12-15) | `pcr-test cp generations`, `cp events --limit 5` |
 | F5 | Part A, 2 | out of date | the scenario starts `nix run .#worker-1` (removed with T06). Host worker-1 runs as the NixOS unit `procurator-worker` | `nix/modules/worker/default.nix`; T06 |
-| F6 | Part B, 15 (restart) | risk | the control plane keeps its desired state in memory. After a restart it answers generation 0 with no VMs, and every worker deletes its VMs on the next poll. Not yet tested on luctop | `worker/src/pull.rs` (reconcile removes VMs outside the assignment); no persisted state found in `control_plane/src` (only the metrics database) |
-| F7 | `worker read` | bug | the worker reports generation 0 and `up_to_date` false, whatever the applied generation is. `cp status` shows the same worker at generation 2, up to date | `worker/src/server.rs:435` (`worker.set_generation(0)`); `pcr-test worker read` 2026-12-15 |
-| F8 | `worker list` | gap | the status is `running` or `failed` from the health check only, so a paused VM still shows `running` | `worker/src/server.rs:204`; `pause` then `list` 2026-12-15 |
+| F6 | Part B, 15 (restart) | resolved | Resolved 2026-12-19 (deploy-and-atlas T08, T09): generations live in Nix profiles and the ledger is persisted, and workers no longer delete what an empty assignment omits. Was: the control plane keeps its desired state in memory. After a restart it answers generation 0 with no VMs, and every worker deletes its VMs on the next poll. Not yet tested on luctop | `worker/src/pull.rs` (reconcile removes VMs outside the assignment); no persisted state found in `control_plane/src` (only the metrics database) |
+| F7 | `worker read` | resolved | Resolved 2026-12-19: workers no longer track a generation (T13). Was: the worker reports generation 0 and `up_to_date` false, whatever the applied generation is. `cp status` shows the same worker at generation 2, up to date | `worker/src/server.rs:435` (`worker.set_generation(0)`); `pcr-test worker read` 2026-12-15 |
+| F8 | `worker list` | resolved | Fixed 2026-12-20: `listVms` answers `paused` for a VM paused by an operator. Was: the status is `running` or `failed` from the health check only, so a paused VM still shows `running` | `worker/src/server.rs:204`; `pause` then `list` 2026-12-15 |
 | F9 | `worker curl` | gap | a VM with no service on the route port answers 504 after a timeout (the proxy used port 4096); an unknown VM answers 404 | journal `Handled proxy request … upstream_port 4096 … 504`; `curl nosuch` → 404 |
 | F10 | `cp publish` | bug, fixed | an empty spec (no VMs) ran `nix copy` with no paths, which fell back to the flake in the cwd and failed. Now skipped | `devtools/src/cp.rs`; fixed in the devtools commit that follows |
 | F11 | `pcr-test` | bug, fixed | piping output into `head` panicked on the broken pipe. Now SIGPIPE is restored at startup | `devtools/src/main.rs` |

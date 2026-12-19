@@ -1,9 +1,9 @@
 # Request spans (D3)
 
 Apps describe their own requests in their logs; the worker reads them from
-the guest journal (T14's vsock stream) and nothing else is installed in the
-VM. Apps that log no spans still get the ingress counters (T21) and, later,
-conntrack flows (T24).
+the guest journal (the vsock stream) and nothing else is installed in the
+VM. Apps that log no spans still get the ingress counters and, later,
+conntrack flows.
 
 ## Line
 One JSON object per line on stdout (the journal), per request **handled**
@@ -58,7 +58,7 @@ plain log line.
 - Console: a link's p50/p95/p99 are bucket bounds over everything counted
   since each VM started (ingress call counters).
 
-## Flows (T24)
+## Flows
 Every connection a VM opens, whether or not its app logs anything.
 - **Worker** (`observe/conntrack.rs`, `observe/flows.rs`): each sample dumps
   the host's IPv4 conntrack table over netlink (`NETLINK_NETFILTER`, needs
@@ -79,7 +79,9 @@ Every connection a VM opens, whether or not its app logs anything.
   or to a host and port an `external` fact of its services names (with that
   system's name); `platform` for port 53; anything else `undeclared`. That
   includes a direct VM-to-VM connection, because calls go through the
-  ingress.
+  ingress. Conntrack can't see the `Host` header, so a call the ingress
+  refuses (undeclared) still reads `declared` here; the ingress's 403
+  counters are the source for that.
 - **History:** table `flows` per tier; `getFlowSeries(since)`.
 - **devtools:** `pcr-test cp flows` (now, with verdicts) and `cp flow-series
   [--since]`.

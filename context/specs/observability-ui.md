@@ -1,6 +1,6 @@
 # Observability UI: what the console and repohub show
 
-Status: built 2026-12-01 (its plan was deleted 2026-12-04): repohub delivery pages (`../repohub/delivery-pages.md`), console overview/placement/origin, health checks and logs through the worker, the worker ingress, cache stats. Open: observed traffic between VMs (below). Screens drawn so far: https://claude.ai/artifact/M6MV4AF93dcZkdEirUGdRT (drawn before the service map and metrics requirements below).
+Status: built 2026-12-01 (its plan was deleted 2026-12-04): repohub delivery pages (`../repohub/delivery-pages.md`), console overview/placement/origin, health checks and logs through the worker, the worker ingress, cache stats. Since 2026-12-19 the console's main page is the atlas (`console-atlas.md`), which carries the per-project service map; observed traffic between VMs comes from request spans and conntrack (`request-spans.md`, decision D3 in `../decisions/console-atlas.md`). Screens drawn so far: https://claude.ai/artifact/M6MV4AF93dcZkdEirUGdRT (drawn before the service map and metrics requirements below).
 
 Related decisions:
 - [../decisions/repohub-services-ui.md](../decisions/repohub-services-ui.md): the split between the two apps.
@@ -89,7 +89,4 @@ These are the drawn screens plus what the requirements above add.
   - a later deploy back to an older commit (rollback).
   - Grace period, threshold and window are config too.
   - **Restored:** all of the above clear again: VMs running, checks passing, error rate under the threshold.
-- **Order:** format 2 first. Releases must carry the system model (system-model plan T06, then T07) before the service map and service pages. Run, deployment and metrics pages follow.
-
-## Open questions
-1. **Observed traffic between VMs:** proxy every VM-to-VM connection through the worker, or measure on the worker's bridge (conntrack, eBPF). Only needed for the "observed" edge stage, after the declared map.
+- **Order:** the run, deployment and metrics pages follow the atlas.

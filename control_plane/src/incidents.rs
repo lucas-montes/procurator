@@ -1,4 +1,4 @@
-//! Incidents (plan T28): something stays bad longer than a threshold. The
+//! Incidents: something stays bad longer than a threshold. The
 //! node hands every reading of the cluster to `Watch::observe`: each VM that
 //! failed or is missing, each service whose health check fails. A subject
 //! bad for `after` opens an incident, dated from when it turned bad; one

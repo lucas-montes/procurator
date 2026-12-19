@@ -31,7 +31,7 @@ interface Worker(BackendConfig) {
   # The kept spans of `traceId` from every VM here, oldest first.
   trace @8 (traceId :Text) -> (spans :List(Common.Span));
 
-  # Operator commands (plan T32), through the control plane's
+  # Operator commands, through the control plane's
   # `getWorker`. Each answers what it did, or why not.
   # A cloud-hypervisor snapshot of the VM, paused for it; the reply names
   # the directory written under `backups_dir`.

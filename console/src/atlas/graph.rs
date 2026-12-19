@@ -8,9 +8,8 @@
 //! ingress counters and the hops packets take (ingress, bridge, TAP, the
 //! VM's NIC), and each call from a VM to another VM's service: the declared
 //! ones, and the counters the called VM keeps per caller
-//! (`<service> <- <caller vm>`), declared or not. Spans and flows (T23,
-//! T24), effective facts and zones (T22) and hardware (T25) are not in it
-//! yet.
+//! (`<service> <- <caller vm>`), declared or not; the flows each VM opens (with
+//! their verdict), effective facts and hardware.
 
 use commands::{common_capnp, history_capnp, master_capnp};
 
@@ -26,7 +25,7 @@ pub struct Sources<'a> {
     status: Option<common_capnp::cluster_status::Reader<'a>>,
     directory: Option<master_capnp::directory::Reader<'a>>,
     history: Vec<History>,
-    /// The open incidents (T28); none without history.
+    /// The open incidents; none without history.
     incidents: Option<history_capnp::incidents::Reader<'a>>,
 }
 

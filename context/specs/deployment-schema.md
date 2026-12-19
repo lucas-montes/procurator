@@ -1,8 +1,8 @@
 # Deployment file, schema 3
 
-The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md).
+The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md).
 
-Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, publishing by store path with generations per scope, and the reconciler (`../control-plane/node-state.md`), the worker executor and observation (`../worker/runtime.md`), and the metrics pull are built.
+Status: built, not yet run end to end on a VM (the python-server manual run, [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md)). Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, publishing by store path with generations per scope, and the reconciler (`../control-plane/node-state.md`), the worker executor and observation (`../worker/runtime.md`), and the metrics pull are built.
 
 Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 
@@ -140,7 +140,7 @@ encode(step) ─→ worker command (Cap'n Proto)
 | `config` with `reload = "restart"`, `secrets` | none | restart |
 | `package`, `command` | none | restart |
 | service added or removed | none | start or stop |
-| `cpus`, `memoryMiB` | resize live, growing or shrinking (proven in T02); replace only past the worker's hotplug ceiling | none |
+| `cpus`, `memoryMiB` | resize live, growing or shrinking (proven by the feasibility spike, `../research/vm-runtime-spike.md`); replace only past the worker's hotplug ceiling | none |
 | `kernel`, `initramfs`, `cmdline`, `volumes` | replace | (services start in the new VM) |
 | `placement` changes worker | create on the new worker, then delete on the old one | — |
 

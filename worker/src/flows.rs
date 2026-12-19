@@ -1,4 +1,4 @@
-//! Operator network actions on a VM's tap (plan T32): block or throttle its
+//! Operator network actions on a VM's tap: block or throttle its
 //! traffic with nftables, each rule expiring on its own, and packet capture.
 //!
 //! Why a `bridge` table: a VM's tap is a port of the host bridge, and

@@ -1,4 +1,4 @@
-// Operator commands in the inspector (plan T32). Each posts
+// Operator commands in the inspector. Each posts
 // /api/commands/<name> with {target, parameters}; the console checks the
 // user's group, runs it through the control plane and audits it. Dangerous
 // commands confirm by typing the target's name; rolling back previews the

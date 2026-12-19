@@ -1,7 +1,7 @@
 //! The label index: every store path a kept generation names, mapped to
 //! the scope, generation and revision that first introduced it.
 //! Why: what a worker reports names store paths; the index turns them back
-//! into the deployment they came from (T14's labels).
+//! into the deployment they came from (the labels on metrics and logs).
 
 use std::collections::BTreeMap;
 

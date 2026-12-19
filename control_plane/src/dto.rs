@@ -1,8 +1,8 @@
 //! Channel messages between the Cap'n Proto server and the control-plane node.
 //!
 //! Events carry validated domain types (`WorkerId`, `Installed`,
-//! `ObservedReport`); wire parsing and its failures belong to `server.rs`
-//! (T04). Replies are typed per event via [`NodeReply`]; every event the loop
+//! `ObservedReport`); wire parsing and its failures belong to `server.rs`.
+//! Replies are typed per event via [`NodeReply`]; every event the loop
 //! receives is answered exactly once.
 
 use std::fmt::{Display, Formatter};
@@ -578,7 +578,7 @@ impl NodeMessenger {
     ///
     /// The outer `Result` reports transport health; an `Ok(Err(_))` inner
     /// value is the node's business-logic rejection (mapped to Cap'n Proto
-    /// errors by the server in T04).
+    /// errors by the server).
     ///
     /// # Errors
     ///

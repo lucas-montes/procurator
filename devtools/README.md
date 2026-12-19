@@ -19,7 +19,7 @@ cargo run -p devtools -- [--json] <worker|cp> <command> [args]
 
 ## Flow
 
-Not yet run end to end with schema 3: the verified run is T16 of `context/plans/deploy-and-atlas.md`, recorded in `examples/python-server/README.md`.
+Not yet run end to end with schema 3: the verified run is R01 of `context/plans/deploy-and-atlas.md`, recorded in `examples/python-server/README.md`.
 
 ```sh
 # 1. Platform is up

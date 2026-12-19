@@ -1,4 +1,4 @@
-//! The host's hardware, for `Worker.inventory` (plan T25): BIOS (DMI), CPU,
+//! The host's hardware, for `Worker.inventory`: BIOS (DMI), CPU,
 //! physical NICs (sysfs, plus the ethtool ioctl for firmware), disks
 //! (sysfs, plus `smartctl` when present and permitted), LLDP neighbours
 //! (`lldpcli` when present) and where power readings come from. Anything

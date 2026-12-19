@@ -11,7 +11,7 @@ Quick navigation for AI sessions working on Procurator.
 ## Domain-Specific Context
 - [control-plane/](control-plane/) - Control plane node state: sessions, reports, reconciler, history pull
 - [worker/](worker/) - Worker runtime: register, heartbeat, what it serves back, the command executor and applied specs, observation (metrics sampling and buffer, health prober, events), VM creation, guest channel (logs) in `runtime.md`, app ingress (`ingress.md`), public proxy
-- [console/console.md](console/console.md) - Console as built (read-only until login): decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/deploy-and-atlas.md`)
+- [console/console.md](console/console.md) - Console as built: the atlas (spec `specs/console-atlas.md`), log pages, login, audited commands and views; decisions, service-side logging, crate layout, Nix, verification, known gaps
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
@@ -20,6 +20,7 @@ Quick navigation for AI sessions working on Procurator.
 - [decisions/](decisions/README.md) - Durable decisions, indexed in `decisions/README.md`; open design: repohub's own view of running services
 - [plans/](plans/) - Implementation plans and task tracking
 - [research/orchestrators.md](research/orchestrators.md) - How Kubernetes, Nomad, Borg, Omega, Mesos, Sparrow, xDS and others deliver work to nodes and place it; papers. Input to the delivery choice in `decisions/deployment-pipeline.md` P2 (option D taken)
+- [research/vm-runtime-spike.md](research/vm-runtime-spike.md) - Evidence for schema 3's runtime: virtiofs store, live resize, systemd over vsock D-Bus, transient units and credentials, per-unit accounting; boot time cut from 11 s to about 3 s, and what cut it
 - [specs/](specs/) - Technical specifications (e.g. Nix schema)
   - [specs/ci-service.md](specs/ci-service.md) — CI service target design: flake checks, per-check logs, cache reuse, `procurator.nix` config, ports, security
   - [specs/deployment-schema.md](specs/deployment-schema.md) — Deployment file schema 3 (`procuratorDeployment`): VMs, placement, services, routes, health, `revision`; publish by store path, per-scope generations (Nix profiles), the `deployment` crate pipeline (Model graph IR, diff, Plan), worker commands and reports, labels. Decisions: `decisions/deployment-schema-v3.md`, `decisions/deployment-pipeline.md`. Plan: `plans/deploy-and-atlas.md`
@@ -27,7 +28,7 @@ Quick navigation for AI sessions working on Procurator.
   - [specs/system-model.md](specs/system-model.md) — System model: C4 schema in Nix compiled to a release the control plane places on workers; prior art, the ideas mkVm copies from microvm.nix, manual testing (its Nix and plan were deleted 2026-12-04; ideas kept for the project-infra plan)
   - [specs/log-events.md](specs/log-events.md) — Log convention (`log.schema = 1`): message, state and change lines the console parses
   - [specs/request-spans.md](specs/request-spans.md) — Request spans and conntrack flows (verdicts, `getFlowSeries`). Spans apps log (OpenTelemetry names), traceparent/baggage propagation, worker counters + latency histogram + recent spans, `getTrace`, keyed `getRequestSeries`
-  - [specs/console-atlas.md](specs/console-atlas.md) — Console atlas target design: auto-laid-out map of every component and flow, levels to services+ports, grouping, stackable overlays, rich clickable links and groups, views and user views, commands, and the data each needs. Plan: `plans/deploy-and-atlas.md`; choices: `decisions/console-atlas.md` (accepted)
+  - [specs/console-atlas.md](specs/console-atlas.md) — Console atlas (built): auto-laid-out map of every component and flow, levels to services+ports, grouping, stackable overlays, rich clickable links and groups, views and user views, commands, and the data each needs. Choices: `decisions/console-atlas.md` (accepted)
   - [specs/observability-ui.md](specs/observability-ui.md) — What the console and repohub show: identifiers, the per-project service map, per-service data, DORA and adjacent metrics, history in each service, app logs through the worker; open questions
 - [tmp/](tmp/) - Session scratch space
 
@@ -61,7 +62,7 @@ Quick navigation for AI sessions working on Procurator.
   - `ci_service/src/adapters/` - `sqlite.rs`, `memory.rs` (held to `store_contract.rs`), `nix/` (`NixBuilder`: nix-eval-jobs, nix build, internal-json, systems, requisites; `GitConfigSource`: procurator.nix), `webhook.rs` (`WebhookNotifier`, `HttpDeploy`), `notify.rs` (`Routed`), `secrets.rs`, `access.rs` (`OpenAccess`), `system.rs`, `http/` (incl. SSE)
   - `ci_service/src/runtime.rs` - production wiring shared by `src/main.rs` and the monolith
   - NixOS: `nix/modules/ci.nix` (not imported by `nix/modules/default.nix` until a later plan)
-- `service_runtime/` - services as systemd units over D-Bus (plan T12; zbus, tokio). `ServiceRuntime` (`apply(UnitSpec, Action)`, `stop`, `status`, `units`, `metrics`, `subscribe`) and `Systemd` (`system()`, `session()`, `vsock(socket, port)`): transient `<name>.service` units in `procurator.slice` described `procurator: <name>`, `Restart=on-failure`, secrets via `SetCredential`; `${config}` → `<run>/procurator/<name>/config`, a link a transient oneshot swaps (`ln -sfn`). Files: `runtime.rs` (trait, types, `RuntimeError`), `systemd.rs`, `proxies.rs` (Manager, Unit, Service), `vsock.rs` (CONNECT handshake).
+- `service_runtime/` - services as systemd units over D-Bus (zbus, tokio). `ServiceRuntime` (`apply(UnitSpec, Action)`, `stop`, `status`, `units`, `metrics`, `subscribe`) and `Systemd` (`system()`, `session()`, `vsock(socket, port)`): transient `<name>.service` units in `procurator.slice` described `procurator: <name>`, `Restart=on-failure`, secrets via `SetCredential`; `${config}` → `<run>/procurator/<name>/config`, a link a transient oneshot swaps (`ln -sfn`). Files: `runtime.rs` (trait, types, `RuntimeError`), `systemd.rs`, `proxies.rs` (Manager, Unit, Service), `vsock.rs` (CONNECT handshake).
 - `deployment/` - The deployment file (schema 3, `specs/deployment-schema.md`). Used by the control plane to read `register` and `heartbeat`.
   - **API:**
     - `Model::parse(&json)` (strings borrowed from the input) → `Model`; `Model::diff(&new)` → `Changes`;
@@ -102,15 +103,15 @@ One stylesheet, "Ledger", for the console and repohub ([decisions/ui-design-syst
 
 ### Console (`console/`)
 Web UI, read-only until login. Log pages from the services' own JSON logs; the atlas from the control plane's `Master` RPC (`src/atlas/`). See `console/README.md`.
-- `console/src/access/` - login and audit (T31): `secret.rs` (random tokens, SHA-256), `store.rs` (SQLite: tokens, sessions, append-only audit, views), `routes.rs` (`/api/login`, `/api/logout`, `/api/me`, `/api/audit`, `/api/commands/{name}`, `/api/views`)
-- `console/src/operate/` - commands (T32): `catalogue.rs` (name + target + parameters → a call; danger confirmation), `thread.rs` (runs calls on the control plane and, through `getWorker`, on workers)
+- `console/src/access/` - login and audit: `secret.rs` (random tokens, SHA-256), `store.rs` (SQLite: tokens, sessions, append-only audit, views), `routes.rs` (`/api/login`, `/api/logout`, `/api/me`, `/api/audit`, `/api/commands/{name}`, `/api/views`)
+- `console/src/operate/` - commands: `catalogue.rs` (name + target + parameters → a call; danger confirmation), `thread.rs` (runs calls on the control plane and, through `getWorker`, on workers)
 - `console/src/sources/` - Log sources: `file.rs` (tracing-appender files, rotation), `gateway.rs` (journal-gatewayd, cursor resume), `journal_local.rs` (`journalctl -f`), `journal_entry.rs` (journal export JSON)
 - `console/src/parse.rs` - Parses lines per `specs/log-events.md` (lenient for plain lines)
 - `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, snapshot JSON
 - `console/src/http.rs` - axum: UI shell, `/api/model`, `/api/atlas`, one SSE `/api/stream` (`state`, `message`, `log`, `atlas` delta events)
-- `console/src/atlas/` - the map's data (T19): `client.rs` (thread reading `getTopology`, `getClusterStatus`, `getDirectory`, `listGenerations` and `getPlan` every `[atlas] refresh_millis`; snapshot + deltas), `graph.rs` (cards, links with hops, groups, drift, directory, history), `model.rs` (the JSON), `delta.rs` (SSE `atlas` event)
+- `console/src/atlas/` - the map's data: `client.rs` (thread reading `getTopology`, `getClusterStatus`, `getDirectory`, `listGenerations` and `getPlan` every `[atlas] refresh_millis`; snapshot + deltas), `graph.rs` (cards, links with hops, groups, drift, directory, history), `model.rs` (the JSON), `delta.rs` (SSE `atlas` event)
 - `console/assets/` - `index.html`, `app.js` (routing; the message map at `/messages` and the log pages), `app.css` (console-only rules; shared look from `ui/`)
-- `console/assets/atlas/` - the atlas page at `/` (T20), ES modules served from `/assets/atlas/<file>`: `main.js` (state, controls, top bar, settings in localStorage, the views dock, Mine menu and builder), `views.js` (built-in views, view ⇄ settings, Nix text, C4 notation; T30), `graph.js` (aggregation per level and group, collapse, layers, delta apply), `layout.js` (flow and radial, pins, group boxes), `canvas.js` (2D canvas drawing, pan, zoom, fit, minimap, only what is on screen), `select.js` (hit tests, click versus drag), `inspect.js` (card, link and group inspectors with source tags), `commands.js` (each inspector's commands, confirm by name, rollback preview, pcap download, on-call and runbook links; T32), `query.js` (tokens and the answer line), `atlas.css`
+- `console/assets/atlas/` - the atlas page at `/`, ES modules served from `/assets/atlas/<file>`: `main.js` (state, controls, top bar, settings in localStorage, the views dock, Mine menu and builder), `views.js` (built-in views, view ⇄ settings, Nix text, C4 notation), `graph.js` (aggregation per level and group, collapse, layers, delta apply), `layout.js` (flow and radial, pins, group boxes), `canvas.js` (2D canvas drawing, pan, zoom, fit, minimap, only what is on screen), `select.js` (hit tests, click versus drag), `inspect.js` (card, link and group inspectors with source tags), `commands.js` (each inspector's commands, confirm by name, rollback preview, pcap download, on-call and runbook links), `query.js` (tokens and the answer line), `atlas.css`
 - Service side: `control_plane/src/{logging,msglog}.rs`, `worker/src/{logging,msglog,metrics}.rs` write the convention lines; `nix/modules/console.nix`
 
 ### Cache (`cache/`)
@@ -121,8 +122,8 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/src/config.rs`, `cache/src/main.rs` - TOML config and the composition root
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
 - **Plan:** `plans/platform-local.md` (the user, 2026-12-04): rebuild the platform's Nix. Control plane, cache and console on the host (`~/.dotfiles/services/procurator.nix`), worker-1 on the host (NixOS unit `procurator-worker`), worker-2 in QEMU with its own store (`nix run .#worker`); then deploy `examples/python-server` through the control plane with `pcr-test cp` and test workers directly with `pcr-test worker` (`devtools/`). Tool reference: [devtools/README.md](../devtools/README.md). No end-to-end scenario is kept there yet (see the plan). Decision: `decisions/cp-worker-separate.md`.
-  - **The CI still deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), but the Nix that produced one (mkVm, mkSystem, format 1/2 releases) was deleted on 2026-12-04, and so were the plans that built it (system-model, ci-service, observability-ui, manual-flow-test and others). CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
-- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3, publish by store path, control-plane reconciler, dumb workers, python-server example), then the console atlas. T01–T07 done, next T08
+  - **The CI deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), now schema 3 built by `lib.<system>.deployment`, published by store path. CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
+- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3) and console atlas, both built; what remains is the end-to-end run on a cluster built from this tree (the python-server example, then every check that needs a VM).
 - **Pending plan:** `plans/rust-log-env-var.md` (T01 done, T02 pending)
 - **Completed plan:** `plans/healthcheck.md` (T01–T05 done)
 - **Completed plan:** `plans/orchestrator-lifecycle.md` (T01–T04 done)

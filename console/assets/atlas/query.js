@@ -48,7 +48,7 @@ function reach(graph, starts, forward) {
   return seen;
 }
 
-// A fact's values on a node: its own facts and its services' (T22), lists split.
+// A fact's values on a node: its own facts and its services', lists split.
 const factOf = (node, key) => node.units.flatMap((u) => [
   ...u.facts.filter((f) => f.key === key).map((f) => f.value),
   ...factsOf(u).filter((f) => f.name === key).flatMap((f) => f.value.split(", ")),
@@ -71,7 +71,7 @@ function matches(node, key, value) {
   }
 }
 
-// Hops whose target declares a weak auth (T22).
+// Hops whose target declares a weak auth.
 const weak = (edge) => [...(edge.auth ?? [])].some((a) => a === "none" || a === "password" || a === "public");
 
 // A card's name, with its scope when another card has the same name.

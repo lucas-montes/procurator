@@ -72,11 +72,11 @@ interface Master(BackendConfig) {
   # Every device port's counters since a unix time, oldest first (needs
   # `[metrics]`).
   getDeviceSeries @20 (since :Int64) -> (result :Common.Result(History.DeviceSeries, Text));
-  # Incidents (plan T28): open ones only, or every one opened since `since`,
+  # Incidents: open ones only, or every one opened since `since`,
   # newest first. Needs `[metrics]`.
   getIncidents @21 (openOnly :Bool, since :Int64) -> (result :Common.Result(History.Incidents, Text));
 
-  # Operator commands (plan T32). Each answers what it did, or why not.
+  # Operator commands. Each answers what it did, or why not.
   # Stops (or allows again) placing VMs on a worker; VMs already there stay.
   cordon @22 (workerId :Text, cordoned :Bool) -> (result :Common.Result(Text, Text));
   # Cordons the worker and names the VMs still on it: static placement
@@ -168,7 +168,7 @@ struct Topology {
   devices @3 :List(DeviceNode);   # routers and switches; none configured: empty
 }
 
-# A polled network device (plan T26).
+# A polled network device.
 struct DeviceNode {
   name @0 :Text;
   address @1 :Text;
@@ -199,11 +199,11 @@ struct VmNode {
   services @6 :List(ServiceNode);
   # Connections it opened, each judged against what its services declare.
   flows @7 :List(FlowNode);
-  # Its share of its machine's month (plan T27); monthly < 0: not priced.
+  # Its share of its machine's month; monthly < 0: not priced.
   cost @8 :CostNode;
 }
 
-# What a month costs (plan T27), in `currency`: `fixed` (price, or purchase
+# What a month costs, in `currency`: `fixed` (price, or purchase
 # over lifetime, plus extras) and `power` (average watts over a month at the
 # electricity price). For a VM, `share` of its machine's.
 struct CostNode {

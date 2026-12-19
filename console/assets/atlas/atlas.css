@@ -50,7 +50,6 @@
 .src-declared { color: var(--accent); }
 .src-observed { color: var(--cached); }
 .src-directory { color: var(--k-publish); }
-.src-new { color: var(--pend); }
 .ai-service { margin: 8px 0; }
 .ai-link { display: block; width: 100%; text-align: left; font: inherit; font-size: 12.5px; padding: 4px 6px; margin: 2px 0; border: 1px solid var(--line); border-radius: var(--radius-pill); background: transparent; color: var(--ink); cursor: pointer; }
 .ai-link:hover { border-color: var(--accent); }
@@ -68,7 +67,7 @@
 .atlas-missing b { color: var(--pend); font-weight: 600; }
 .ai-nix { font: 11.5px var(--font-data); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* Views dock, the Mine menu and the builder (plan T30). */
+/* Views dock, the Mine menu and the builder. */
 .atlas-dock { position: relative; display: flex; gap: var(--space-3); align-items: center; padding: 6px 16px; border-top: 1px solid var(--line); background: var(--panel); font-size: var(--text-sm); }
 .atlas-dock-gap { flex: 1; }
 .atlas-dock .chipbtn.active { background: var(--accent); color: var(--panel); border-color: var(--accent); }
@@ -87,7 +86,7 @@
 .atlas-viewname { display: flex; gap: 8px; align-items: baseline; margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .atlas-viewname span { font-size: var(--text-xs); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 
-/* Commands (plan T32). */
+/* Commands. */
 .ai-command { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
 .ai-command input, .ai-command select, .ai-pick select { font: inherit; font-size: 12px; width: 110px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 6px; }
 .ai-confirm { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }

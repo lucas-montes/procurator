@@ -1,4 +1,4 @@
-//! Network devices (plan T26, D7): routers and switches from platform
+//! Network devices (D7): routers and switches from platform
 //! config, polled over SNMP with net-snmp's `snmpget` and `snmpbulkwalk`
 //! (on the control plane's PATH from the Nix module). Each device's
 //! credentials come from a file of its own (TOML: `version = "2c"` with

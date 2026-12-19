@@ -41,4 +41,4 @@ Then change `flake.nix` and publish again:
 
 ## Verified
 
-Not yet: the run above against a cluster built from this tree is T16 of `context/plans/deploy-and-atlas.md`, which records the commands and outputs here with the date.
+Not yet: the run above against a cluster built from this tree is R01 of `context/plans/deploy-and-atlas.md`, which records the commands and outputs here with the date.

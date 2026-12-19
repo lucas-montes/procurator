@@ -114,10 +114,12 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
                 vm.set_observed_hash("");
                 vm.set_ip(handle.ip());
 
-                let status = if handle.health().await.is_ok() {
-                    "running"
-                } else {
+                let status = if handle.health().await.is_err() {
                     "failed"
+                } else if handle.paused() {
+                    "paused"
+                } else {
+                    "running"
                 };
                 vm.set_status(status);
                 vm.set_drifted(false);

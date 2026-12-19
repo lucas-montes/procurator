@@ -1,9 +1,9 @@
-//! `Master.getTopology`: what is published and where it runs (plan T18).
+//! `Master.getTopology`: what is published and where it runs.
 //!
 //! Built by the node from the current files, each worker's last
 //! registration, heartbeat report and inventory, and the reconciler's
 //! drift. Metrics are not in it: they stay in the series reads; each VM's
-//! flows are, judged against its declarations (plan T24).
+//! flows are, judged against its declarations.
 
 use capnp::message::ReaderOptions;
 use commands::{common_capnp, master_capnp};

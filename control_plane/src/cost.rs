@@ -1,7 +1,7 @@
-//! What machines and VMs cost a month (plan T27, D8). Platform config gives
+//! What machines and VMs cost a month (D8). Platform config gives
 //! each machine a monthly price, or a purchase price over a lifetime plus
 //! fixed monthly extras, and one electricity price per kWh. A machine's
-//! month is that fixed part plus its average measured power (T25) over a
+//! month is that fixed part plus its average measured power over a
 //! month at that price. Each VM gets a share of it: half for its vCPUs and
 //! half for its memory, against the machine's registered capacity, so a
 //! fully reserved machine's VMs add up to the machine.

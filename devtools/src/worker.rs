@@ -16,7 +16,7 @@ use crate::{error::Error, output::Table, rpc};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum WorkerCommand {
-    /// Worker status: id, health, generation, running VMs.
+    /// Worker status: id, health, running VMs.
     Read,
     /// The VMs the worker runs, with their state and routes' request counts.
     List,

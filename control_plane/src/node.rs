@@ -26,7 +26,7 @@ use crate::cost::{CostConfig, PowerAverage};
 use crate::facts::FactRules;
 use crate::incidents::{Bad, Change, Incident, Subject, Watch};
 use crate::metrics::{Measured, Recorder, VmSample};
-use crate::reconcile::{Drift, Inputs, Note, Reconciler, encode};
+use crate::reconcile::{Drift, Inputs, Ledger, Note, Reconciler, encode};
 use crate::topology::{self, MachineInput};
 use crate::{
     dto::{
@@ -254,13 +254,14 @@ impl NodeState {
     }
 
     /// The steps publishing `file` would take now, one per line.
-    /// Nothing has been applied yet as far as the control plane knows (the
-    /// ledger is the reconciler's), so every desired VM is created.
+    /// Read against the reconciler's ledger and the last heartbeats, so it
+    /// is what the reconciler would run; without `[deployments]` nothing
+    /// counts as applied.
     ///
     /// # Errors
     ///
     /// As [`Self::validate`].
-    fn preview(&self, file: &str) -> Result<String, NodeError> {
+    fn preview(&self, file: &str, ledger: Option<&Ledger>) -> Result<String, NodeError> {
         let model = Model::parse(file).map_err(unparsable)?;
         self.facts
             .check(&model)
@@ -301,7 +302,15 @@ impl NodeState {
         }
         let cluster = Cluster::new(&models, &workers)
             .map_err(|error| NodeError::Invalid(error.to_string()))?;
-        let plan = cluster.plan(&Applied::new(), &status);
+        // Why the reconciler's ledger: the preview shows the steps it would run.
+        let kept: Vec<(&str, Model<'_>)> = ledger.map_or_else(Vec::new, |ledger| {
+            ledger
+                .files()
+                .filter_map(|(path, text)| Model::parse(text).ok().map(|model| (path, model)))
+                .collect()
+        });
+        let applied = ledger.map_or_else(Applied::new, |ledger| ledger.applied(&kept));
+        let plan = cluster.plan(&applied, &status);
         if plan.is_empty() {
             return Ok(String::from("nothing to do\n"));
         }
@@ -639,7 +648,7 @@ pub struct Node {
     reconciler: Option<Reconciler>,
     /// Whether the last event may change the plan.
     replan: bool,
-    /// Subjects that read bad and the incidents open (T28).
+    /// Subjects that read bad and the incidents open.
     incidents: Watch,
 }
 
@@ -763,7 +772,10 @@ impl Node {
                 }
                 Ok(NodeReply::Installed)
             }
-            NodeEvent::Preview { file } => Ok(NodeReply::Plan(self.state.preview(&file)?)),
+            NodeEvent::Preview { file } => Ok(NodeReply::Plan(
+                self.state
+                    .preview(&file, self.reconciler.as_ref().map(Reconciler::ledger))?,
+            )),
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetTopology => self.topology(),
             NodeEvent::Devices(devices) => Ok(self.state.polled(devices)),

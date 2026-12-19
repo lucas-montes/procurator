@@ -1,6 +1,5 @@
-// The three read-only inspectors (card, link, group). Every value carries
-// where it comes from: `declared`, `directory`, `observed`, or
-// `new collector` (not collected yet; the plan task is named).
+// The three inspectors (card, link, group), with their commands (commands.js). Every value carries
+// where it comes from: `declared`, `directory` or `observed`.
 
 import { factsOf, ownerOf } from "./graph.js";
 import { declaration } from "./overlays.js";
@@ -36,7 +35,6 @@ const row = (key, value, source, warn) => el("div", { class: "ai-row" },
   el("span", { class: "ai-key" }, key),
   el("span", { class: `ai-value${warn ? " warn" : ""}` }, value),
   el("span", { class: `ai-tag src-${source.split(" ")[0]}` }, source));
-const later = (key, task) => row(key, "—", `new collector · ${task}`);
 const section = (title, ...rows) => el("section", { class: "ai-section" }, el("h3", {}, title), ...rows);
 
 function tabs(names, current, onPick, body) {
@@ -257,7 +255,7 @@ function group(ctx, name) {
   ];
 }
 
-// What a card, link or group's commands act on (plan T32).
+// What a card, link or group's commands act on.
 const vmUnits = (node) => node.units.filter((u) => u.kind === "vm");
 const picked = new Map(); // card id -> the VM picked among its VMs
 
@@ -302,7 +300,7 @@ function groupTarget(ctx, name) {
   return null;
 }
 
-// What the units cost a month (T27): one unit's split, else the sum of the
+// What the units cost a month: one unit's split, else the sum of the
 // priced ones ("—" when none is), per currency.
 function costRow(units) {
   if (units.length === 1) {

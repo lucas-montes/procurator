@@ -110,7 +110,7 @@ struct DeviceSeries {
   points @0 :List(DevicePoint);
 }
 
-# Something bad for longer than the control plane's threshold (plan T28).
+# Something bad for longer than the control plane's threshold.
 struct Incident {
   id @0 :Int64;
   openedAt @1 :Int64;           # when it turned bad

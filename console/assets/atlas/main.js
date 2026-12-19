@@ -561,7 +561,7 @@ function shell() {
   return root;
 }
 
-// ---------- views (plan T30) ----------
+// ---------- views ----------
 
 // Changing requests carry this header, which a cross-site form cannot send.
 const MUTATE = { "content-type": "application/json", "x-procurator": "1" };

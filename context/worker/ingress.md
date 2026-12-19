@@ -38,7 +38,7 @@ services (P7 in `../decisions/deployment-pipeline.md`). Code:
     connections from each other, against P2's "workers only open
     connections outward"; a decision for the user.
   - **Firewall:** nothing stops a VM from reaching another VM's IP directly,
-    around the ingress. The plan's nftables rules on each TAP (a VM reaches
+    around the ingress. Per-TAP nftables rules (a VM reaches
     only the ingress) are not written.
   - **Refusals are not counted:** a 403 never reaches a VM's counters, so
     the atlas shows no undeclared call the ingress refused.

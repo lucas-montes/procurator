@@ -1,4 +1,4 @@
-//! Console login, sessions, the audit log and saved views (plan T30, T31).
+//! Console login, sessions, the audit log and saved views.
 
 mod routes;
 mod secret;

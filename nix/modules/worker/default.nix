@@ -18,7 +18,7 @@ in
       inherit (toml) type;
       description = "The worker's TOML config, over the defaults in config.nix.";
     };
-    # Hardware the inventory reports (plan T25). Off: those parts read "unknown".
+    # Hardware the inventory reports. Off: those parts read "unknown".
     hardware = {
       lldp = lib.mkEnableOption "lldpd, so the inventory names each NIC's LLDP neighbour (`lldpcli`)";
       smart = lib.mkEnableOption "smartmontools on the worker's PATH; SMART stays unknown while the sandboxed worker may not open the disks";
@@ -59,7 +59,7 @@ in
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       # nix-store: the worker substitutes the boot files a VM names. nft and
-      # tcpdump: operator flow filters and captures on a VM's tap (plan T32).
+      # tcpdump: operator flow filters and captures on a VM's tap.
       path = [
         pkgs.nix
         pkgs.nftables
