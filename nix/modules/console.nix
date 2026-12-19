@@ -6,13 +6,20 @@
 }:
 let
   cfg = config.services.procurator.console;
+  controlPlane = config.services.procurator.control-plane;
   toml = pkgs.formats.toml { };
 
-  # console/src/config.rs. No default: `sources`.
+  # console/src/config.rs. No default: `sources`. Optional: `atlas.master_addr`.
   defaults = {
     http_addr = "127.0.0.1:8095"; # no auth: loopback or a trusted network
     bootstrap_entries = 2000;
     stale_after_millis = 15000;
+    # The map (`/api/atlas`): read from the control plane on this host when
+    # it runs here; set `atlas.master_addr` for one elsewhere.
+    atlas = {
+      refresh_millis = 5000;
+    }
+    // lib.optionalAttrs controlPlane.enable { master_addr = controlPlane.settings.addr; };
   };
 in
 {

@@ -98,11 +98,12 @@ One stylesheet, "Ledger", for the console and repohub ([decisions/ui-design-syst
 - `ui/src/lib.rs`: `ui::STYLESHEET`, served by both apps at `ui::STYLESHEET_PATH` (`/assets/ui.css`); `ui::CHARTS_JS` (`ui/js/`: uPlot 1.6.30 vendored + `charts.js`, draws `[data-chart]` JSON) at `/assets/charts.js`
 
 ### Console (`console/`)
-Read-only web UI built only from the services' own JSON logs (no RPC, no pushed telemetry). See `console/README.md`.
+Read-only web UI. Log pages from the services' own JSON logs; the atlas from the control plane's `Master` RPC (`src/atlas/`). See `console/README.md`.
 - `console/src/sources/` - Log sources: `file.rs` (tracing-appender files, rotation), `gateway.rs` (journal-gatewayd, cursor resume), `journal_local.rs` (`journalctl -f`), `journal_entry.rs` (journal export JSON)
 - `console/src/parse.rs` - Parses lines per `specs/log-events.md` (lenient for plain lines)
 - `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, snapshot JSON
-- `console/src/http.rs` - axum: UI shell, `/api/model`, one SSE `/api/stream`
+- `console/src/http.rs` - axum: UI shell, `/api/model`, `/api/atlas`, one SSE `/api/stream` (`state`, `message`, `log`, `atlas` delta events)
+- `console/src/atlas/` - the map's data (T19): `client.rs` (thread reading `getTopology`, `getClusterStatus`, `getDirectory`, `listGenerations` and `getPlan` every `[atlas] refresh_millis`; snapshot + deltas), `graph.rs` (cards, links with hops, groups, drift, directory, history), `model.rs` (the JSON), `delta.rs` (SSE `atlas` event)
 - `console/assets/` - `index.html`, `app.js` (routing, map, pages), `app.css` (console-only rules; shared look from `ui/`)
 - Service side: `control_plane/src/{logging,msglog}.rs`, `worker/src/{logging,msglog,metrics}.rs` write the convention lines; `nix/modules/console.nix`
 

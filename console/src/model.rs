@@ -662,6 +662,9 @@ mod tests {
             service = "worker:w1"
             kind = "file"
             path = "w1.log"
+
+            [atlas]
+            refresh_millis = 5000
             "#,
         )
         .expect("config");

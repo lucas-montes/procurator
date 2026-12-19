@@ -1,15 +1,17 @@
 # Console (as built)
 
-Read-only web UI that shows the cluster live, built **only from the logs the
-services already write**. It performs no actions and makes no RPC calls;
-services don't know it exists. Committed as `6817a90`.
+Read-only web UI that shows the cluster live. The log pages are built
+**only from the logs the services already write**; the atlas data (`src/atlas/`,
+plan T19) is read from the control plane's `Master` RPC. It performs no
+actions.
 Log convention:
 `specs/log-events.md`. User-facing doc: `console/README.md`.
 
 ## Decisions (agreed with the user)
 - Read-only: "the console does nothing, only shows information".
-- Data comes only from parsing each service's own `tracing` JSON logs. No
-  shared telemetry crate, no logs pushed to the control plane.
+- Log pages: data only from parsing each service's own `tracing` JSON logs.
+  No shared telemetry crate, no logs pushed to the control plane. The atlas
+  reads the control plane instead (`../decisions/console-atlas.md`).
 - Real-time only, no history. A short bootstrap read-back at startup rebuilds
   current state from the periodic state lines.
 - Log source is a per-service config knob: `file` (manual runs, one machine),
@@ -43,7 +45,9 @@ Log convention:
 
 ## Console crate (`console/`)
 - `src/config.rs` (TOML; options documented in `nix/modules/console.nix`): `http_addr` (default `127.0.0.1:8095`),
-  `bootstrap_entries` (2000), `stale_after_millis` (15000), `sources`
+  `bootstrap_entries` (2000), `stale_after_millis` (15000), `sources`,
+  `[atlas]` `refresh_millis` (5000) and `master_addr` (optional; the module
+  defaults it to the local control plane's `addr` when one runs on the host)
   `[[sources]]` tables `{name, service: control_plane|worker:<id>, kind, <kind fields>}`
   (`kind`: `file` + `path`, `journal_gateway` + `url`/`unit`, `journal_local` + `unit`). `service` resolves the
   `self` endpoint.
@@ -57,8 +61,24 @@ Log convention:
   Messages and logs are live only (older than `LIVE_SLACK_MS` = 2 s are not
   fanned out, so the bootstrap doesn't replay old traffic).
 - `src/http.rs`: `/` and page routes serve one HTML shell; `/assets/app.js`,
-  `/assets/app.css`; `GET /api/model` snapshot; **one** SSE `/api/stream`
-  with `state`, `message`, `log`, `lagged` events.
+  `/assets/app.css`; `GET /api/model` snapshot; `GET /api/atlas` snapshot;
+  **one** SSE `/api/stream` with `state`, `message`, `log`, `atlas`, `lagged`
+  events.
+- `src/atlas/` (T19): a thread (`client.rs`, Cap'n Proto on a `LocalSet`)
+  reads `getTopology`, `getClusterStatus`, `getDirectory`, and per scope
+  `listGenerations` and `getPlan` (lines of that scope only) every
+  `[atlas] refresh_millis`, redialing after any failure. `graph.rs` builds
+  the snapshot (`model.rs`): cards (`vm:<key>`, `machine:<id>`,
+  `ingress:<machine>`, `external:internet`; orphan VMs get their own card),
+  links (Internet to each routing ingress; each declared route from the
+  worker's ingress to the VM, with the ingress counters summed over the
+  VM's paths and req/s from the previous read; hops ingress, bridge, TAP,
+  VM IP, only those known), groups (project scope, machine), drift,
+  directory, history. Each fact carries `source` (`declared`, `observed`).
+  Every change goes out as one `atlas` event (`delta.rs`: cards and links
+  added or changed by id, removed ids, the rest whole when it changed).
+  Not yet: declared calls (T21), spans and flows (T23, T24), effective
+  facts and zones (T22), hardware (T25).
 - `assets/app.js`: client routing, SVG map with pulses per message kind,
   machine/unit/VM/sources pages, client-side filtering.
 

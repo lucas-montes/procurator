@@ -1,6 +1,6 @@
 //! HTTP surface: one HTML shell (the UI routes by URL in `app.js`), its two
-//! assets, the model snapshot, and one live SSE stream carrying `state`,
-//! `message` and `log` events. One stream per page matters: browsers allow
+//! assets, the model and atlas snapshots, and one live SSE stream carrying
+//! `state`, `message`, `log` and `atlas` (map changes) events. One stream per page matters: browsers allow
 //! only six HTTP/1.1 connections per host. Read-only: there is no route that
 //! changes anything.
 
@@ -29,6 +29,9 @@ struct AppState {
     snapshot: watch::Receiver<Bytes>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
+    /// The map (`crate::atlas`) and its changes.
+    atlas: watch::Receiver<Bytes>,
+    atlas_deltas: broadcast::Sender<String>,
 }
 
 /// Serves the console until the listener fails.
@@ -41,14 +44,18 @@ pub async fn serve(
     snapshot: watch::Receiver<Bytes>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
+    (atlas, atlas_deltas): (watch::Receiver<Bytes>, broadcast::Sender<String>),
 ) -> std::io::Result<()> {
     let state = AppState {
         snapshot,
         messages,
         logs,
+        atlas,
+        atlas_deltas,
     };
     let router = Router::new()
         .route("/api/model", get(model))
+        .route("/api/atlas", get(atlas_snapshot))
         .route("/api/stream", get(live_stream))
         .route("/assets/app.js", get(app_js))
         .route("/assets/app.css", get(app_css))
@@ -88,6 +95,12 @@ async fn model(State(state): State<AppState>) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/json")], body)
 }
 
+/// The map's latest snapshot (`crate::atlas`).
+async fn atlas_snapshot(State(state): State<AppState>) -> impl IntoResponse {
+    let body = state.atlas.borrow().clone();
+    ([(header::CONTENT_TYPE, "application/json")], body)
+}
+
 /// The snapshot now and on every change (`state`), plus live `message` and
 /// `log` events. A browser that falls behind gets a `lagged` event with the
 /// number of skipped events.
@@ -109,7 +122,11 @@ async fn live_stream(
     });
     let messages = broadcast_events(state.messages.subscribe(), "message");
     let logs = broadcast_events(state.logs.subscribe(), "log");
-    let events = stream::select(states, stream::select(messages, logs));
+    let atlas = broadcast_events(state.atlas_deltas.subscribe(), "atlas");
+    let events = stream::select(
+        states,
+        stream::select(messages, stream::select(logs, atlas)),
+    );
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 

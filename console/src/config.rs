@@ -6,6 +6,10 @@
 //! bootstrap_entries = 2000
 //! stale_after_millis = 15000
 //!
+//! [atlas]
+//! master_addr = "127.0.0.1:7001"   # optional: without it the map stays empty
+//! refresh_millis = 5000
+//!
 //! [[sources]]
 //! name = "cp"
 //! service = "control_plane"
@@ -104,6 +108,29 @@ pub struct Config {
     /// A worker with no state line for this long is shown as unhealthy.
     stale_after_millis: u64,
     sources: Vec<SourceConfig>,
+    /// The map (`src/atlas/`): where the control plane is and how often it
+    /// is read.
+    atlas: AtlasConfig,
+}
+
+/// The `[atlas]` section.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AtlasConfig {
+    /// The control plane's `Master` address; none: the map stays empty.
+    master_addr: Option<SocketAddr>,
+    /// How often the control plane is read for the map.
+    refresh_millis: std::num::NonZeroU64,
+}
+
+impl AtlasConfig {
+    pub fn master_addr(&self) -> Option<SocketAddr> {
+        self.master_addr
+    }
+
+    pub fn refresh(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(self.refresh_millis.get())
+    }
 }
 
 impl Config {
@@ -171,6 +198,10 @@ impl Config {
         &self.sources
     }
 
+    pub fn atlas(&self) -> &AtlasConfig {
+        &self.atlas
+    }
+
     pub fn into_sources(self) -> Vec<SourceConfig> {
         self.sources
     }
@@ -182,7 +213,7 @@ mod tests {
 
     fn parse(sources: &str) -> Result<Config, String> {
         Config::parse(&format!(
-            "http_addr = \"127.0.0.1:8095\"\nbootstrap_entries = 2000\nstale_after_millis = 15000\n{sources}"
+            "http_addr = \"127.0.0.1:8095\"\nbootstrap_entries = 2000\nstale_after_millis = 15000\n{sources}\n[atlas]\nrefresh_millis = 5000\n"
         ))
     }
 

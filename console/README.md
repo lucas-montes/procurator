@@ -8,7 +8,7 @@ A small web server and UI that shows the cluster live:
 - **Machine, unit and VM pages:** status, live metrics, logs and messages.
 - **Sources page:** the health of every log source.
 
-It builds everything **only by reading the logs each service already writes**. Services don't send anything anywhere and don't know the console exists. The console performs no actions and makes no RPC calls.
+The log pages are built **only by reading the logs each service already writes**: services don't send anything anywhere for them. The atlas data (`/api/atlas`) is read from the control plane's `Master` RPC. The console performs no actions.
 
 ## How
 
@@ -49,6 +49,10 @@ service = "worker:worker-1"
 kind = "journal_gateway"
 url = "http://10.0.0.11:19531"
 unit = "procurator-worker.service"
+
+[atlas]
+master_addr = "127.0.0.1:7001"   # optional: the control plane; without it the map stays empty
+refresh_millis = 5000            # how often it is read
 ```
 
 ## Run it by hand
@@ -84,13 +88,16 @@ services.procurator.console = {
 |---|---|
 | `/`, `/machines[/<id>]`, `/units[/<unit>]`, `/vms/<worker>/<key>`, `/sources` | The UI (one HTML shell, routed in `assets/app.js`) |
 | `GET /api/model` | Current snapshot (JSON) |
-| `GET /api/stream` | SSE: `state` (snapshot on change), `message`, `log`, `lagged` |
+| `GET /api/atlas` | The map's snapshot (JSON): scopes, cards, links with hops and ingress counters, groups, drift, directory, history (`src/atlas/model.rs`) |
+| `GET /api/stream` | SSE: `state` (snapshot on change), `message`, `log`, `atlas` (map changes: cards and links added or changed, removed ids, the rest when it changed), `lagged` |
 
 There is one stream per page because browsers allow only six HTTP/1.1 connections per host.
 
 ## Status
 
 Not done yet:
+
+- **The atlas page** (T20): `/api/atlas` and its events are served, nothing draws them yet.
 
 - **No authentication or TLS.** It binds to loopback by default. journal-gatewayd has no authentication either.
 - **Deployment units are not published yet.** VMs are grouped by a `unit` field only if their logs carry one, so everything is "ungrouped" for now.

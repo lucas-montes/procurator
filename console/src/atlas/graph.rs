@@ -1,0 +1,545 @@
+//! Builds the atlas (D1) from what the control plane answers: the topology
+//! (`getTopology`), the cluster status (ingress counters and VM load), the
+//! directory and each scope's history.
+//!
+//! Cards: one per VM (an orphan VM too), machine, worker ingress that
+//! routes, and the Internet. Links: the Internet to each such ingress, and
+//! each declared route from its worker's ingress to the VM, with the
+//! ingress counters and the hops packets take (ingress, bridge, TAP, the
+//! VM's NIC). Declared calls (T21), spans and flows (T23, T24), effective
+//! facts and zones (T22) and hardware (T25) are not in it yet.
+
+use commands::{common_capnp, master_capnp};
+
+use super::model::{
+    Atlas, Directory, Drift, Fact, Group, History, Hop, Link, Live, Load, Node, Observed, Port,
+    ServiceCard, Team, User,
+};
+
+/// What one refresh read from the control plane.
+pub struct Sources<'a> {
+    now: i64,
+    topology: master_capnp::topology::Reader<'a>,
+    status: Option<common_capnp::cluster_status::Reader<'a>>,
+    directory: Option<master_capnp::directory::Reader<'a>>,
+    history: Vec<History>,
+}
+
+impl<'a> Sources<'a> {
+    #[must_use]
+    pub fn new(
+        now: i64,
+        topology: master_capnp::topology::Reader<'a>,
+        (status, directory): (
+            Option<common_capnp::cluster_status::Reader<'a>>,
+            Option<master_capnp::directory::Reader<'a>>,
+        ),
+        history: Vec<History>,
+    ) -> Self {
+        Self {
+            now,
+            topology,
+            status,
+            directory,
+            history,
+        }
+    }
+}
+
+fn text(reader: capnp::text::Reader<'_>) -> Result<String, capnp::Error> {
+    Ok(String::from(reader.to_str()?))
+}
+
+/// The atlas.
+///
+/// # Errors
+///
+/// When an answer does not read as its schema.
+pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
+    let topology = sources.topology;
+    let statuses = match sources.status {
+        Some(status) => Some(status.get_vms()?),
+        None => None,
+    };
+    let mut nodes: Vec<Node> = Vec::new();
+    let mut links: Vec<Link> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut live: Vec<Live> = Vec::new();
+    let mut declared: Vec<String> = Vec::new();
+    // Per machine with routes: the requests its routes saw, for the link
+    // from the Internet.
+    let mut ingress: Vec<(String, Option<Observed>)> = Vec::new();
+
+    for scope in topology.get_scopes()? {
+        let (project, environment) = (text(scope.get_project()?)?, text(scope.get_environment()?)?);
+        let revision = text(scope.get_revision()?)?;
+        live.push(Live::new(
+            (project.clone(), environment.clone()),
+            scope.get_generation(),
+            revision.clone(),
+            text(scope.get_store_path()?)?,
+        ));
+        let mut members = Vec::new();
+        for vm in scope.get_vms()? {
+            let status = match &statuses {
+                Some(list) => find_status(*list, vm.get_key()?.to_str()?)?,
+                None => None,
+            };
+            let node = vm_card(
+                vm,
+                (&project, &environment, &revision),
+                scope.get_generation(),
+                status,
+                (&mut links, &mut ingress),
+            )?;
+            members.push(String::from(node.id()));
+            declared.push(text(vm.get_key()?)?);
+            nodes.push(node);
+        }
+        groups.push(Group::new(
+            (
+                format!("project:{project}/{environment}"),
+                "project",
+                format!("{project}/{environment}"),
+            ),
+            members,
+            vec![
+                Fact::new("generation", scope.get_generation().to_string(), "declared"),
+                Fact::new("revision", revision, "declared"),
+            ],
+        ));
+    }
+
+    machines(topology, &declared, &mut nodes, &mut groups)?;
+    ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
+
+    let mut drift = Vec::new();
+    for entry in topology.get_drift()? {
+        drift.push(Drift::new(
+            text(entry.get_worker()?)?,
+            text(entry.get_vm()?)?,
+            text(entry.get_kind()?)?,
+        ));
+    }
+    let directory = match sources.directory {
+        Some(reader) => directory(reader)?,
+        None => Directory::default(),
+    };
+    let convergence = sources.status.map_or(
+        0,
+        common_capnp::cluster_status::Reader::get_convergence_percent,
+    );
+    Ok(Atlas::new(
+        sources.now,
+        convergence,
+        live,
+        nodes,
+        links,
+        groups,
+        drift,
+        (directory, sources.history),
+    ))
+}
+
+/// A VM's card, and its route links (added to `links`, their requests to
+/// the worker's ingress total).
+fn vm_card(
+    vm: master_capnp::vm_node::Reader<'_>,
+    (project, environment, revision): (&str, &str, &str),
+    generation: u64,
+    status: Option<common_capnp::vm_status::Reader<'_>>,
+    (links, ingress): (&mut Vec<Link>, &mut Vec<(String, Option<Observed>)>),
+) -> Result<Node, capnp::Error> {
+    let key = text(vm.get_key()?)?;
+    let id = format!("vm:{key}");
+    let worker = text(vm.get_worker()?)?;
+    let network = vm.get_network()?;
+    let services = service_cards(vm.get_services()?)?;
+    let state = text(vm.get_state()?)?;
+    let health = vm_health(&state, vm.get_services()?)?;
+    let mut facts = vec![
+        Fact::new("cpus", vm.get_cpus().to_string(), "declared"),
+        Fact::new("memory_mib", vm.get_memory_mi_b().to_string(), "declared"),
+        Fact::new("generation", generation.to_string(), "declared"),
+        Fact::new("revision", String::from(revision), "declared"),
+    ];
+    for (name, value) in [
+        ("ip", network.get_ip()?),
+        ("tap", network.get_tap()?),
+        ("mac", network.get_mac()?),
+        ("bridge", network.get_bridge()?),
+    ] {
+        let value = text(value)?;
+        if !value.is_empty() {
+            facts.push(Fact::new(name, value, "observed"));
+        }
+    }
+    let observed = match status {
+        Some(status) => observed(status.get_requests()?),
+        None => None,
+    };
+    for service in vm.get_services()? {
+        for route in service.get_routes()? {
+            // Why only known hops: a VM its worker has not listed in an
+            // inventory yet has no TAP or IP.
+            let mut hops = vec![Hop::new(
+                "ingress",
+                format!("ingress@{worker}"),
+                worker.clone(),
+            )];
+            for (kind, name) in [
+                ("bridge", text(network.get_bridge()?)?),
+                ("tap", text(network.get_tap()?)?),
+                ("vm-nic", text(network.get_ip()?)?),
+            ] {
+                if !name.is_empty() {
+                    hops.push(Hop::new(kind, name, worker.clone()));
+                }
+            }
+            links.push(Link::new(
+                ("route", format!("ingress:{worker}"), id.clone()),
+                "http",
+                Some(text(route.get_port()?)?),
+                Some(text(route.get_host()?)?),
+                true,
+                observed.clone(),
+                hops,
+            ));
+            add_ingress(ingress, &worker, observed.as_ref());
+        }
+    }
+    Ok(Node::new(
+        id,
+        "vm",
+        key,
+        (
+            Some(String::from(project)),
+            Some(String::from(environment)),
+            Some(worker),
+        ),
+        state,
+        health,
+        facts,
+        (services, status.map(load).transpose()?),
+    ))
+}
+
+/// The Internet's card, and each routing worker's ingress card and link.
+fn ingress_cards(
+    ingress: Vec<(String, Option<Observed>)>,
+    nodes: &mut Vec<Node>,
+    links: &mut Vec<Link>,
+    groups: &mut [Group],
+) {
+    if !ingress.is_empty() {
+        nodes.push(Node::new(
+            String::from("external:internet"),
+            "external",
+            String::from("Internet"),
+            (None, None, None),
+            String::from("up"),
+            "unknown",
+            Vec::new(),
+            (Vec::new(), None),
+        ));
+    }
+    for (machine, observed) in ingress {
+        nodes.push(Node::new(
+            format!("ingress:{machine}"),
+            "ingress",
+            format!("ingress@{machine}"),
+            (None, None, Some(machine.clone())),
+            String::from("up"),
+            "unknown",
+            Vec::new(),
+            (Vec::new(), None),
+        ));
+        links.push(Link::new(
+            (
+                "ingress",
+                String::from("external:internet"),
+                format!("ingress:{machine}"),
+            ),
+            "http",
+            None,
+            None,
+            true,
+            observed,
+            vec![Hop::new(
+                "ingress",
+                format!("ingress@{machine}"),
+                machine.clone(),
+            )],
+        ));
+        if let Some(group) = groups.iter_mut().find(|group| group.is_machine(&machine)) {
+            group.add_member(format!("ingress:{machine}"));
+        }
+    }
+}
+
+/// The machine cards and groups; a VM a machine reports that no file
+/// declares gets its own card, marked orphan.
+fn machines(
+    topology: master_capnp::topology::Reader<'_>,
+    declared: &[String],
+    nodes: &mut Vec<Node>,
+    groups: &mut Vec<Group>,
+) -> Result<(), capnp::Error> {
+    for machine in topology.get_machines()? {
+        let id = text(machine.get_id()?)?;
+        let state = text(machine.get_state()?)?;
+        let health = match state.as_str() {
+            "connected" => "healthy",
+            "disconnected" => "failed",
+            _ => "unknown",
+        };
+        let (capacity, ceiling, subnet) = (
+            machine.get_capacity()?,
+            machine.get_ceiling()?,
+            machine.get_subnet()?,
+        );
+        let mut facts = vec![
+            Fact::new("cpus", capacity.get_cpus().to_string(), "observed"),
+            Fact::new(
+                "memory_mib",
+                capacity.get_memory_mi_b().to_string(),
+                "observed",
+            ),
+            Fact::new(
+                "ceiling",
+                format!(
+                    "{} CPU, {} MiB",
+                    ceiling.get_cpus(),
+                    ceiling.get_memory_mi_b()
+                ),
+                "observed",
+            ),
+        ];
+        let bridge = text(subnet.get_bridge()?)?;
+        if !bridge.is_empty() {
+            facts.push(Fact::new("bridge", bridge, "observed"));
+            facts.push(Fact::new(
+                "gateway",
+                text(subnet.get_gateway()?)?,
+                "observed",
+            ));
+            facts.push(Fact::new(
+                "subnet",
+                format!(
+                    "{}-{}/{}",
+                    subnet.get_first()?.to_str()?,
+                    subnet.get_last()?.to_str()?,
+                    subnet.get_netmask()?.to_str()?
+                ),
+                "observed",
+            ));
+        }
+        let mut members: Vec<String> = nodes
+            .iter()
+            .filter(|node| node.is_on(&id))
+            .map(|node| String::from(node.id()))
+            .collect();
+        for vm in machine.get_vms()? {
+            let key = vm?.to_str()?;
+            if declared.iter().any(|known| known == key) {
+                continue;
+            }
+            let node_id = format!("vm:{key}");
+            nodes.push(Node::new(
+                node_id.clone(),
+                "vm",
+                String::from(key),
+                (None, None, Some(id.clone())),
+                String::from("running"),
+                "unknown",
+                vec![Fact::new(
+                    "orphan",
+                    String::from("no file declares it"),
+                    "observed",
+                )],
+                (Vec::new(), None),
+            ));
+            members.push(node_id);
+        }
+        nodes.push(Node::new(
+            format!("machine:{id}"),
+            "machine",
+            id.clone(),
+            (None, None, Some(id.clone())),
+            state,
+            health,
+            facts.clone(),
+            (Vec::new(), None),
+        ));
+        groups.push(Group::new(
+            (format!("machine:{id}"), "machine", id),
+            members,
+            facts,
+        ));
+    }
+    Ok(())
+}
+
+/// Adds `observed` to `machine`'s ingress total.
+fn add_ingress(
+    ingress: &mut Vec<(String, Option<Observed>)>,
+    machine: &str,
+    observed: Option<&Observed>,
+) {
+    match ingress.iter_mut().find(|(on, _)| on == machine) {
+        Some((_, total)) => {
+            if let Some(observed) = observed {
+                *total = Some(match total.take() {
+                    Some(sum) => sum.plus(observed),
+                    None => observed.clone(),
+                });
+            }
+        }
+        None => ingress.push((String::from(machine), observed.cloned())),
+    }
+}
+
+fn find_status<'a>(
+    list: capnp::struct_list::Reader<'a, common_capnp::vm_status::Owned>,
+    key: &str,
+) -> Result<Option<common_capnp::vm_status::Reader<'a>>, capnp::Error> {
+    for status in list {
+        if status.get_id()?.to_str()? == key {
+            return Ok(Some(status));
+        }
+    }
+    Ok(None)
+}
+
+fn load(status: common_capnp::vm_status::Reader<'_>) -> Result<Load, capnp::Error> {
+    let metrics = status.get_metrics()?;
+    Ok(Load::new(
+        metrics.get_cpu_ms(),
+        metrics.get_memory_usage(),
+        (
+            metrics.get_network_rx_bytes(),
+            metrics.get_network_tx_bytes(),
+        ),
+        status.get_uptime(),
+    ))
+}
+
+/// The VM's ingress counters, summed over its paths; none when it saw no
+/// request.
+fn observed(
+    requests: capnp::struct_list::Reader<'_, common_capnp::endpoint_stats::Owned>,
+) -> Option<Observed> {
+    let mut sum: Option<Observed> = None;
+    for path in requests {
+        let one = Observed::new(
+            path.get_requests(),
+            (path.get_client_errors(), path.get_server_errors()),
+            (path.get_latency_ms_sum(), path.get_latency_ms_max()),
+        );
+        sum = Some(match sum {
+            Some(total) => total.plus(&one),
+            None => one,
+        });
+    }
+    sum
+}
+
+/// `failed` and `absent` VMs are failed and missing; a running one is
+/// degraded while any service's check is not passing.
+fn vm_health(
+    state: &str,
+    services: capnp::struct_list::Reader<'_, master_capnp::service_node::Owned>,
+) -> Result<&'static str, capnp::Error> {
+    Ok(match state {
+        "failed" => "failed",
+        "absent" => "missing",
+        "running" => {
+            let mut health = "healthy";
+            for service in services {
+                let result = service.get_health_state()?.to_str()?;
+                if result == "failing" || result == "retrying" {
+                    health = "degraded";
+                }
+            }
+            health
+        }
+        _ => "unknown",
+    })
+}
+
+fn service_cards(
+    services: capnp::struct_list::Reader<'_, master_capnp::service_node::Owned>,
+) -> Result<Vec<ServiceCard>, capnp::Error> {
+    let mut cards = Vec::with_capacity(services.len() as usize);
+    for service in services {
+        let mut ports = Vec::new();
+        for port in service.get_ports()? {
+            ports.push(Port::new(text(port.get_name()?)?, port.get_number()));
+        }
+        cards.push(ServiceCard::new(
+            (
+                text(service.get_name()?)?,
+                text(service.get_package()?)?,
+                text(service.get_reload()?)?,
+            ),
+            ports,
+            (
+                endpoint(service.get_health()?)?,
+                endpoint(service.get_metrics()?)?,
+            ),
+            text(service.get_health_state()?)?,
+        ));
+    }
+    Ok(cards)
+}
+
+fn endpoint(
+    endpoint: master_capnp::endpoint_node::Reader<'_>,
+) -> Result<Option<String>, capnp::Error> {
+    let port = endpoint.get_port()?.to_str()?;
+    if port.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!("{port} {}", endpoint.get_path()?.to_str()?)))
+}
+
+fn directory(reader: master_capnp::directory::Reader<'_>) -> Result<Directory, capnp::Error> {
+    let mut users = Vec::new();
+    for user in reader.get_users()? {
+        let mut contacts = Vec::new();
+        for contact in user.get_contacts()? {
+            contacts.push(format!(
+                "{}:{}",
+                contact.get_kind()?.to_str()?,
+                contact.get_value()?.to_str()?
+            ));
+        }
+        users.push(User::new(
+            text(user.get_id()?)?,
+            text(user.get_name()?)?,
+            contacts,
+        ));
+    }
+    let mut teams = Vec::new();
+    for group in reader.get_groups()? {
+        let mut runbooks = Vec::new();
+        for runbook in group.get_runbooks()? {
+            runbooks.push((text(runbook.get_title()?)?, text(runbook.get_url()?)?));
+        }
+        teams.push(Team::new(
+            (text(group.get_id()?)?, text(group.get_name()?)?),
+            texts(group.get_everyone()?)?,
+            texts(group.get_on_call_now()?)?,
+            runbooks,
+        ));
+    }
+    Ok(Directory::new(users, teams))
+}
+
+fn texts(list: capnp::text_list::Reader<'_>) -> Result<Vec<String>, capnp::Error> {
+    let mut out = Vec::with_capacity(list.len() as usize);
+    for item in list {
+        out.push(text(item?)?);
+    }
+    Ok(out)
+}

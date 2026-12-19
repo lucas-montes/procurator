@@ -1,6 +1,7 @@
 //! Procurator console: a read-only web UI that shows the cluster live by
 //! following each service's own logs (see `context/specs/log-events.md`).
 
+mod atlas;
 mod config;
 mod http;
 mod model;
@@ -33,6 +34,12 @@ async fn main() {
     });
 
     let http_addr = config.http_addr();
+    let feed = atlas::spawn(config.atlas().master_addr(), config.atlas().refresh()).unwrap_or_else(
+        |err| {
+            eprintln!("cannot start the atlas: {err}");
+            std::process::exit(1);
+        },
+    );
     let entries = config.bootstrap_entries();
     let (model, channels) = model::Model::new(config.sources(), config.stale_after_millis());
 
@@ -57,7 +64,7 @@ async fn main() {
     tokio::spawn(model.run(events_rx));
     let (snapshot, messages, logs) = channels.into_parts();
 
-    if let Err(err) = http::serve(http_addr, snapshot, messages, logs).await {
+    if let Err(err) = http::serve(http_addr, snapshot, messages, logs, feed.into_parts()).await {
         tracing::error!(%err, "console HTTP server failed");
         std::process::exit(1);
     }

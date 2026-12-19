@@ -1,6 +1,6 @@
 # Console atlas: the cluster map
 
-Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Not built. Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
+Status: target design, approved by the user on 2026-12-15 ("this is perfect"). Data side partly built: topology (T18), directory (T17), console `/api/atlas` and SSE deltas (T19); the page is not built (T20). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md). Architecture choices (accepted): [../decisions/console-atlas.md](../decisions/console-atlas.md).
 
 Interactive prototype (canvas page "v7 — atlas", board `Atlas.dc.html`): https://claude.ai/artifact/WrdXarK2o1KWc4tzJiDxxp. The prototype uses invented data. Earlier pages on the same canvas (C4 diagrams, v3 cluster map, v5 question maps) are superseded by this design.
 

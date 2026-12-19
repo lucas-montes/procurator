@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15, T17 and T18 done; T16 waits on its manual run. Next: T19. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T19 done; T16 waits on its manual run. Next: T20. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -458,7 +458,11 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Config:** `master_addr` in the console TOML and `nix/modules/console.nix`.
 - **Done:** with the control plane and two workers, `/api/atlas` returns the placed example services, their routes, ingress observations and metrics. SSE deltas follow publishes and health changes.
 - **Verify:** console unit tests on the graph builder from fixtures; `curl` against the dev cluster.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** `console/src/atlas/` (`client.rs` thread on a `LocalSet` reading `getTopology`, `getClusterStatus`, `getDirectory`, per scope `listGenerations` and `getPlan` filtered to the scope; `graph.rs`; `model.rs`; `delta.rs`). Cards per VM (orphans too), machine, routing ingress, the Internet; links Internet→ingress and ingress→VM per declared route with ingress counters and req/s, hops ingress/bridge/TAP/VM IP (known ones only); groups per scope and machine; drift; directory; history. `GET /api/atlas`; SSE `atlas` deltas. Config `[atlas] master_addr` (optional), `refresh_millis`; Nix defaults 5000 and the local control plane's `addr`.
+  - **Checked** (2026-12-19, this tree's control plane on 127.0.0.1:17005 with alpha on w1 and beta on w2, this tree's worker as w1, console on 127.0.0.1:17095): `/api/atlas` listed both scopes, both VMs (`absent`/`missing`), w1 `connected` with capacity and subnet facts, w2 `unseen`, both ingress cards and four links, groups, drift `w1 web.dev.alpha missing`, and per-scope history with plans. A 40 s SSE recording caught one `atlas` event after publishing alpha generation 2 (VM card changed, `live` alpha g2, plans) and one after stopping the worker (`machine:w1` disconnected/failed). Clippy clean; console tests pass (fixture configs gained `[atlas]`).
+  - **Not verified:** ingress observations, load and hops beyond the ingress need a VM serving traffic (T16 run); declared calls, spans, flows, zones and effective facts come with T21–T24.
+  - **No tests written** (rule). Proposed: graph-builder tests from a fixture `Topology` + `ClusterStatus` message (two scopes on two workers, a routed VM with requests, an orphan), and `delta::between` on added, changed and removed cards.
 
 ### T20: Atlas page: canvas, layout, selection
 - **Boundaries:**
