@@ -253,7 +253,15 @@ function group(ctx, name) {
   ];
 }
 
-const commands = () => el("p", { class: "ai-hint" }, "Commands come with console login (T31, T32). The atlas is read-only for now.");
+// Who may act here: commands show only to a logged-in user of a command
+// group (plan T31); the catalogue per target comes with T32.
+const commands = () => {
+  const me = window.procuratorMe;
+  if (!me?.login) return el("p", { class: "ai-hint" }, "Read-only: this console has no login configured.");
+  if (!me.user) return el("p", { class: "ai-hint" }, "Log in to run commands.");
+  if (!me.commands) return el("p", { class: "ai-hint" }, `${me.user.name || me.user.id} is in no group allowed to run commands.`);
+  return el("p", { class: "ai-hint", "data-commands": "allowed" }, "No commands for this target yet.");
+};
 
 // What the units cost a month (T27): one unit's split, else the sum of the
 // priced ones ("—" when none is), per currency.

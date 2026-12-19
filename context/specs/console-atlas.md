@@ -185,7 +185,7 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | Incidents (open/closed, affected, start, owner group) | Incident | derived by the control plane from health transitions; owner from the directory | have (`control-plane/node-state.md` Incidents) | T28 |
 | Attack paths, blast radius, reachability, drift (undeclared links) | Attack paths, Incident, Data flow, link styling | computed from the graph | new (pure computation) | T19, T29 |
 | Saved views | Views | platform config `console.views` + console store | new | T30 |
-| Logins, audit log | commands | console against the directory | new | T31 |
+| Logins, audit log | commands | console against the directory | have | T31 |
 
 ## Data path
 ```mermaid

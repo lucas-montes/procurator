@@ -1,4 +1,5 @@
-// Procurator console UI. Read-only. The atlas (/, in /assets/atlas/) reads
+// Procurator console UI. Read-only, apart from login and, for allowed
+// groups, commands (plan T31, T32). The atlas (/, in /assets/atlas/) reads
 // /api/atlas and the stream's `atlas` events; the other pages read /api/model
 // and the `state`, `message` and `log` events, which the console server
 // derives from the services' own logs.
@@ -105,6 +106,7 @@ function route() {
   if (first === "placement") return placementPage();
   if (first === "vms" && second && third) return vmPage(second, third);
   if (first === "sources") return sourcesPage();
+  if (first === "audit") return auditPage();
   return notFoundPage();
 }
 
@@ -923,6 +925,88 @@ function notFoundPage() {
     },
   };
 }
+
+// ---------- login and the audit log (plan T31) ----------
+
+// Changing requests carry this header, which a cross-site form cannot send.
+const MUTATE = { "content-type": "application/json", "x-procurator": "1" };
+
+async function loadMe() {
+  try {
+    app.me = await (await fetch("/api/me")).json();
+  } catch {
+    app.me = { login: false, user: null };
+  }
+  window.procuratorMe = app.me;
+  window.dispatchEvent(new Event("procurator-me"));
+  renderAccount();
+}
+
+function renderAccount() {
+  const slot = document.getElementById("account");
+  const audit = document.querySelector("[data-nav=audit]");
+  if (audit) audit.hidden = !app.me?.user;
+  if (!slot) return;
+  if (!app.me?.login) {
+    slot.replaceChildren();
+    return;
+  }
+  if (app.me.user) {
+    slot.replaceChildren(
+      el("span", { class: "who", title: (app.me.groups ?? []).join(", ") }, app.me.user.name || app.me.user.id),
+      el("button", { class: "chipbtn", "data-action": "logout", onclick: logout }, "Log out"));
+    return;
+  }
+  slot.replaceChildren(el("form", {
+    class: "login",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const input = event.target.querySelector("input");
+      const response = await fetch("/api/login", { method: "POST", headers: MUTATE, body: JSON.stringify({ token: input.value }) });
+      input.value = "";
+      if (!response.ok) {
+        slot.querySelector(".login-error").textContent = await response.text();
+        return;
+      }
+      await loadMe();
+    },
+  },
+  el("input", { type: "password", placeholder: "Login token", "aria-label": "Login token", autocomplete: "off" }),
+  el("button", { class: "chipbtn", type: "submit" }, "Log in"),
+  el("span", { class: "login-error" })));
+}
+
+async function logout() {
+  await fetch("/api/logout", { method: "POST", headers: MUTATE });
+  await loadMe();
+  if (app.page?.name === "audit") navigate("/");
+}
+
+function auditPage() {
+  return {
+    name: "audit",
+    standalone: true,
+    async render(view) {
+      if (!app.me?.user) {
+        view.replaceChildren(el("h1", {}, "Audit log"), el("p", { class: "empty" }, "Log in to read the audit log."));
+        return;
+      }
+      const response = await fetch("/api/audit?limit=500");
+      const entries = response.ok ? await response.json() : [];
+      view.replaceChildren(
+        el("h1", {}, "Audit log"),
+        el("p", { class: "sub" }, "Every command attempt from the console, allowed, denied or failed. Append-only."),
+        el("div", { class: "panel table-wrap" }, el("table", {},
+          el("thead", {}, el("tr", {}, ...["When", "Who", "Command", "Target", "Parameters", "Result"].map((h) => el("th", {}, h)))),
+          el("tbody", {}, entries.map((e) => el("tr", {},
+            el("td", {}, new Date(e.at * 1000).toLocaleString()),
+            el("td", {}, e.user), el("td", {}, e.action), el("td", {}, e.target),
+            el("td", { class: "mono" }, e.parameters), el("td", { class: e.result.startsWith("ok") ? "" : "bad" }, e.result)))))));
+    },
+  };
+}
+
+loadMe();
 
 // Initial snapshot (the state stream also sends one right away).
 fetch("/api/model")

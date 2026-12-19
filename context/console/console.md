@@ -1,14 +1,16 @@
 # Console (as built)
 
-Read-only web UI that shows the cluster live. The log pages are built
+Web UI that shows the cluster live. The log pages are built
 **only from the logs the services already write**; the atlas data (`src/atlas/`,
-plan T19) is read from the control plane's `Master` RPC. It performs no
-actions.
+plan T19) is read from the control plane's `Master` RPC. Without `[access]`
+it is read-only and anonymous; with it, users log in and command attempts are
+audited (`src/access/`, T31).
 Log convention:
 `specs/log-events.md`. User-facing doc: `console/README.md`.
 
 ## Decisions (agreed with the user)
-- Read-only: "the console does nothing, only shows information".
+- Read-only until login: anonymous visitors only read. Commands need a
+  logged-in user of a `command_groups` group (D6); every attempt is audited.
 - Log pages: data only from parsing each service's own `tracing` JSON logs.
   No shared telemetry crate, no logs pushed to the control plane. The atlas
   reads the control plane instead (`../decisions/console-atlas.md`).
@@ -170,12 +172,45 @@ Log convention:
     `undeclared` label prefix, listed as drift; their inspector shows the
     `calls` Nix to add. `procuratorAtlas.stats().overlay` and `label(id)`
     serve scripted checks.
-  - Not yet: views and the dock (T30), commands (T31, T32).
+  - Not yet: views and the dock (T30), the command catalogue (T32).
+
+### Login, sessions, audit (`src/access/`, T31)
+- **Mechanism (repohub's model):** `console <config> token <user> [label]`
+  (Nix: `procurator-console-token`, run as root) prints a 64-hex token once;
+  the store keeps its SHA-256. `POST /api/login {token}` checks the token and
+  that the user is in the directory the control plane serves (the atlas
+  thread publishes it on a watch channel), then sets `procurator_session`
+  (`HttpOnly; SameSite=Strict; Path=/; Max-Age`, `Secure` when
+  `secure_cookie`). Session ids are also stored as digests; they expire after
+  `session_hours` and survive a console restart.
+- **Same-site guard:** login, logout, commands and view changes need
+  `X-Procurator: 1`; a cross-site form cannot send it.
+- **Re-checked on every request:** a user dropped from the directory loses
+  access at the next refresh (403 `not in the directory`).
+- **Commands:** `POST /api/commands/<name> {target, parameters}`. Allowed for
+  members (nested groups included) of `command_groups`. The catalogue is T32:
+  today an allowed call answers 404 `failed: no such command`.
+- **Audit log:** SQLite table `audit` (at, user, action, target, parameters,
+  result); UPDATE and DELETE raise through triggers. Every attempt is logged:
+  allowed, denied (`denied: not logged in`, user `anonymous`; `not in a
+  command group`; `not in the directory`) or failed. `GET /api/audit?limit=`
+  (logged-in users) and the Audit page (`/audit`, shown once logged in).
+- **UI:** the app bar holds the login form or the user's name and Log out.
+  `window.procuratorMe` (`{login, user, groups, commands}`) and the
+  `procurator-me` event let the atlas inspector show commands only to a
+  command group, "Log in to run commands" otherwise.
+- **Store:** `[access] db`, default `/var/lib/procurator-console/console.db`
+  (`StateDirectory`, 0700). The service runs as a static
+  `procurator-console` user (was DynamicUser) so the token tool can open the
+  same file with `runuser`.
 
 ## Nix
 - `nix/modules/console.nix` (`services.procurator.console`): `settings` is the
-  TOML (`settings.sources` = the flat source tables). DynamicUser in the
-  `systemd-journal` group.
+  TOML (`settings.sources` = the flat source tables). User
+  `procurator-console` in the `systemd-journal` group. `access.enable` adds
+  the `[access]` defaults (`session_hours` 12, `command_groups` [],
+  `secure_cookie` false) and `procurator-console-token`; `views` (attrs of
+  view settings) become `access.views`.
 - A host read through `journal_gateway` sets NixOS' `services.journald.gateway.enable` and opens port 19531.
 - Package `console`: the crane build in `nix/packages.nix`, set as the module's `package` by `nixosModules.default` (no default in the module). No Nix eval test in the repo.
 

@@ -1,6 +1,7 @@
 //! Procurator console: a read-only web UI that shows the cluster live by
 //! following each service's own logs (see `context/specs/log-events.md`).
 
+mod access;
 mod atlas;
 mod config;
 mod http;
@@ -25,13 +26,27 @@ async fn main() {
         .init();
 
     let Some(path) = std::env::args().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: console <config.toml>");
+        eprintln!("usage: console <config.toml> [token <user> [label]]");
         std::process::exit(2);
     };
-    let config = Config::from_file(&path).unwrap_or_else(|err| {
+    let mut config = Config::from_file(&path).unwrap_or_else(|err| {
         eprintln!("{err}");
         std::process::exit(1);
     });
+    if std::env::args().nth(2).as_deref() == Some("token") {
+        create_token(&config).await;
+        return;
+    }
+    let access = match config.take_access() {
+        Some(section) => match access::AccessStore::open(section.db()).await {
+            Ok(store) => Some((store, section)),
+            Err(err) => {
+                eprintln!("cannot open the console store: {err}");
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
 
     let http_addr = config.http_addr();
     let feed = atlas::spawn(config.atlas().master_addr(), config.atlas().refresh()).unwrap_or_else(
@@ -64,8 +79,42 @@ async fn main() {
     tokio::spawn(model.run(events_rx));
     let (snapshot, messages, logs) = channels.into_parts();
 
-    if let Err(err) = http::serve(http_addr, snapshot, messages, logs, feed.into_parts()).await {
+    let (atlas, deltas, directory) = feed.into_parts();
+    let access = access.map(|(store, section)| access::Access::new(store, directory, section));
+    if let Err(err) =
+        http::serve(http_addr, snapshot, messages, logs, (atlas, deltas), access).await
+    {
         tracing::error!(%err, "console HTTP server failed");
         std::process::exit(1);
+    }
+}
+
+/// `console <config> token <user> [label]`: prints a new login token for
+/// `user` once; the store keeps only its digest.
+async fn create_token(config: &Config) {
+    let Some(user) = std::env::args().nth(3) else {
+        eprintln!("usage: console <config.toml> token <user> [label]");
+        std::process::exit(2);
+    };
+    let label = std::env::args().nth(4).unwrap_or_default();
+    let Some(section) = config.access() else {
+        eprintln!("the config has no [access] section");
+        std::process::exit(1);
+    };
+    let store = access::AccessStore::open(section.db())
+        .await
+        .unwrap_or_else(|err| {
+            eprintln!("cannot open the console store: {err}");
+            std::process::exit(1);
+        });
+    match store
+        .create_token(&user, &label, chrono::Utc::now().timestamp())
+        .await
+    {
+        Ok(token) => println!("{token}"),
+        Err(err) => {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
     }
 }

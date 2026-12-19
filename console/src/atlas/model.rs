@@ -586,6 +586,21 @@ impl Directory {
     pub fn new(users: Vec<User>, teams: Vec<Team>) -> Self {
         Self { users, teams }
     }
+
+    /// A user by id.
+    #[must_use]
+    pub fn user(&self, id: &str) -> Option<&User> {
+        self.users.iter().find(|user| user.id == id)
+    }
+
+    /// The ids of the groups `user` belongs to, nested groups' members
+    /// included.
+    pub fn groups_of<'d>(&'d self, user: &'d str) -> impl Iterator<Item = &'d str> {
+        self.teams
+            .iter()
+            .filter(move |team| team.everyone.iter().any(|member| member == user))
+            .map(|team| team.id.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -600,6 +615,11 @@ impl User {
     #[must_use]
     pub fn new(id: String, name: String, contacts: Vec<String>) -> Self {
         Self { id, name, contacts }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
     }
 }
 

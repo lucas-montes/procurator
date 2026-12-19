@@ -20,7 +20,7 @@ use tokio_util::compat::TokioAsyncReadCompatExt as _;
 
 use super::delta;
 use super::graph::{self, Sources};
-use super::model::{Atlas, GenerationCard, GenerationDiff, History, Observed};
+use super::model::{Atlas, Directory, GenerationCard, GenerationDiff, History, Observed};
 
 /// How long one refresh may take, dialing included.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -31,11 +31,19 @@ const DELTAS: usize = 64;
 pub struct Feed {
     snapshot: watch::Receiver<Bytes>,
     deltas: broadcast::Sender<String>,
+    /// The directory from the last read, for console login (`crate::access`).
+    directory: watch::Receiver<Directory>,
 }
 
 impl Feed {
-    pub fn into_parts(self) -> (watch::Receiver<Bytes>, broadcast::Sender<String>) {
-        (self.snapshot, self.deltas)
+    pub fn into_parts(
+        self,
+    ) -> (
+        watch::Receiver<Bytes>,
+        broadcast::Sender<String>,
+        watch::Receiver<Directory>,
+    ) {
+        (self.snapshot, self.deltas, self.directory)
     }
 }
 
@@ -49,9 +57,14 @@ pub fn spawn(master: Option<SocketAddr>, every: Duration) -> std::io::Result<Fee
     let empty = serde_json::to_vec(&Atlas::default()).map_or_else(|_| Bytes::new(), Bytes::from);
     let (snapshot_tx, snapshot) = watch::channel(empty);
     let (deltas, _) = broadcast::channel(DELTAS);
+    let (directory_tx, directory) = watch::channel(Directory::default());
     let Some(addr) = master else {
         tracing::info!("no [atlas] master_addr: the map stays empty");
-        return Ok(Feed { snapshot, deltas });
+        return Ok(Feed {
+            snapshot,
+            deltas,
+            directory,
+        });
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -60,17 +73,23 @@ pub fn spawn(master: Option<SocketAddr>, every: Duration) -> std::io::Result<Fee
     std::thread::Builder::new()
         .name(String::from("atlas"))
         .spawn(move || {
-            tokio::task::LocalSet::new()
-                .block_on(&runtime, refresh(addr, every, snapshot_tx, sender));
+            tokio::task::LocalSet::new().block_on(
+                &runtime,
+                refresh(addr, every, (snapshot_tx, directory_tx), sender),
+            );
         })?;
-    Ok(Feed { snapshot, deltas })
+    Ok(Feed {
+        snapshot,
+        deltas,
+        directory,
+    })
 }
 
 /// Reads and publishes until the console stops.
 async fn refresh(
     addr: SocketAddr,
     every: Duration,
-    snapshot: watch::Sender<Bytes>,
+    (snapshot, directory): (watch::Sender<Bytes>, watch::Sender<Directory>),
     deltas: broadcast::Sender<String>,
 ) {
     let mut master: Option<master_capnp::master::Client<capnp::any_pointer::Owned>> = None;
@@ -103,6 +122,9 @@ async fn refresh(
             }
         };
         master = Some(client);
+        if *directory.borrow() != *atlas.directory() {
+            directory.send_replace(atlas.directory().clone());
+        }
         let now = Instant::now();
         if let Some((old, at)) = &previous {
             rates(&mut atlas, old, now.duration_since(*at).as_secs_f64());

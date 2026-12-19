@@ -713,7 +713,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Without login:** the atlas stays read-only.
 - **Done:** only logged-in users with the right group see command buttons, and every command attempt (allowed, denied or failed) is audited.
 - **Verify:** console tests on sessions, authorization and audit; manual login and logout.
-- Status: todo
+- Status: done. Mechanism: repohub's model, per-user tokens from `console <config> token <user>` (stored as SHA-256) exchanged at `POST /api/login` for an `HttpOnly`, `SameSite=Strict` session cookie; changing requests need `X-Procurator: 1`; the user must be in the control plane's directory on every request. Commands are allowed to `command_groups` members and every attempt is audited (anonymous ones too) in an append-only table (triggers). Verified on a scratch console against the scratch directory: unknown token 401, user outside the directory 403, ana (payments) denied a command, cy (sre, nested into platform) allowed, no header 403, anonymous 401 and audited; UPDATE and DELETE on `audit` raise; sessions survive a restart; headless Chromium logs in through the form, sees the name, the Audit page (3 rows) and inspector commands, then logs out (8/8, no JS errors). The Nix module evaluates with `access.enable` and a declared view. Proposed tests (not written): store tests for token and session digests, expiry and the audit triggers; route tests for 401/403/same-site and the audit row per attempt.
 
 ### T32: Commands
 - **Boundaries (after T31):**

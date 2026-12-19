@@ -1,4 +1,4 @@
-# Console — read-only cluster view
+# Console — cluster view, read-only until login
 
 ## What
 
@@ -31,10 +31,10 @@ At startup each source reads back its last `bootstrap_entries` lines to rebuild 
 
 ## Configuration
 
-One TOML file, passed as the only argument. Every key is required. The NixOS module writes the same format.
+One TOML file, passed as the first argument. Every key is required, except `[access]`. The NixOS module writes the same format.
 
 ```toml
-http_addr = "127.0.0.1:8095"     # the web UI; no authentication, keep it on loopback
+http_addr = "127.0.0.1:8095"     # the web UI; plain HTTP: loopback, or TLS in front
 bootstrap_entries = 2000         # lines read back per source at startup
 stale_after_millis = 15000       # a worker silent this long is unhealthy
 
@@ -54,7 +54,19 @@ unit = "procurator-worker.service"
 [atlas]
 master_addr = "127.0.0.1:7001"   # optional: the control plane; without it the map stays empty
 refresh_millis = 5000            # how often it is read
+
+# Optional. Without it the console is read-only and anonymous.
+[access]
+db = "/var/lib/procurator-console/console.db"  # tokens, sessions, audit log, views
+session_hours = 12
+command_groups = ["platform"]    # directory groups allowed to run commands
+secure_cookie = false            # true once served over HTTPS
+views = []                       # shared views: { name, settings = "<JSON>" }
 ```
+
+Login tokens: `console <config.toml> token <user> [label]` prints one once (the
+store keeps only its SHA-256). The user must be in the control plane's
+directory. On NixOS, `procurator-console-token <user>` as root.
 
 ## Run it by hand
 
@@ -80,6 +92,8 @@ services.procurator.console = {
     { name = "cp"; service = "control_plane"; kind = "journal_local"; unit = "procurator-control-plane.service"; }
     { name = "worker-2"; service = "worker:worker-2"; kind = "journal_gateway"; url = "http://10.0.0.12:19531"; unit = "procurator-worker.service"; }
   ];
+  access.enable = true;                         # login, audit log, saved views
+  settings.access.command_groups = [ "platform" ];
 };
 ```
 
@@ -93,6 +107,11 @@ services.procurator.console = {
 | `GET /api/model` | Current snapshot (JSON) |
 | `GET /api/atlas` | The map's snapshot (JSON): scopes, cards, links with hops and ingress counters, groups, drift, directory, history (`src/atlas/model.rs`) |
 | `GET /api/stream` | SSE: `state` (snapshot on change), `message`, `log`, `atlas` (map changes: cards and links added or changed, removed ids, the rest when it changed), `lagged` |
+| `POST /api/login`, `POST /api/logout` | Exchange a token for a session cookie; end it. Changing requests need `X-Procurator: 1` |
+| `GET /api/me` | `{login, user, groups, commands}` |
+| `GET /api/audit?limit=` | The audit log, newest first (logged in) |
+| `POST /api/commands/<name>` | A command `{target, parameters}`: audited whether allowed, denied or failed (catalogue: plan T32) |
+| `/audit` | The audit log page |
 
 There is one stream per page because browsers allow only six HTTP/1.1 connections per host.
 
@@ -100,9 +119,8 @@ There is one stream per page because browsers allow only six HTTP/1.1 connection
 
 Not done yet:
 
-- **The atlas has no overlays, views or commands yet** (plan T29, T30, T32). Its settings and pins are kept per browser (localStorage).
-
-- **No authentication or TLS.** It binds to loopback by default. journal-gatewayd has no authentication either.
+- **The atlas has no views or commands yet** (plan T30, T32). Its settings and pins are kept per browser (localStorage).
+- **No TLS.** Login cookies are sent in clear over plain HTTP: put TLS in front and set `secure_cookie`. journal-gatewayd has no authentication.
 - **Deployment units are not published yet.** VMs are grouped by a `unit` field only if their logs carry one, so everything is "ungrouped" for now.
 - **Nothing from inside the VMs** (guest services and guest logs). That is planned separately.
 - **Cloud Hypervisor calls are logged with the worker's internal VM id** (`vmm:<id>`). The map draws them on the machine's VMM anchor, but the VM page doesn't list them.

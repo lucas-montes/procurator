@@ -686,5 +686,10 @@ function hitAt(x, y) {
   return hit(state.scene, state.canvas.toWorld(x - r.left, y - r.top), state.canvas.view.z);
 }
 
+// Login changes what the inspector offers.
+window.addEventListener("procurator-me", () => {
+  if (state.root?.isConnected) showInspector();
+});
+
 window.procuratorAtlas = { mount, delta, stats, where, hitAt, label };
 window.dispatchEvent(new Event("procurator-atlas-ready"));

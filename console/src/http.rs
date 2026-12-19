@@ -2,7 +2,8 @@
 //! assets (`app.js`, `app.css`, the atlas modules under `/assets/atlas/`), the model and atlas snapshots, and one live SSE stream carrying
 //! `state`, `message`, `log` and `atlas` (map changes) events. One stream per page matters: browsers allow
 //! only six HTTP/1.1 connections per host. Read-only: there is no route that
-//! changes anything.
+//! changes the cluster; login, the audit log and views live in
+//! `crate::access`.
 
 use std::{convert::Infallible, net::SocketAddr};
 
@@ -37,7 +38,11 @@ const ATLAS: [(&str, &str, &str); 9] = [
     ("select.js", JS, include_str!("../assets/atlas/select.js")),
     ("inspect.js", JS, include_str!("../assets/atlas/inspect.js")),
     ("query.js", JS, include_str!("../assets/atlas/query.js")),
-    ("overlays.js", JS, include_str!("../assets/atlas/overlays.js")),
+    (
+        "overlays.js",
+        JS,
+        include_str!("../assets/atlas/overlays.js"),
+    ),
     ("atlas.css", CSS, include_str!("../assets/atlas/atlas.css")),
 ];
 
@@ -62,6 +67,7 @@ pub async fn serve(
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
     (atlas, atlas_deltas): (watch::Receiver<Bytes>, broadcast::Sender<String>),
+    access: Option<crate::access::Access>,
 ) -> std::io::Result<()> {
     let state = AppState {
         snapshot,
@@ -79,7 +85,8 @@ pub async fn serve(
         .route("/assets/atlas/{file}", get(atlas_asset))
         .route(ui::STYLESHEET_PATH, get(ui_css))
         .fallback(get(index))
-        .with_state(state);
+        .with_state(state)
+        .merge(crate::access::router(access));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "console listening");
     axum::serve(listener, router).await

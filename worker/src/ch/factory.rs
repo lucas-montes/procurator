@@ -281,7 +281,11 @@ impl VmFactory for Factory {
             virtiofsd,
             vm_dir.vm_dir,
             tap,
-            (tap_name, lease.mac().to_owned(), String::from(self.subnet.bridge())),
+            (
+                tap_name,
+                lease.mac().to_owned(),
+                String::from(self.subnet.bridge()),
+            ),
             vm_id.to_owned(),
             (self.ip_allocator.clone(), lease.ip().to_string()),
             (guest, notify),

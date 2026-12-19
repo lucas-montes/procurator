@@ -60,3 +60,12 @@ pre.unparsed { background: var(--bg); padding: 8px; border-radius: 6px; overflow
 @media (prefers-reduced-motion: reduce) {
   svg.map .edge { transition: none; }
 }
+
+/* Login and account (plan T31). */
+.account { display: inline-flex; gap: 8px; align-items: center; margin-right: 12px; font-size: var(--text-sm); }
+.account .who { color: var(--ink); font-weight: 600; }
+.login { display: inline-flex; gap: 6px; align-items: center; }
+.login input { font: inherit; font-size: var(--text-sm); width: 180px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); }
+.login-error { color: var(--bad); font-size: var(--text-xs); }
+td.bad { color: var(--bad); }
+td.mono { font-family: var(--font-data); font-size: 12px; }

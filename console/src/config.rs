@@ -111,6 +111,58 @@ pub struct Config {
     /// The map (`src/atlas/`): where the control plane is and how often it
     /// is read.
     atlas: AtlasConfig,
+    /// Login, sessions, the audit log and saved views (`src/access/`);
+    /// none: the console stays read-only and anonymous.
+    #[serde(default)]
+    access: Option<AccessConfig>,
+}
+
+/// The `[access]` section.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessConfig {
+    /// The SQLite file: tokens, sessions, audit log, personal views.
+    db: PathBuf,
+    /// How long a login lasts.
+    session_hours: std::num::NonZeroU64,
+    /// Directory groups whose members may run commands; empty: nobody.
+    command_groups: Vec<String>,
+    /// Mark the session cookie `Secure` (the console is served over HTTPS).
+    secure_cookie: bool,
+    /// Views shared with everyone, from platform config (`console.views`):
+    /// name and the page's settings as JSON.
+    #[serde(default)]
+    views: Vec<SharedView>,
+}
+
+/// One view declared in platform config.
+#[derive(Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SharedView {
+    name: String,
+    settings: String,
+}
+
+impl AccessConfig {
+    pub fn db(&self) -> &Path {
+        &self.db
+    }
+
+    pub fn session_secs(&self) -> i64 {
+        i64::try_from(self.session_hours.get().saturating_mul(3600)).unwrap_or(i64::MAX)
+    }
+
+    pub fn command_groups(&self) -> &[String] {
+        &self.command_groups
+    }
+
+    pub fn secure_cookie(&self) -> bool {
+        self.secure_cookie
+    }
+
+    pub fn views(&self) -> &[SharedView] {
+        &self.views
+    }
 }
 
 /// The `[atlas]` section.
@@ -200,6 +252,15 @@ impl Config {
 
     pub fn atlas(&self) -> &AtlasConfig {
         &self.atlas
+    }
+
+    pub fn access(&self) -> Option<&AccessConfig> {
+        self.access.as_ref()
+    }
+
+    /// Takes the `[access]` section out, for the HTTP server to own.
+    pub fn take_access(&mut self) -> Option<AccessConfig> {
+        self.access.take()
     }
 
     pub fn into_sources(self) -> Vec<SourceConfig> {

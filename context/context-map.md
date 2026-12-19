@@ -11,7 +11,7 @@ Quick navigation for AI sessions working on Procurator.
 ## Domain-Specific Context
 - [control-plane/](control-plane/) - Control plane node state: sessions, reports, reconciler, history pull
 - [worker/](worker/) - Worker runtime: register, heartbeat, what it serves back, the command executor and applied specs, observation (metrics sampling and buffer, health prober, events), VM creation, guest channel (logs) in `runtime.md`, app ingress (`ingress.md`), public proxy
-- [console/console.md](console/console.md) - Read-only console as built: decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/deploy-and-atlas.md`)
+- [console/console.md](console/console.md) - Console as built (read-only until login): decisions, service-side logging, crate layout, Nix, verification, known gaps. Target: the atlas map (`specs/console-atlas.md`, plan `plans/deploy-and-atlas.md`)
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
@@ -101,7 +101,8 @@ One stylesheet, "Ledger", for the console and repohub ([decisions/ui-design-syst
 - `ui/src/lib.rs`: `ui::STYLESHEET`, served by both apps at `ui::STYLESHEET_PATH` (`/assets/ui.css`); `ui::CHARTS_JS` (`ui/js/`: uPlot 1.6.30 vendored + `charts.js`, draws `[data-chart]` JSON) at `/assets/charts.js`
 
 ### Console (`console/`)
-Read-only web UI. Log pages from the services' own JSON logs; the atlas from the control plane's `Master` RPC (`src/atlas/`). See `console/README.md`.
+Web UI, read-only until login. Log pages from the services' own JSON logs; the atlas from the control plane's `Master` RPC (`src/atlas/`). See `console/README.md`.
+- `console/src/access/` - login and audit (T31): `secret.rs` (random tokens, SHA-256), `store.rs` (SQLite: tokens, sessions, append-only audit, views), `routes.rs` (`/api/login`, `/api/logout`, `/api/me`, `/api/audit`, `/api/commands/{name}`, `/api/views`)
 - `console/src/sources/` - Log sources: `file.rs` (tracing-appender files, rotation), `gateway.rs` (journal-gatewayd, cursor resume), `journal_local.rs` (`journalctl -f`), `journal_entry.rs` (journal export JSON)
 - `console/src/parse.rs` - Parses lines per `specs/log-events.md` (lenient for plain lines)
 - `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, snapshot JSON
