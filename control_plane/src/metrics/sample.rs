@@ -229,6 +229,8 @@ pub struct HostSample {
     disk_total: u64,
     /// Seconds since the host booted.
     uptime_s: u64,
+    /// Watts; none: unknown (no RAPL or IPMI).
+    power_watts: Option<f32>,
 }
 
 impl HostSample {
@@ -243,6 +245,7 @@ impl HostSample {
             disk_used: 0,
             disk_total: 0,
             uptime_s: 0,
+            power_watts: None,
         }
     }
 
@@ -260,6 +263,18 @@ impl HostSample {
         self.disk_total = disk_total;
         self.uptime_s = uptime_s;
         self
+    }
+
+    /// The same sample with the host's power; negative: unknown.
+    #[must_use]
+    pub fn with_power(mut self, watts: f32) -> Self {
+        self.power_watts = (watts >= 0.0).then_some(watts);
+        self
+    }
+
+    #[must_use]
+    pub fn power_watts(&self) -> Option<f32> {
+        self.power_watts
     }
 
     #[must_use]

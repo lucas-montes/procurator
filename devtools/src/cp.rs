@@ -66,6 +66,9 @@ pub enum CpCommand {
         #[arg(long, default_value_t = 100)]
         limit: u32,
     },
+    /// Each machine's hardware from its last inventory (BIOS, CPU, NICs
+    /// with LLDP neighbours, disks with SMART) and its power now.
+    Hardware,
     /// Each VM's flows now (from conntrack), judged against what its
     /// services declare: declared, platform or undeclared.
     Flows,
@@ -163,6 +166,7 @@ pub async fn run(
         CpCommand::Directory => directory(client, json).await,
         CpCommand::Topology => topology(client, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
+        CpCommand::Hardware => hardware(client, json).await,
         CpCommand::Flows => flows(client, json).await,
         CpCommand::FlowSeries { since } => flow_series(client, since, json).await,
         CpCommand::Trace { trace_id } => trace(client, &trace_id, json).await,
@@ -967,4 +971,68 @@ async fn flow_series(
         table.row(row);
     }
     table.print(json)
+}
+
+async fn hardware(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
+    let response = client.get_topology_request().send().promise.await?;
+    let topology = response.get()?.get_topology()?;
+    let status = client.get_cluster_status_request().send().promise.await?;
+    let status = status.get()?.get_status()?;
+    let mut hosts = Table::new(&[
+        "machine", "cpu", "cores", "threads", "bios", "power", "watts",
+    ]);
+    let mut nics = Table::new(&[
+        "machine", "nic", "mac", "driver", "firmware", "mbps", "state", "neighbor", "port",
+    ]);
+    let mut disks = Table::new(&["machine", "disk", "model", "bytes", "smart"]);
+    for machine in topology.get_machines()? {
+        let id = rpc::text(machine.get_id()?)?;
+        let hardware = machine.get_hardware()?;
+        let mut watts = String::from("unknown");
+        for worker in status.get_workers()? {
+            let power = worker.get_metrics()?.get_power_watts();
+            if rpc::text(worker.get_id()?)? == id && power >= 0.0 {
+                watts = format!("{power:.1}");
+            }
+        }
+        hosts.row(vec![
+            id.clone(),
+            rpc::text(hardware.get_cpu_model()?)?,
+            hardware.get_cores().to_string(),
+            hardware.get_threads().to_string(),
+            format!(
+                "{} {} {}",
+                rpc::text(hardware.get_bios_vendor()?)?,
+                rpc::text(hardware.get_bios_version()?)?,
+                rpc::text(hardware.get_bios_date()?)?
+            ),
+            rpc::text(hardware.get_power()?)?,
+            watts,
+        ]);
+        for nic in hardware.get_nics()? {
+            nics.row(vec![
+                id.clone(),
+                rpc::text(nic.get_name()?)?,
+                rpc::text(nic.get_mac()?)?,
+                rpc::text(nic.get_driver()?)?,
+                rpc::text(nic.get_firmware()?)?,
+                nic.get_speed_mbps().to_string(),
+                rpc::text(nic.get_state()?)?,
+                rpc::text(nic.get_neighbor()?)?,
+                rpc::text(nic.get_neighbor_port()?)?,
+            ]);
+        }
+        for disk in hardware.get_disks()? {
+            disks.row(vec![
+                id.clone(),
+                rpc::text(disk.get_name()?)?,
+                rpc::text(disk.get_model()?)?,
+                disk.get_size_bytes().to_string(),
+                rpc::text(disk.get_smart()?)?,
+            ]);
+        }
+    }
+    hosts.print(json)?;
+    nics.print(json)?;
+    disks.print(json)
 }

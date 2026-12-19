@@ -54,6 +54,9 @@ struct WorkerMetrics {
   cpus @7 :UInt32;                  # Online CPUs
   cpuBusy @8 :Float32;              # Fraction of CPU time busy since the last sample
   diskTotal @9 :UInt64;             # Bytes of the state dir's filesystem; diskUsage: used
+  # Watts, from RAPL's package energy or IPMI DCMI (`Hardware.power`);
+  # negative: unknown.
+  powerWatts @10 :Float32 = -1;
 }
 
 struct WorkerStatus {
@@ -344,6 +347,38 @@ struct UnitRuntime {
 struct Inventory {
   version @0 :UInt64;
   vms @1 :List(VmNetwork);
+  hardware @2 :Hardware;
+}
+
+# The host (plan T25). Empty text: unknown.
+struct Hardware {
+  biosVendor @0 :Text;
+  biosVersion @1 :Text;
+  biosDate @2 :Text;
+  cpuModel @3 :Text;
+  cores @4 :UInt32;
+  threads @5 :UInt32;
+  nics @6 :List(Nic);
+  disks @7 :List(Disk);
+  power @8 :Text;                  # rapl, ipmi or unknown
+}
+
+struct Nic {
+  name @0 :Text;
+  mac @1 :Text;
+  driver @2 :Text;
+  firmware @3 :Text;
+  speedMbps @4 :UInt32;            # 0: unknown or link down
+  state @5 :Text;                  # operstate
+  neighbor @6 :Text;               # LLDP: the neighbour's system name
+  neighborPort @7 :Text;
+}
+
+struct Disk {
+  name @0 :Text;
+  model @1 :Text;
+  sizeBytes @2 :UInt64;
+  smart @3 :Text;                  # passed, failed or unknown
 }
 
 struct VmNetwork {

@@ -288,6 +288,7 @@ fn write_worker(
         metrics.set_disk_usage(host.disk_used());
         metrics.set_disk_total(host.disk_total());
         metrics.set_uptime(host.uptime_s());
+        metrics.set_power_watts(host.power_watts().unwrap_or(-1.0));
     }
 }
 

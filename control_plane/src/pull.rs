@@ -137,7 +137,8 @@ fn measured(sample: metrics_sample::Reader<'_>) -> Result<Measured, capnp::Error
         host.get_disk_usage(),
         host.get_disk_total(),
         host.get_uptime(),
-    );
+    )
+    .with_power(host.get_power_watts());
     let mut vms = Vec::new();
     let mut services = Vec::new();
     for vm in sample.get_vms()? {

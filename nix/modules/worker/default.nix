@@ -18,6 +18,12 @@ in
       inherit (toml) type;
       description = "The worker's TOML config, over the defaults in config.nix.";
     };
+    # Hardware the inventory reports (plan T25). Off: those parts read "unknown".
+    hardware = {
+      lldp = lib.mkEnableOption "lldpd, so the inventory names each NIC's LLDP neighbour (`lldpcli`)";
+      smart = lib.mkEnableOption "smartmontools on the worker's PATH; SMART stays unknown while the sandboxed worker may not open the disks";
+      power = lib.mkEnableOption "reading RAPL's package energy counter (root-only by default) by the worker's group, for its power series";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -35,9 +41,17 @@ in
       extraGroups = [
         "kvm"
         "netdev"
-      ];
+      ]
+      # lldpcli talks to lldpd's socket.
+      ++ lib.optional cfg.hardware.lldp "_lldpd";
     };
     users.groups.procurator-worker = { };
+
+    services.lldpd.enable = lib.mkIf cfg.hardware.lldp true;
+    # The kernel keeps the counter root-only (energy side channels); the
+    # worker's group may read package 0 only.
+    systemd.tmpfiles.rules = lib.optional cfg.hardware.power
+      "z /sys/class/powercap/intel-rapl:0/energy_uj 0440 root procurator-worker -";
 
     systemd.services.procurator-worker = {
       description = "Procurator worker";
@@ -45,7 +59,11 @@ in
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       # nix-store: the worker substitutes the boot files a VM names.
-      path = [ pkgs.nix ];
+      path = [
+        pkgs.nix
+      ]
+      ++ lib.optional cfg.hardware.lldp pkgs.lldpd
+      ++ lib.optional cfg.hardware.smart pkgs.smartmontools;
 
       serviceConfig = {
         User = "procurator-worker";

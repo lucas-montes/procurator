@@ -3,7 +3,7 @@
 //! kept in the observer's buffer for `metrics(since)`. App `/metrics` pages
 //! are scraped at most every `metrics.app_scrape_interval`.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use commands::common_capnp::{metrics_sample, service_sample, vm_sample};
 use service_runtime::ServiceRuntime as _;
@@ -20,12 +20,16 @@ use std::net::Ipv4Addr;
 use super::conntrack;
 use super::flows::Flows;
 use crate::guest::EndpointStats;
+use crate::hardware::{self, Hardware};
 use crate::metrics;
 use crate::spec::ServiceRef;
 use crate::vmm::{Factory, Handle};
 
 /// Most bytes of an app's `/metrics` page kept.
 const MAX_APP_METRICS: usize = 256 * 1024;
+/// How often the host's hardware is read again (NICs, disks, LLDP).
+const HARDWARE_EVERY: Duration = Duration::from_mins(10);
+
 /// How long an app's `/metrics` page may take.
 const APP_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -38,10 +42,16 @@ pub async fn collect<F: Factory>(
 ) {
     let http = Http::new();
     let mut flows = Tracked::new(ingress_port);
+    let mut hardware_read: Option<Instant> = None;
     let mut ticker = interval(config.collect_interval());
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticker.tick().await;
+        // Why here: the first sample reads it, so the first inventory has it.
+        if hardware_read.is_none_or(|at| at.elapsed() >= HARDWARE_EVERY) {
+            executor.observer().set_hardware(Hardware::read().await);
+            hardware_read = Some(Instant::now());
+        }
         match sample(&executor, &http, &config, &mut flows).await {
             Ok(sample) => executor.observer().push(sample),
             Err(error) => warn!(%error, "metrics sample failed"),
@@ -85,6 +95,7 @@ async fn sample<F: Factory>(
         out.set_disk_usage(disk.used());
         out.set_disk_total(disk.total());
         out.set_uptime(uptime);
+        out.set_power_watts(power(observer).await.unwrap_or(-1.0));
     }
     {
         let vms = executor.state().get().await;
@@ -371,5 +382,21 @@ impl Tracked {
             entry.set_opened(totals.opened());
             entry.set_connections(totals.connections());
         }
+    }
+}
+
+/// The host's power now, from where the hardware said it comes.
+async fn power(observer: &super::Observer) -> Option<f32> {
+    match observer.with_hardware(Hardware::power) {
+        "rapl" => {
+            let energy = std::fs::read_to_string(hardware::RAPL_ENERGY).ok()?;
+            let range = std::fs::read_to_string(hardware::RAPL_RANGE).unwrap_or_default();
+            observer.watts(
+                energy.trim().parse().ok()?,
+                range.trim().parse().unwrap_or(u64::MAX),
+            )
+        }
+        "ipmi" => hardware::ipmi_watts().await,
+        _ => None,
     }
 }

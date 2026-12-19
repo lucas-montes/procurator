@@ -15,8 +15,10 @@ use service_runtime::ServiceRuntime as _;
 use tokio::time::sleep;
 
 use super::{
+    hardware::Hardware,
     metrics,
     msglog::{Endpoint, Msg},
+    observe::Observer,
     server::Server,
     session,
     vmm::{Factory, Handle, Labels, Reader, Registry},
@@ -164,9 +166,11 @@ fn backoff_delay(failures: u32, base: Duration) -> Duration {
 }
 
 /// Builds a heartbeat from current registry contents.
+/// `hardware_version` adds to the VMs' part of the inventory version.
 async fn build_report<F: Factory>(
     worker_id: &str,
     registry: &Registry<F, Reader>,
+    hardware_version: u64,
 ) -> HeartbeatReport {
     let guard = registry.get().await;
     let mut running = Vec::with_capacity(guard.len());
@@ -187,7 +191,7 @@ async fn build_report<F: Factory>(
     HeartbeatReport {
         worker_id: worker_id.to_owned(),
         running,
-        inventory_version: session::inventory_version(guard.iter()),
+        inventory_version: session::inventory_version(guard.iter()).wrapping_add(hardware_version),
     }
 }
 
@@ -216,7 +220,7 @@ async fn heartbeat_loop<S, F>(
     sink: &S,
     worker_id: &str,
     interval: Duration,
-    registry: &Registry<F, Reader>,
+    (registry, observer): (&Registry<F, Reader>, &Observer),
 ) -> TransportLost
 where
     S: PushClient,
@@ -224,7 +228,12 @@ where
 {
     let mut failures: u32 = 0;
     loop {
-        let report = build_report(worker_id, registry).await;
+        let report = build_report(
+            worker_id,
+            registry,
+            observer.with_hardware(Hardware::version),
+        )
+        .await;
         // The control plane logs every heartbeat it receives; this side only
         // logs the ones lost in transport.
         let mut msg = Msg::start(
@@ -358,7 +367,13 @@ pub async fn run_heartbeat_loop<F>(
                 if let Err(error) = registered {
                     tracing::warn!(worker = config.worker_id(), %error, "Registration failed");
                 }
-                heartbeat_loop(&master, config.worker_id(), config.interval(), &registry).await;
+                heartbeat_loop(
+                    &master,
+                    config.worker_id(),
+                    config.interval(),
+                    (&registry, server.executor().observer()),
+                )
+                .await;
                 sleep(config.interval()).await;
             }
             Err(err) => {
@@ -457,7 +472,7 @@ mod tests {
     async fn build_report_shapes_registry_contents() {
         let (reader, _db) = test_registry(&[("ok-vm", true), ("bad-vm", false)]).await;
 
-        let report = build_report::<FakeFactory>("w1", &reader).await;
+        let report = build_report::<FakeFactory>("w1", &reader, 0).await;
         assert_eq!(report.worker_id, "w1");
         assert_eq!(
             report
@@ -481,7 +496,12 @@ mod tests {
         // Rejections back off and retry; the loop itself never returns.
         let outcome = tokio::time::timeout(
             Duration::from_millis(300),
-            heartbeat_loop(&sink, "w1", Duration::from_millis(5), &reader),
+            heartbeat_loop(
+                &sink,
+                "w1",
+                Duration::from_millis(5),
+                (&reader, &crate::observe::Observer::new(1024)),
+            ),
         )
         .await;
         assert!(outcome.is_err(), "loop must not return on its own");
@@ -500,7 +520,13 @@ mod tests {
         let (reader, _db) = test_registry(&[("vm-a", true)]).await;
         let sink = MockSink::scripted(vec![Err(PushError::Transport("down".to_string()))]);
 
-        let result = heartbeat_loop(&sink, "w1", Duration::from_millis(5), &reader).await;
+        let result = heartbeat_loop(
+            &sink,
+            "w1",
+            Duration::from_millis(5),
+            (&reader, &crate::observe::Observer::new(1024)),
+        )
+        .await;
         assert_eq!(result, TransportLost);
         assert_eq!(sink.pushes().len(), 1);
     }
@@ -594,7 +620,7 @@ mod tests {
                     .await
                     .expect("connect");
                 let (reader, _db) = test_registry(&[("ok-vm", true), ("bad-vm", false)]).await;
-                let report = build_report::<FakeFactory>("w1", &reader).await;
+                let report = build_report::<FakeFactory>("w1", &reader, 0).await;
                 PushClient::push(&master, &report)
                     .await
                     .expect("heartbeat accepted");

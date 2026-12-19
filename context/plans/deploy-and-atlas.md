@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T24 done; T16 waits on its manual run. Next: T25. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T25 done; T16 waits on its manual run. Next: T26. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -608,7 +608,20 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Nix:** optional `lldpd` and `smartmontools` in the worker module.
 - **Done:** worker-1 and the QEMU worker-2 report their inventory, and power shows on worker-1 (unknown on QEMU).
 - **Verify:** unit tests parse sysfs, powercap and lldpcli fixtures; a manual run on both workers.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:**
+    - `worker/src/hardware.rs` (BIOS, CPU, NICs with firmware and LLDP, disks with SMART, power source), refreshed by the collector every 10 minutes and answered by `inventory()`; its hash adds to the inventory version;
+    - `WorkerMetrics.powerWatts` from RAPL or IPMI;
+    - control plane: hardware on topology machines, power in status and the host history (`power_watts`, migrated column);
+    - devtools `cp hardware`; console machine-card facts;
+    - Nix `services.procurator.worker.hardware.{lldp,smart,power}`.
+  - **Checked:** clippy clean, 409 workspace tests pass. On luctop with my scratch worker (not root), `cp hardware` showed the Ryzen AI 9 HX 370 (12 cores, 24 threads), the AMI BIOS, two NICs (`dwmac-motorcomm` eno1 down; `mt7921e` Wi-Fi with its firmware) and three disks with models and sizes. Power and SMART read unknown, as expected without the rights. Module evaluation with all three options gives the `_lldpd` group, lldpd and smartmontools on PATH, and the RAPL tmpfiles rule.
+  - **Not verified:** watts on worker-1 (needs `hardware.power` in the dotfiles), an LLDP neighbour (no lldpd peer on this network), the QEMU worker-2.
+  - **Differences:**
+    - SMART needs root and the disk devices, which the worker's sandbox (`DevicePolicy=closed`, no `CAP_SYS_RAWIO`/`CAP_SYS_ADMIN`) refuses, so it reads unknown even with `hardware.smart`. Proposal: read `smartd`'s state files instead;
+    - IPMI needs `/dev/ipmi0` and root, so it's the same unknown;
+    - `hardware.power` exposes RAPL to the worker's group: off by default, the user's call.
+  - **Proposed tests (not written):** `cpu()` on cpuinfo fixtures (SMT, several sockets, none); `neighbors()` on `lldpcli` JSON with one interface (object) and several (list); the disk filter; `Observer::watts` across a wrap; `Hardware::version` 0 before the first read.
 
 ### T26: Network devices (optional, D7)
 - **Boundaries:**

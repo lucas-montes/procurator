@@ -116,7 +116,7 @@ const SCHEMA: [&str; 11] = [
 ];
 
 /// `(table, column definition)` added since the table was first made.
-const COLUMNS: [(&str, &str); 13] = [
+const COLUMNS: [(&str, &str); 14] = [
     ("samples", "cpu_busy REAL"),
     ("samples", "disk_used INTEGER"),
     ("samples", "disk_total INTEGER"),
@@ -130,6 +130,7 @@ const COLUMNS: [(&str, &str); 13] = [
     ("samples", "tap_tx_dropped INTEGER"),
     ("samples", "tap_tx_errors INTEGER"),
     ("requests", "latency_buckets TEXT"),
+    ("samples", "power_watts REAL"),
 ];
 
 /// Why the store failed.
@@ -177,6 +178,8 @@ pub struct HostPoint {
     mem_available: i64,
     load1: f64,
     cpus: i64,
+    /// None: unknown, or recorded before power was.
+    power_watts: Option<f64>,
 }
 
 /// One VM's flow to one destination at one point.
@@ -306,6 +309,8 @@ impl HostPoint {
         #[allow(clippy::cast_possible_truncation)]
         out.set_load1(self.load1 as f32);
         out.set_cpus(u32::try_from(self.cpus).unwrap_or_default());
+        #[allow(clippy::cast_possible_truncation)]
+        out.set_power_watts(self.power_watts.map_or(-1.0, |watts| watts as f32));
     }
 }
 
@@ -596,8 +601,8 @@ impl Store {
             sqlx::query(
                 "INSERT OR REPLACE INTO samples
                    (tier, scope, worker, vm, bucket, at, mem_total, mem_available, load1, cpus,
-                    cpu_busy, disk_used, disk_total, host_uptime_s)
-                 VALUES (?, 'host', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    cpu_busy, disk_used, disk_total, host_uptime_s, power_watts)
+                 VALUES (?, 'host', ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(int(tier.resolution_secs()))
             .bind(worker)
@@ -611,6 +616,7 @@ impl Store {
             .bind(int(host.disk_used()))
             .bind(int(host.disk_total()))
             .bind(int(host.uptime_s()))
+            .bind(host.power_watts().map(f64::from))
             .execute(&self.pool)
             .await
             .map_err(store_error)?;
@@ -883,7 +889,7 @@ impl Store {
         now: i64,
     ) -> Result<Vec<HostPoint>, StoreError> {
         let rows = sqlx::query(
-            "SELECT at, mem_total, mem_available, load1, cpus
+            "SELECT at, mem_total, mem_available, load1, cpus, power_watts
              FROM samples WHERE tier = ? AND scope = 'host' AND worker = ? AND at >= ?
              ORDER BY bucket",
         )
@@ -901,6 +907,7 @@ impl Store {
                     mem_available: row.try_get("mem_available").map_err(store_error)?,
                     load1: row.try_get("load1").map_err(store_error)?,
                     cpus: row.try_get("cpus").map_err(store_error)?,
+                    power_watts: row.try_get("power_watts").map_err(store_error)?,
                 })
             })
             .collect()

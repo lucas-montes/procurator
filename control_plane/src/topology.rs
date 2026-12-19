@@ -270,6 +270,14 @@ fn write_machine(
             out.reborrow().set_subnet(root.get_subnet()?)?;
         }
     }
+    let inventory = machine.inventory.and_then(message);
+    if let Some(root) = inventory
+        .as_ref()
+        .and_then(|m| m.get_root::<common_capnp::inventory::Reader<'_>>().ok())
+        .filter(common_capnp::inventory::Reader::has_hardware)
+    {
+        out.reborrow().set_hardware(root.get_hardware()?)?;
+    }
     let mut list = out.init_vms(len(machine.vms.len())?);
     for (index, vm) in machine.vms.iter().enumerate() {
         list.set(len(index)?, vm.key());

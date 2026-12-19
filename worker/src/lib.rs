@@ -4,6 +4,7 @@ mod config;
 mod database;
 mod executor;
 mod guest;
+mod hardware;
 mod heartbeat;
 mod ingress;
 pub mod logging;

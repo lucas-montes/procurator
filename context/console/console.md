@@ -85,8 +85,9 @@ Log convention:
   tags from the topology. Links carry the latency histogram of their counters; the link panel shows
   p50/p95/p99 (bucket bounds since each VM started). Flows from conntrack
   become `flow` (VM to VM directly) and `external` links with bytes,
-  connections and verdicts; undeclared ones are dotted. Not yet: hardware
-  (T25).
+  connections and verdicts; undeclared ones are dotted. Machine cards carry hardware facts from
+  the last inventory (cpu, bios, each nic with its LLDP neighbour, each disk
+  with SMART, power source) and the power now from worker status.
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and

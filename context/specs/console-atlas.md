@@ -178,8 +178,8 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | Request spans (OpenTelemetry-style log lines: trace and span ids, parent, service, peer, route, status, duration) | req/s, errors and p50/p95/p99 per caller → callee; "trace a request" | app logs → guest journal → vsock → worker, aggregated per interval; recent spans kept | have (`specs/request-spans.md`) | T23 |
 | Flows: peer pairs, bytes, packets, open connections, egress | bit-rate, connections, **undeclared** links, external links | conntrack accounting on each worker's bridge and NAT, mapped IP:port → VM/service; DNS filter log for names | have (`specs/request-spans.md` Flows; names from DNS not yet) | T24 |
 | VM NIC: tap, MAC, IP, bridge | Hardware tab, routes | worker inventory report | have on the worker, not exported | T13, T14 |
-| Host NIC model, driver, firmware, link speed; BIOS; CPU; disks + SMART; LLDP switch port | Hardware tab, Physical view, routes | sysfs, ethtool, DMI, smartctl, lldpd on the worker, in the inventory report | new (CPU: have) | T25 |
-| Power draw per machine | Cost | RAPL energy counters or IPMI DCMI, by the worker | new | T25 |
+| Host NIC model, driver, firmware, link speed; BIOS; CPU; disks + SMART; LLDP switch port | Hardware tab, Physical view, routes | sysfs, ethtool, DMI, smartctl, lldpd on the worker, in the inventory report | have (SMART unknown under the worker sandbox) | T25 |
+| Power draw per machine | Cost | RAPL energy counters or IPMI DCMI, by the worker | have (RAPL needs `hardware.power`) | T25 |
 | Router / switch inventory, ports, errors, firmware, LLDP neighbours | network gear cards | SNMP polled by the control plane from devices in platform config | new, optional | T26 |
 | Machine prices (monthly, or purchase + lifetime + extras) and electricity price | Cost | platform config | new | T27 |
 | Incidents (open/closed, affected, start, owner group) | Incident | derived by the control plane from health transitions; owner from the directory | new | T28 |

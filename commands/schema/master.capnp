@@ -225,6 +225,7 @@ struct Machine {
   ceiling @3 :Common.Capacity;
   subnet @4 :Common.Subnet;
   vms @5 :List(Text);    # keys its last heartbeat reported
+  hardware @6 :Common.Hardware;  # from its last inventory; empty until pulled
 }
 
 struct Drift {

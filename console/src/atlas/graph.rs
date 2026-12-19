@@ -115,7 +115,11 @@ pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
 
     call_links(topology, statuses, &mut links)?;
     flow_links(topology, &mut nodes, &mut links)?;
-    machines(topology, &declared, &mut nodes, &mut groups)?;
+    let workers = match sources.status {
+        Some(status) => Some(status.get_workers()?),
+        None => None,
+    };
+    machines(topology, (&declared, workers), &mut nodes, &mut groups)?;
     ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
 
     let mut drift = Vec::new();
@@ -286,7 +290,10 @@ fn ingress_cards(
 /// declares gets its own card, marked orphan.
 fn machines(
     topology: master_capnp::topology::Reader<'_>,
-    declared: &[String],
+    (declared, workers): (
+        &[String],
+        Option<capnp::struct_list::Reader<'_, common_capnp::worker_status::Owned>>,
+    ),
     nodes: &mut Vec<Node>,
     groups: &mut Vec<Group>,
 ) -> Result<(), capnp::Error> {
@@ -339,6 +346,7 @@ fn machines(
                 "observed",
             ));
         }
+        hardware_facts(machine.get_hardware()?, power_of(workers, &id)?, &mut facts)?;
         let mut members: Vec<String> = nodes
             .iter()
             .filter(|node| node.is_on(&id))
@@ -779,4 +787,93 @@ fn external_card(nodes: &mut Vec<Node>, name: String) -> String {
         ));
     }
     id
+}
+
+/// Worker `id`'s power now; none when unknown or not reported.
+fn power_of(
+    workers: Option<capnp::struct_list::Reader<'_, common_capnp::worker_status::Owned>>,
+    id: &str,
+) -> Result<Option<f32>, capnp::Error> {
+    for worker in workers.into_iter().flatten() {
+        let watts = worker.get_metrics()?.get_power_watts();
+        if worker.get_id()?.to_str()? == id && watts >= 0.0 {
+            return Ok(Some(watts));
+        }
+    }
+    Ok(None)
+}
+
+/// A machine's hardware from its last inventory, and its power now, as
+/// card facts; no hardware before the first inventory.
+fn hardware_facts(
+    hardware: common_capnp::hardware::Reader<'_>,
+    watts: Option<f32>,
+    facts: &mut Vec<Fact>,
+) -> Result<(), capnp::Error> {
+    if let Some(watts) = watts {
+        facts.push(Fact::new("power", format!("{watts:.0} W"), "observed"));
+    }
+    let model = text(hardware.get_cpu_model()?)?;
+    if !model.is_empty() {
+        facts.push(Fact::new(
+            "cpu",
+            format!(
+                "{model} ({} cores, {} threads)",
+                hardware.get_cores(),
+                hardware.get_threads()
+            ),
+            "observed",
+        ));
+    }
+    let vendor = hardware.get_bios_vendor()?.to_str()?;
+    if !vendor.is_empty() {
+        facts.push(Fact::new(
+            "bios",
+            format!(
+                "{vendor} {} ({})",
+                hardware.get_bios_version()?.to_str()?,
+                hardware.get_bios_date()?.to_str()?
+            ),
+            "observed",
+        ));
+    }
+    for nic in hardware.get_nics()? {
+        let speed = match nic.get_speed_mbps() {
+            0 => String::new(),
+            mbps => format!(" {mbps} Mb/s"),
+        };
+        let neighbor = match nic.get_neighbor()?.to_str()? {
+            "" => String::new(),
+            system => format!(" → {system} {}", nic.get_neighbor_port()?.to_str()?),
+        };
+        facts.push(Fact::new(
+            "nic",
+            format!(
+                "{} {} {}{speed} {}{neighbor}",
+                nic.get_name()?.to_str()?,
+                nic.get_driver()?.to_str()?,
+                nic.get_firmware()?.to_str()?,
+                nic.get_state()?.to_str()?
+            ),
+            "observed",
+        ));
+    }
+    for disk in hardware.get_disks()? {
+        facts.push(Fact::new(
+            "disk",
+            format!(
+                "{} {} {} GB, SMART {}",
+                disk.get_name()?.to_str()?,
+                disk.get_model()?.to_str()?,
+                disk.get_size_bytes() / 1_000_000_000,
+                disk.get_smart()?.to_str()?
+            ),
+            "observed",
+        ));
+    }
+    let power = text(hardware.get_power()?)?;
+    if !power.is_empty() {
+        facts.push(Fact::new("power source", power, "observed"));
+    }
+    Ok(())
 }

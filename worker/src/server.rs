@@ -8,6 +8,7 @@ use tracing::{debug, error, info, instrument, warn};
 use super::{
     executor::{Executor, Outcome},
     guest::Span,
+    hardware::Hardware,
     msglog::logged,
     vmm::{Factory, Handle, Reader, Registry},
 };
@@ -268,10 +269,15 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         mut response: commands::worker_capnp::worker::InventoryResults<F::BackendConfig>,
     ) -> capnp::capability::Promise<(), capnp::Error> {
         let state = self.state.clone();
+        let observer = self.executor.observer().clone();
         logged("inventory", self.peer, async move {
             let data = state.get().await;
             let mut inventory = response.get().init_inventory();
-            inventory.set_version(super::session::inventory_version(data.iter()));
+            inventory.set_version(
+                super::session::inventory_version(data.iter())
+                    .wrapping_add(observer.with_hardware(Hardware::version)),
+            );
+            observer.with_hardware(|hardware| hardware.write(inventory.reborrow().init_hardware()));
             let count = u32::try_from(data.len()).unwrap_or(u32::MAX);
             let mut vms = inventory.init_vms(count);
             for (index, (id, handle)) in (0..).zip(data.iter()) {

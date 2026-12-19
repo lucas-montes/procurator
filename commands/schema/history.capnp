@@ -38,6 +38,7 @@ struct HostPoint {
   memAvailable @2 :UInt64;
   load1 @3 :Float32;
   cpus @4 :UInt32;
+  powerWatts @5 :Float32 = -1;     # negative: unknown
 }
 
 # A VM at one point.

@@ -12,6 +12,7 @@ use commands::common_capnp::UnitState;
 
 use super::buffer::{Batch, SampleBuffer};
 use super::health::ServiceHealth;
+use crate::hardware::Hardware;
 use crate::metrics::CpuTimes;
 
 /// Longest health check output kept.
@@ -212,6 +213,10 @@ struct Inner {
     scraped: PerVm<Instant>,
     cpu: Option<CpuTimes>,
     buffer: SampleBuffer,
+    /// The host's hardware, as last read by the collector.
+    hardware: Hardware,
+    /// RAPL's last energy reading and when it was taken.
+    energy: Option<(u64, Instant)>,
 }
 
 /// Shared by the executor, the prober and the collector.
@@ -232,6 +237,8 @@ impl Observer {
                 scraped: PerVm(HashMap::new()),
                 cpu: None,
                 buffer: SampleBuffer::new(buffer_bytes),
+                hardware: Hardware::default(),
+                energy: None,
             })),
         }
     }
@@ -437,6 +444,36 @@ impl Observer {
         let busy = inner.cpu.map_or(0.0, |earlier| now.busy_since(earlier));
         inner.cpu = Some(now);
         busy
+    }
+
+    /// Keeps the hardware the collector read.
+    pub fn set_hardware(&self, hardware: Hardware) {
+        self.inner.borrow_mut().hardware = hardware;
+    }
+
+    /// Calls `with` on the hardware last read.
+    pub fn with_hardware<T>(&self, with: impl FnOnce(&Hardware) -> T) -> T {
+        with(&self.inner.borrow().hardware)
+    }
+
+    /// Watts since the last RAPL reading `energy_uj` (wrapping at
+    /// `range_uj`); none on the first.
+    pub fn watts(&self, energy_uj: u64, range_uj: u64) -> Option<f32> {
+        let now = Instant::now();
+        let mut inner = self.inner.borrow_mut();
+        let watts = inner.energy.and_then(|(before, at)| {
+            let used = if energy_uj >= before {
+                energy_uj - before
+            } else {
+                range_uj.saturating_sub(before) + energy_uj
+            };
+            let seconds = now.duration_since(at).as_secs_f64();
+            // Why the casts: watts for display.
+            #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+            (seconds > 0.0).then(|| (used as f64 / 1e6 / seconds) as f32)
+        });
+        inner.energy = Some((energy_uj, now));
+        watts
     }
 
     /// The seq the next sample must carry.
