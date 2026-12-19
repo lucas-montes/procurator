@@ -15,11 +15,11 @@ cargo run -p devtools -- [--json] <worker|cp> <command> [args]
 
 - Host services (control plane, cache, console, worker-1 as the `procurator-worker` unit) come from `~/.dotfiles/services/procurator.nix`.
 - worker-2 runs in QEMU: `nix run .#worker`.
-- VM image: `nix build .#vm-image -o vm-image`. The directory holds `kernel`, `initrd`, `rootfs.img` and `cmdline`.
+- Deployment files are schema 3 JSON from `procurator.lib.<system>.deployment`; the walk-through app is [`examples/python-server`](../examples/python-server), whose flake outputs `procuratorDeployment`.
 
-## Smoke test (verified)
+## Flow
 
-Each step below was run on luctop on 2026-12-15.
+Not yet run end to end with schema 3: the verified run is T16 of `context/plans/deploy-and-atlas.md`, recorded in `examples/python-server/README.md`.
 
 ```sh
 # 1. Platform is up
@@ -29,42 +29,24 @@ cargo run -p devtools -- worker read
 # 2. Netrc for publishing (writes ~/.config/nix/netrc, mode 0600)
 cargo run -p devtools -- cp cache-token dev-me
 
-# 3. Publish one VM through the control plane
-cargo run -p devtools -- cp publish devtools/examples/spec.json --netrc ~/.config/nix/netrc   # starts example-a on worker-1
+# 3. What publishing would do, then publish (builds the flake ref, copies its
+#    closure to the cache, publishes the store path)
+cargo run -p devtools -- cp plan ./examples/python-server#procuratorDeployment
+cargo run -p devtools -- cp publish ./examples/python-server#procuratorDeployment --netrc ~/.config/nix/netrc
 cargo run -p devtools -- cp status          # wait until convergence=100%
 
-# 4. The worker runs it
+# 4. History of the scope
+cargo run -p devtools -- cp generations python-server dev
+cargo run -p devtools -- cp diff python-server dev 1 2
+cargo run -p devtools -- cp deployment python-server dev 1
+cargo run -p devtools -- cp label <store path of a service package>
+cargo run -p devtools -- cp rollback python-server dev 1
+
+# 5. The worker runs it
 cargo run -p devtools -- worker list
-cargo run -p devtools -- worker logs <vm-id>
-cargo run -p devtools -- worker pause <vm-id>
-cargo run -p devtools -- worker resume <vm-id>
-
-# 5. Remove it: publish a spec with no VMs
-echo '{"commit":"clean","intent":"remove","vms":[]}' > ./empty.json
-cargo run -p devtools -- cp publish ./empty.json --netrc ~/.config/nix/netrc
-cargo run -p devtools -- worker list        # empty
+cargo run -p devtools -- worker logs hello.dev.python-server --service hello
+cargo run -p devtools -- cp events
 ```
-
-Example: `devtools/examples/spec.json` publishes one VM, `example-a`, from `vm-image`. Its `image` is an absolute path, so change it if your checkout is elsewhere. Format:
-
-```json
-{
-  "commit": "abc123",
-  "intent": "hello",
-  "vms": [
-    {
-      "id": "hello-a",
-      "worker": "worker-1",
-      "image": "/absolute/path/to/vm-image",
-      "cpus": 1,
-      "memory_mib": 1024,
-      "routes": [{ "host": "hello.apps.local", "service": "hello", "port": 8000 }]
-    }
-  ]
-}
-```
-
-`cpus`, `memory_mib` and `routes` are optional. `worker` is `worker-1` or `worker-2`. Publishing copies the image to the cache first, so the target worker can substitute it.
 
 ## Worker commands
 
@@ -96,12 +78,17 @@ cargo run -p devtools -- worker curl <vm-id> / --config "$CFG" -- -sS -w '%{http
 | Command | Does |
 |---|---|
 | `status` | Convergence; each scope's generation; workers with CPUs, CPU busy, load, memory, disk and uptime; VMs with IP, uptime, CPU and RSS; then the services (with the generation and revision their package came from) and the TAP and startup tables, from each worker's last pulled sample |
-| `publish <spec.json> --netrc <file> [--cache http://127.0.0.1:8081/public]` | Copy the VM images to the cache, then publish generation + 1 |
-| `generations [--limit 20]` | Published generations, newest first |
+| `publish <store path or flake ref> --netrc <file> [--cache http://127.0.0.1:8081/public]` | Build a flake ref if given, copy the deployment file's closure to the cache, then publish it as its scope's next generation |
+| `plan <store path or flake ref>` | The steps publishing it would take now; publishes nothing |
+| `generations [<project> <environment>] [--limit 20]` | A scope's generations from its profile, oldest first, with the current one; without a scope, every published generation from the history, newest first (needs `[metrics]`) |
+| `diff <project> <environment> <from> <to>` | What changes between two generations, one line per change |
+| `rollback <project> <environment> <generation>` | Make an earlier generation current again |
+| `deployment <project> <environment> <generation>` | That generation's deployment file (JSON on stdout) |
+| `label <store path>` | The scope, generation and revision that first deployed a store path |
 | `events [--since 0] [--limit 100]` | Cluster events, oldest first: the control plane's (`worker_seen`, `vm_started`, `service_unhealthy`, …) and the workers' (`vm_created` with its timings, `service_restarted`, `health_failing`, …) |
 | `cache-token <name> [--netrc ~/.config/nix/netrc]` | Mint a cache write token and write it to the netrc. The token is not printed |
 
-`generations` and `events` need `[metrics]` in the control plane's config.
+`events` and `generations` without a scope need `[metrics]` in the control plane's config; the scope commands need `[deployments]`.
 
 ## Known limits
 

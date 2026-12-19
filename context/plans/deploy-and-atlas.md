@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T14 done. Next: T15. T17 (directory) can run at any time. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 done. Next: T16. T17 (directory) can run at any time. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -378,7 +378,10 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 - **Done:** only schema 3 is accepted, and every command works against the dev cluster.
   - **From T08, checked here:** against a running control plane, `listGenerations`, `getDeployment`, `getDiff` (any two of three generations), `getPlan`, `rollback` (restores the earlier file), `getLabel`, and cache roots registered and pruned with retention.
 - **Verify:** `cargo test -p devtools`, `cargo clippy -p devtools`.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:** `cp publish` and `cp plan` take a store path or a flake ref (built with `nix build --print-out-paths`); `cp generations <project> <environment>` (without a scope: the history's list), `cp diff`, `cp rollback`, `cp deployment`, `cp label`; `devtools/examples/spec.json` deleted (`src/spec.rs` went in T13, `worker apply` sends schema 3); README flow uses `examples/python-server`.
+  - **Checked** (2026-12-19, this tree's control plane on 127.0.0.1:17001 with a scratch config and profiles dir, `cp publish --cache file://…`, three files added with `nix-store --add`): publish (generation 1, again: "already current", 2, 3), `plan`, `generations` with the current flag, `diff` of 1→2, 2→1, 1→3, 2→3, 3→3 ("no changes") and an unknown generation (error, exit 1), `deployment`, `label` of a service binary inside a package and of a file, `rollback` to 1 (current moved, status shows generation 1). `cargo clippy -p devtools` clean; `cargo test -p devtools` (no tests).
+  - **Not verified:** the commands against the dev cluster (its installed control plane predates this schema: scope calls answer "not implemented"); cache roots registered and pruned with retention (needs a cache in the config); `cp publish` of a flake ref (no schema 3 flake until T16).
 
 ### T16: The python-server example
 - **Boundaries:** `examples/python-server`:

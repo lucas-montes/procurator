@@ -19,11 +19,41 @@ pub enum CpCommand {
     /// Push a deployment file's closure to the cache, then publish it as
     /// its scope's next generation.
     Publish(PublishArgs),
-    /// Published generations, newest first (needs `[metrics]`).
+    /// The steps publishing a deployment file would take now; publishes
+    /// nothing.
+    Plan {
+        /// A store path, or a flake ref to build (e.g. `.#procuratorDeployment`).
+        path: String,
+    },
+    /// A scope's generations, oldest first; without a scope, every
+    /// published generation, newest first (needs `[metrics]`).
     Generations {
+        project: Option<String>,
+        environment: Option<String>,
         #[arg(long, default_value_t = 20)]
         limit: u32,
     },
+    /// What changes from one generation of a scope to another.
+    Diff {
+        project: String,
+        environment: String,
+        from: u64,
+        to: u64,
+    },
+    /// Make an earlier generation the scope's current one again.
+    Rollback {
+        project: String,
+        environment: String,
+        generation: u64,
+    },
+    /// One generation's deployment file.
+    Deployment {
+        project: String,
+        environment: String,
+        generation: u64,
+    },
+    /// The scope, generation and revision that first deployed a store path.
+    Label { path: String },
     /// Cluster events since a unix time, oldest first (needs `[metrics]`).
     Events {
         #[arg(long, default_value_t = 0)]
@@ -37,8 +67,8 @@ pub enum CpCommand {
 
 #[derive(Debug, clap::Args)]
 pub struct PublishArgs {
-    /// The deployment file's store path (schema 3), e.g. the output of
-    /// `nix build .#procuratorDeployment`.
+    /// The deployment file (schema 3): a store path, or a flake ref to build,
+    /// e.g. `.#procuratorDeployment`.
     path: String,
     /// The cache to push its closure to.
     #[arg(long, default_value = "http://127.0.0.1:8081/public")]
@@ -73,7 +103,37 @@ pub async fn run(
     match command {
         CpCommand::Status => status(client, json).await,
         CpCommand::Publish(args) => publish(client, args).await,
-        CpCommand::Generations { limit } => generations(client, limit, json).await,
+        CpCommand::Plan { path } => plan(client, &path).await,
+        CpCommand::Generations {
+            project: Some(project),
+            environment: Some(environment),
+            ..
+        } => scope_generations(client, &project, &environment, json).await,
+        CpCommand::Generations {
+            project: None,
+            environment: None,
+            limit,
+        } => generations(client, limit, json).await,
+        CpCommand::Generations { .. } => Err(Error::Input(String::from(
+            "generations takes both <project> and <environment>, or neither",
+        ))),
+        CpCommand::Diff {
+            project,
+            environment,
+            from,
+            to,
+        } => diff(client, &project, &environment, from, to).await,
+        CpCommand::Rollback {
+            project,
+            environment,
+            generation,
+        } => rollback(client, &project, &environment, generation).await,
+        CpCommand::Deployment {
+            project,
+            environment,
+            generation,
+        } => deployment(client, &project, &environment, generation).await,
+        CpCommand::Label { path } => label(client, &path, json).await,
         CpCommand::Events { since, limit } => events(client, since, limit, json).await,
         CpCommand::CacheToken(args) => cache_token(&args),
     }
@@ -155,34 +215,22 @@ async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<
 async fn publish(client: master::Client<vm_config::Owned>, args: PublishArgs) -> Result<(), Error> {
     // The control plane realises the file from the cache, and workers
     // substitute what it names from there, so its closure goes there first.
+    let path = store_path(&args.path)?;
     let status = Command::new("nix")
         .args(["copy", "--to", &args.cache, "--option", "netrc-file"])
         .arg(&args.netrc)
-        .arg(&args.path)
+        .arg(&path)
         .status()?;
     if !status.success() {
         return Err(Error::Input(format!("nix copy to {} failed", args.cache)));
     }
     let mut request = client.publish_request();
-    request.get().set_store_path(&args.path);
+    request.get().set_store_path(&path);
     let response = request.send().promise.await?;
-    let published = decode_result::<master_capnp::published::Owned>(response.get()?.get_result()?)?;
-    let (project, environment) = (
-        rpc::text(published.get_project()?)?,
-        rpc::text(published.get_environment()?)?,
-    );
-    if published.get_changed() {
-        println!(
-            "published {project}/{environment} generation {}",
-            published.get_generation()
-        );
-    } else {
-        println!(
-            "{project}/{environment} generation {} is already this file",
-            published.get_generation()
-        );
-    }
-    Ok(())
+    report_published(
+        decode_result::<master_capnp::published::Owned>(response.get()?.get_result()?)?,
+        "published",
+    )
 }
 
 async fn generations(
@@ -311,4 +359,157 @@ fn decode_result<T: capnp::traits::Owned>(
         result::Which::Ok(value) => value.map_err(Error::from),
         result::Which::Err(text) => Err(Error::Remote(rpc::text(text?)?)),
     }
+}
+
+/// Prints what a publish or rollback made current.
+fn report_published(
+    published: master_capnp::published::Reader<'_>,
+    verb: &str,
+) -> Result<(), Error> {
+    let (project, environment) = (
+        rpc::text(published.get_project()?)?,
+        rpc::text(published.get_environment()?)?,
+    );
+    let generation = published.get_generation();
+    if published.get_changed() {
+        println!("{verb} {project}/{environment} generation {generation}");
+    } else {
+        println!("{project}/{environment} generation {generation} is already current");
+    }
+    Ok(())
+}
+
+/// `arg` when it is a store path; else builds it as a flake ref and
+/// answers its output.
+fn store_path(arg: &str) -> Result<String, Error> {
+    if arg.starts_with("/nix/store/") {
+        return Ok(String::from(arg));
+    }
+    let output = Command::new("nix")
+        .args(["build", "--no-link", "--print-out-paths", arg])
+        .output()?;
+    if !output.status.success() {
+        return Err(Error::Input(format!(
+            "nix build {arg}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .last()
+        .map(String::from)
+        .ok_or_else(|| Error::Input(format!("nix build {arg} printed no path")))
+}
+
+async fn plan(client: master::Client<vm_config::Owned>, path: &str) -> Result<(), Error> {
+    let path = store_path(path)?;
+    let mut request = client.get_plan_request();
+    request.get().set_store_path(&path);
+    let response = request.send().promise.await?;
+    let text = decode_result::<capnp::text::Owned>(response.get()?.get_result()?)?;
+    println!("{}", rpc::text(text)?);
+    Ok(())
+}
+
+async fn scope_generations(
+    client: master::Client<vm_config::Owned>,
+    project: &str,
+    environment: &str,
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.list_generations_request();
+    request.get().set_project(project);
+    request.get().set_environment(environment);
+    let response = request.send().promise.await?;
+    let items = decode_result::<capnp::struct_list::Owned<master_capnp::generation_info::Owned>>(
+        response.get()?.get_result()?,
+    )?;
+    let mut table = Table::new(&["generation", "current", "created_at", "revision", "path"]);
+    for item in items {
+        table.row(vec![
+            item.get_number().to_string(),
+            item.get_current().to_string(),
+            item.get_created_at().to_string(),
+            rpc::text(item.get_revision()?)?,
+            rpc::text(item.get_store_path()?)?,
+        ]);
+    }
+    table.print(json)
+}
+
+async fn diff(
+    client: master::Client<vm_config::Owned>,
+    project: &str,
+    environment: &str,
+    from: u64,
+    to: u64,
+) -> Result<(), Error> {
+    let mut request = client.get_diff_request();
+    request.get().set_project(project);
+    request.get().set_environment(environment);
+    request.get().set_from(from);
+    request.get().set_to(to);
+    let response = request.send().promise.await?;
+    let text = decode_result::<capnp::text::Owned>(response.get()?.get_result()?)?;
+    println!("{}", rpc::text(text)?);
+    Ok(())
+}
+
+async fn rollback(
+    client: master::Client<vm_config::Owned>,
+    project: &str,
+    environment: &str,
+    generation: u64,
+) -> Result<(), Error> {
+    let mut request = client.rollback_request();
+    request.get().set_project(project);
+    request.get().set_environment(environment);
+    request.get().set_generation(generation);
+    let response = request.send().promise.await?;
+    report_published(
+        decode_result::<master_capnp::published::Owned>(response.get()?.get_result()?)?,
+        "rolled back to",
+    )
+}
+
+async fn deployment(
+    client: master::Client<vm_config::Owned>,
+    project: &str,
+    environment: &str,
+    generation: u64,
+) -> Result<(), Error> {
+    let mut request = client.get_deployment_request();
+    request.get().set_project(project);
+    request.get().set_environment(environment);
+    request.get().set_generation(generation);
+    let response = request.send().promise.await?;
+    let file =
+        decode_result::<master_capnp::deployment_file::Owned>(response.get()?.get_result()?)?;
+    eprintln!(
+        "generation {} revision {} {}",
+        file.get_generation(),
+        rpc::text(file.get_revision()?)?,
+        rpc::text(file.get_store_path()?)?
+    );
+    println!("{}", rpc::text(file.get_file()?)?);
+    Ok(())
+}
+
+async fn label(
+    client: master::Client<vm_config::Owned>,
+    path: &str,
+    json: bool,
+) -> Result<(), Error> {
+    let mut request = client.get_label_request();
+    request.get().set_store_path(path);
+    let response = request.send().promise.await?;
+    let label = decode_result::<master_capnp::label::Owned>(response.get()?.get_result()?)?;
+    let mut table = Table::new(&["project", "environment", "generation", "revision"]);
+    table.row(vec![
+        rpc::text(label.get_project()?)?,
+        rpc::text(label.get_environment()?)?,
+        label.get_generation().to_string(),
+        rpc::text(label.get_revision()?)?,
+    ]);
+    table.print(json)
 }
