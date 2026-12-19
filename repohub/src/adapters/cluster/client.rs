@@ -80,6 +80,12 @@ enum MasterCall {
         limit: u32,
         reply: Reply<Vec<GenerationRecord>>,
     },
+    Deployment {
+        project: String,
+        environment: String,
+        generation: u64,
+        reply: Reply<String>,
+    },
     Events {
         since: i64,
         limit: u32,
@@ -170,7 +176,7 @@ impl ClusterClient {
             .map_err(|_| ClusterError::Unreachable(String::from("no answer in time")))?
     }
 
-    /// The active generation and every worker and VM.
+    /// Every scope's current generation, and every worker and VM.
     ///
     /// # Errors
     ///
@@ -188,6 +194,30 @@ impl ClusterClient {
     pub async fn generations(&self, limit: u32) -> Result<Vec<GenerationRecord>, ClusterError> {
         self.call(|reply| Call::Master(MasterCall::Generations { limit, reply }))
             .await
+    }
+
+    /// The deployment file of `project`/`environment`'s generation
+    /// `generation`.
+    ///
+    /// # Errors
+    ///
+    /// When the control plane can't be reached, publishes nothing, or keeps
+    /// no such generation.
+    pub async fn deployment(
+        &self,
+        project: &str,
+        environment: &str,
+        generation: u64,
+    ) -> Result<String, ClusterError> {
+        self.call(|reply| {
+            Call::Master(MasterCall::Deployment {
+                project: String::from(project),
+                environment: String::from(environment),
+                generation,
+                reply,
+            })
+        })
+        .await
     }
 
     /// Up to `limit` changes since `since` (unix seconds), oldest first.
@@ -406,6 +436,7 @@ impl MasterCall {
         match self {
             Self::Status(reply) => reply.send(Err(error)),
             Self::Generations { reply, .. } => reply.send(Err(error)),
+            Self::Deployment { reply, .. } => reply.send(Err(error)),
             Self::Events { reply, .. } => reply.send(Err(error)),
             Self::WorkerSeries { reply, .. } => reply.send(Err(error)),
             Self::VmSeries { reply, .. } => reply.send(Err(error)),
@@ -419,6 +450,15 @@ async fn dispatch(master: &Master, call: MasterCall) -> bool {
     match call {
         MasterCall::Status(reply) => settle(reply, status(master).await),
         MasterCall::Generations { limit, reply } => settle(reply, generations(master, limit).await),
+        MasterCall::Deployment {
+            project,
+            environment,
+            generation,
+            reply,
+        } => settle(
+            reply,
+            deployment(master, &project, &environment, generation).await,
+        ),
         MasterCall::Events {
             since,
             limit,
@@ -487,6 +527,23 @@ async fn generations(master: &Master, limit: u32) -> Result<Vec<GenerationRecord
         .iter()
         .map(GenerationRecord::read)
         .collect::<capnp::Result<_>>()?)
+}
+
+async fn deployment(
+    master: &Master,
+    project: &str,
+    environment: &str,
+    generation: u64,
+) -> Result<String, ClusterError> {
+    let mut request = master.client.get_deployment_request();
+    request.get().set_project(project);
+    request.get().set_environment(environment);
+    request.get().set_generation(generation);
+    let response = request.send().promise.await?;
+    let file = accepted(response.get()?.get_result()?)?.get_file()?;
+    Ok(file
+        .to_string()
+        .map_err(|error| capnp::Error::failed(format!("invalid utf-8 file: {error}")))?)
 }
 
 async fn events(

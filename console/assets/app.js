@@ -336,7 +336,7 @@ function mapPage() {
   let drawn = null; // signature of what the SVG currently shows
 
   const signature = (model) => JSON.stringify([
-    model.cluster.known, model.cluster.generation,
+    model.cluster.known, model.cluster.deployments,
     model.workers.map((w) => [w.id, w.healthy, w.up_to_date, w.age_s === null, w.vms.map((vm) => [vm.key, vm.state, vm.unit])]),
   ]);
 
@@ -422,7 +422,7 @@ function mapPage() {
       svg("circle", { cx: geo.cp.x, cy: geo.cp.y, r: 46, class: `node cp${cluster.known ? "" : " down"}` }),
       svg("text", { x: geo.cp.x, y: geo.cp.y - 2, "text-anchor": "middle", "font-weight": 600 }, "control plane"),
       svg("text", { x: geo.cp.x, y: geo.cp.y + 15, "text-anchor": "middle", class: "muted" },
-        cluster.known ? `gen ${cluster.generation}` : "no state yet"),
+        cluster.known ? `${scopeCount(cluster)} deployments` : "no state yet"),
     );
 
     // Machines with their VMs.
@@ -494,8 +494,7 @@ function mapPage() {
 
       function statsRow() {
         return el("div", { class: "stats" },
-          stat("Generation", model.cluster.known ? model.cluster.generation : "–"),
-          stat("Commit", model.cluster.commit ? model.cluster.commit.slice(0, 10) : "–"),
+          stat("Deployments", model.cluster.known ? scopeCount(model.cluster) : "–"),
           stat("Converged", `${converged} / ${total}`),
           stat("Healthy machines", `${healthy} / ${total}`),
           stat("VMs", vmCount),
@@ -783,7 +782,7 @@ function placementPage() {
       view.replaceChildren(
         el("h1", {}, "Placement"),
         el("p", { class: "sub" }, model.cluster.known
-          ? `Generation ${model.cluster.generation}: where each VM should run, and what each machine runs.`
+          ? "Where each VM should run, and what each machine runs."
           : "No control plane state yet."),
         ...(panels.length ? panels : [el("p", { class: "empty" }, "No machines known yet.")]),
       );
@@ -793,15 +792,20 @@ function placementPage() {
 
 // ---------- VM ----------
 
-// The repo, run and commit behind the active generation, linked to repohub
-// (`repohub_url` in the console config) when known.
-function origin(cluster) {
-  if (!cluster.repo) return cluster.known ? "not the CI" : "–";
-  const text = `${cluster.repo} run #${cluster.run} · ${(cluster.commit || "").slice(0, 10)}`;
-  if (!cluster.repohub) return text;
-  const [owner, repo] = cluster.repo.split("/");
-  const href = `${cluster.repohub.replace(/\/$/, "")}/-/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/runs/${cluster.run}`;
-  return el("a", { href }, text);
+// How many scopes (project/environment) have a current generation.
+function scopeCount(cluster) {
+  return Object.keys(cluster.deployments || {}).length;
+}
+
+// The generation and revision of the scope a VM key (`<id>.<environment>.<project>`)
+// belongs to.
+function origin(cluster, key) {
+  const parts = key.split(".");
+  if (parts.length < 3) return cluster.known ? "not deployed" : "–";
+  const scope = `${parts[parts.length - 1]}/${parts[parts.length - 2]}`;
+  const current = (cluster.deployments || {})[scope];
+  if (!current) return cluster.known ? `${scope}: not deployed` : "–";
+  return `${scope} generation ${current.generation} · ${(current.revision || "").slice(0, 10)}`;
 }
 
 function vmPage(workerId, key) {
@@ -826,7 +830,7 @@ function vmPage(workerId, key) {
         el("div", { class: "stats" },
           stat("Machine", link(machinePath(workerId), workerId)),
           stat("For", vm.state_age_s === null || vm.state_age_s === undefined ? "–" : fmtDuration(Math.round(vm.state_age_s))),
-          stat("Deployed by", origin(app.model.cluster)),
+          stat("Deployed by", origin(app.model.cluster, key)),
           stat("IP", vm.ip || "–"),
           stat("Uptime", fmtDuration(vm.uptime_s)),
           stat("Desired", vm.desired ? "yes" : "no"),

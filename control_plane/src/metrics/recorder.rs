@@ -23,11 +23,10 @@ enum Record {
         vms: Vec<VmSample>,
     },
     Generation {
+        scope: String,
         generation: u64,
-        repo: Option<String>,
-        run: Option<i64>,
-        commit: String,
-        intent: String,
+        revision: String,
+        path: String,
     },
     Event {
         kind: &'static str,
@@ -80,21 +79,14 @@ impl Recorder {
         });
     }
 
-    /// A published generation.
-    pub fn generation(
-        &self,
-        generation: u64,
-        repo: Option<&str>,
-        run: Option<i64>,
-        commit: &str,
-        intent: &str,
-    ) {
+    /// Generation `generation` of `scope` (`project/environment`) became
+    /// current: the deployment file at `path`, built from `revision`.
+    pub fn generation(&self, scope: &str, generation: u64, revision: &str, path: &str) {
         self.send(Record::Generation {
+            scope: scope.to_owned(),
             generation,
-            repo: repo.map(str::to_owned),
-            run,
-            commit: commit.to_owned(),
-            intent: intent.to_owned(),
+            revision: revision.to_owned(),
+            path: path.to_owned(),
         });
     }
 
@@ -153,14 +145,13 @@ async fn write(store: &Store, record: Record) -> Result<(), super::store::StoreE
             }
         }
         Record::Generation {
+            scope,
             generation,
-            repo,
-            run,
-            commit,
-            intent,
+            revision,
+            path,
         } => {
             store
-                .record_generation(generation, repo.as_deref(), run, &commit, &intent, at)
+                .record_generation(&scope, generation, &revision, &path, at)
                 .await?;
         }
         Record::Event {

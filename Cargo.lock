@@ -518,6 +518,7 @@ name = "ci_service"
 version = "0.1.0"
 dependencies = [
  "axum 0.8.7",
+ "deployment",
  "futures",
  "hex",
  "http-body-util",
@@ -651,6 +652,7 @@ dependencies = [
  "deployment",
  "futures",
  "libc",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",
@@ -2419,6 +2421,7 @@ dependencies = [
  "chrono",
  "commands",
  "control_plane",
+ "deployment",
  "futures",
  "getrandom 0.2.16",
  "hex",

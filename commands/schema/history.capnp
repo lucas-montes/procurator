@@ -11,11 +11,10 @@
 # A generation the control plane published.
 struct GenerationRecord {
   generation @0 :UInt64;
-  repo @1 :Text;                    # The repo whose CI run deployed it
-  run @2 :Int64;                    # The CI run id; 0 when not from the CI
-  commit @3 :Text;
-  intent @4 :Text;                  # The deployment file it came from
-  at @5 :Int64;
+  scope @1 :Text;                   # <project>/<environment>
+  revision @2 :Text;                # The revision the file was built from
+  path @3 :Text;                    # The deployment file's store path
+  at @4 :Int64;
 }
 
 # A change the control plane saw: worker_seen, vm_started, vm_failed,

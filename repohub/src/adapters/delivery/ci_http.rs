@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use super::http_json::HttpJson;
 use crate::application::delivery::{CiReads, ReadError, Viewer};
-use crate::domain::{CheckView, DeploymentView, PushView, RunDetail, RunSummary, ServiceDecl};
+use crate::domain::{CheckView, DeploymentView, PushView, RunDetail, RunSummary};
 
 /// The CI at a base URL.
 #[derive(Debug, Clone)]
@@ -104,85 +104,18 @@ struct DeploymentRecordBody {
 #[derive(Deserialize)]
 struct DeploymentBody {
     path: String,
-    vms: Vec<VmBody>,
-    release: Option<ReleaseBody>,
-}
-
-#[derive(Deserialize)]
-struct VmBody {
-    id: String,
-    worker: String,
-}
-
-#[derive(Deserialize)]
-struct ReleaseBody {
-    system: String,
+    project: String,
     environment: String,
-    model: ModelBody,
-}
-
-#[derive(Deserialize)]
-struct ModelBody {
-    services: Vec<ServiceBody>,
-    relationships: Vec<RelationshipBody>,
-}
-
-#[derive(Deserialize)]
-struct ServiceBody {
-    name: String,
-    vm: Option<String>,
-    kind: String,
-    #[serde(default)]
-    ports: BTreeMap<String, u16>,
-    health: Option<serde::de::IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-struct RelationshipBody {
-    from: String,
-    to: String,
+    revision: String,
 }
 
 impl DeploymentRecordBody {
     fn into_view(self) -> DeploymentView {
         let deployment = self.deployment;
-        let view = DeploymentView::new(
-            self.id,
-            self.run,
-            self.state,
-            deployment.path,
-            deployment
-                .vms
-                .into_iter()
-                .map(|vm| (vm.id, vm.worker))
-                .collect(),
-        );
-        let Some(release) = deployment.release else {
-            return view;
-        };
-        view.with_release(
-            release.system,
-            release.environment,
-            release
-                .model
-                .services
-                .into_iter()
-                .map(|s| {
-                    ServiceDecl::new(
-                        s.name,
-                        s.vm,
-                        s.kind,
-                        s.ports.into_iter().collect(),
-                        s.health.is_some(),
-                    )
-                })
-                .collect(),
-            release
-                .model
-                .relationships
-                .into_iter()
-                .map(|r| (r.from, r.to))
-                .collect(),
+        DeploymentView::new(self.id, self.run, self.state, deployment.path).with_scope(
+            deployment.project,
+            deployment.environment,
+            deployment.revision,
         )
     }
 }

@@ -2,7 +2,7 @@
 
 The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md).
 
-Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, and `register`/`heartbeat` with worker sessions on the control plane are built; publishing by store path, the reconciler and the worker executor are not.
+Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, `register`/`heartbeat` with worker sessions, and publishing by store path with generations per scope (`../control-plane/node-state.md`) are built; the reconciler and the worker executor are not.
 
 Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 

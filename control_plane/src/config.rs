@@ -14,6 +14,7 @@ use std::{
 
 use serde::Deserialize;
 
+use super::deployments::DeploymentsConfig;
 use super::metrics::MetricsConfig;
 use super::registry::{DeclaredWorker, RegistryError, WorkerId};
 
@@ -65,6 +66,9 @@ pub struct Config {
     state_log_interval_millis: std::num::NonZeroU64,
     /// Metric history (`src/metrics/`); none: no history is kept.
     metrics: Option<MetricsConfig>,
+    /// Profiles and the cache (`src/deployments/`); none: publishing is
+    /// refused.
+    deployments: Option<DeploymentsConfig>,
 }
 
 impl Config {
@@ -87,6 +91,10 @@ impl Config {
     #[must_use]
     pub fn metrics(&self) -> Option<&MetricsConfig> {
         self.metrics.as_ref()
+    }
+    #[must_use]
+    pub fn deployments(&self) -> Option<&DeploymentsConfig> {
+        self.deployments.as_ref()
     }
 }
 
@@ -155,7 +163,10 @@ impl Config {
             seen.push(&entry.id);
         }
         if let Some(metrics) = &self.metrics {
-            metrics.validate().map_err(ConfigError::Metrics)?;
+            metrics.validate().map_err(ConfigError::Section)?;
+        }
+        if let Some(deployments) = &self.deployments {
+            deployments.validate().map_err(ConfigError::Section)?;
         }
         Ok(())
     }
@@ -170,15 +181,15 @@ enum ConfigError {
     EmptyWorkerId,
     /// A worker id was declared more than once.
     DuplicateWorkerId(String),
-    /// `[metrics]` is invalid.
-    Metrics(String),
+    /// `[metrics]` or `[deployments]` is invalid.
+    Section(String),
 }
 
 impl Display for ConfigError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyHostname => f.write_str("hostname must not be empty"),
-            Self::Metrics(reason) => f.write_str(reason),
+            Self::Section(reason) => f.write_str(reason),
             Self::EmptyWorkerId => f.write_str("worker id must not be empty"),
             Self::DuplicateWorkerId(id) => {
                 write!(f, "worker id is declared more than once: {id}")

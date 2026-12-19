@@ -3,22 +3,21 @@
 
 use std::{io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::Command};
 
-use commands::{ch_capnp::vm_config, common_capnp::result, history_capnp, master_capnp::master};
-use serde::Deserialize;
-
-use crate::{
-    error::Error,
-    output::Table,
-    rpc,
-    spec::{self, Image, RouteSpec, VmInput},
+use commands::{
+    ch_capnp::vm_config,
+    common_capnp::result,
+    history_capnp,
+    master_capnp::{self, master},
 };
+
+use crate::{error::Error, output::Table, rpc};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum CpCommand {
-    /// Cluster status: generation, convergence, workers and VMs.
+    /// Cluster status: each scope's generation, convergence, workers and VMs.
     Status,
-    /// Push each VM's image closure to the cache, then publish a new
-    /// generation (active + 1) with the spec file's VMs.
+    /// Push a deployment file's closure to the cache, then publish it as
+    /// its scope's next generation.
     Publish(PublishArgs),
     /// Published generations, newest first (needs `[metrics]`).
     Generations {
@@ -38,10 +37,10 @@ pub enum CpCommand {
 
 #[derive(Debug, clap::Args)]
 pub struct PublishArgs {
-    /// The spec file (JSON): `{commit, intent, vms: [{id, worker, image,
-    /// cpus?, memory_mib?, routes?}]}`.
-    spec: PathBuf,
-    /// The cache to push to.
+    /// The deployment file's store path (schema 3), e.g. the output of
+    /// `nix build .#procuratorDeployment`.
+    path: String,
+    /// The cache to push its closure to.
     #[arg(long, default_value = "http://127.0.0.1:8081/public")]
     cache: String,
     /// netrc with the write token for `--cache`.
@@ -66,35 +65,6 @@ pub struct CacheTokenArgs {
     netrc: PathBuf,
 }
 
-/// The spec file `publish` reads.
-#[derive(Deserialize)]
-struct SpecFile {
-    commit: String,
-    intent: String,
-    vms: Vec<VmEntry>,
-}
-
-#[derive(Deserialize)]
-struct VmEntry {
-    id: String,
-    worker: String,
-    image: PathBuf,
-    #[serde(default = "one")]
-    cpus: u32,
-    #[serde(default = "one_gib_mib")]
-    memory_mib: u64,
-    #[serde(default)]
-    routes: Vec<RouteSpec>,
-}
-
-fn one() -> u32 {
-    1
-}
-
-fn one_gib_mib() -> u64 {
-    1024
-}
-
 pub async fn run(
     client: master::Client<vm_config::Owned>,
     command: CpCommand,
@@ -112,12 +82,26 @@ pub async fn run(
 async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.get_cluster_status_request().send().promise.await?;
     let status = response.get()?.get_status()?;
-    println!(
-        "generation={} commit={} convergence={}%",
-        status.get_active_generation(),
-        rpc::text(status.get_active_commit()?)?,
-        status.get_convergence_percent(),
-    );
+    println!("convergence={}%", status.get_convergence_percent());
+    let mut deployments = Table::new(&[
+        "project",
+        "environment",
+        "generation",
+        "revision",
+        "vms",
+        "path",
+    ]);
+    for deployment in status.get_deployments()? {
+        deployments.row(vec![
+            rpc::text(deployment.get_project()?)?,
+            rpc::text(deployment.get_environment()?)?,
+            deployment.get_generation().to_string(),
+            rpc::text(deployment.get_revision()?)?,
+            deployment.get_vms().to_string(),
+            rpc::text(deployment.get_store_path()?)?,
+        ]);
+    }
+    deployments.print(json)?;
     let mut workers = Table::new(&["id", "healthy", "running_vms", "up_to_date"]);
     for worker in status.get_workers()? {
         workers.row(vec![
@@ -143,59 +127,35 @@ async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<
 }
 
 async fn publish(client: master::Client<vm_config::Owned>, args: PublishArgs) -> Result<(), Error> {
-    let text = std::fs::read_to_string(&args.spec)
-        .map_err(|err| Error::Input(format!("{}: {err}", args.spec.display())))?;
-    let file: SpecFile = serde_json::from_str(&text)
-        .map_err(|err| Error::Input(format!("{}: {err}", args.spec.display())))?;
-    let images: Vec<Image> = file
-        .vms
-        .iter()
-        .map(|vm| Image::load(&vm.image))
-        .collect::<Result<_, _>>()?;
-
-    // The worker substitutes the boot files from the cache, so they go there first.
-    let paths: Vec<&str> = images.iter().flat_map(Image::store_paths).collect();
-    // Why: `nix copy` with no paths falls back to the flake in the cwd, so an
-    // empty spec (which removes every VM) must skip it.
-    if !paths.is_empty() {
-        let status = Command::new("nix")
-            .args(["copy", "--to", &args.cache, "--option", "netrc-file"])
-            .arg(&args.netrc)
-            .args(&paths)
-            .status()?;
-        if !status.success() {
-            return Err(Error::Input(format!("nix copy to {} failed", args.cache)));
-        }
+    // The control plane realises the file from the cache, and workers
+    // substitute what it names from there, so its closure goes there first.
+    let status = Command::new("nix")
+        .args(["copy", "--to", &args.cache, "--option", "netrc-file"])
+        .arg(&args.netrc)
+        .arg(&args.path)
+        .status()?;
+    if !status.success() {
+        return Err(Error::Input(format!("nix copy to {} failed", args.cache)));
     }
-
-    let current = client.get_cluster_status_request().send().promise.await?;
-    let generation = current.get()?.get_status()?.get_active_generation() + 1;
-
-    let mut request = client.publish_state_request();
-    {
-        let mut params = request.get();
-        params.set_commit(&file.commit);
-        params.set_generation(generation);
-        params.set_intent_hash(&file.intent);
-        let count = u32::try_from(file.vms.len())
-            .map_err(|_| Error::Input(String::from("too many VMs")))?;
-        let mut wire = params.init_vm_specs(count);
-        for (index, (vm, image)) in file.vms.iter().zip(&images).enumerate() {
-            let index = u32::try_from(index).unwrap_or(u32::MAX);
-            let input = VmInput::new(
-                &vm.id,
-                &vm.worker,
-                image,
-                vm.cpus,
-                vm.memory_mib * 1024 * 1024,
-                &vm.routes,
-            );
-            spec::fill(wire.reborrow().get(index), &input)?;
-        }
-    }
+    let mut request = client.publish_request();
+    request.get().set_store_path(&args.path);
     let response = request.send().promise.await?;
-    decode_empty(response.get()?.get_result()?)?;
-    println!("published generation {generation} ({} VMs)", file.vms.len());
+    let published = decode_result::<master_capnp::published::Owned>(response.get()?.get_result()?)?;
+    let (project, environment) = (
+        rpc::text(published.get_project()?)?,
+        rpc::text(published.get_environment()?)?,
+    );
+    if published.get_changed() {
+        println!(
+            "published {project}/{environment} generation {}",
+            published.get_generation()
+        );
+    } else {
+        println!(
+            "{project}/{environment} generation {} is already this file",
+            published.get_generation()
+        );
+    }
     Ok(())
 }
 
@@ -209,15 +169,14 @@ async fn generations(
     let response = request.send().promise.await?;
     let items = decode_result::<history_capnp::generations::Owned>(response.get()?.get_result()?)?
         .get_items()?;
-    let mut table = Table::new(&["generation", "at", "repo", "run", "commit", "intent"]);
+    let mut table = Table::new(&["generation", "at", "scope", "revision", "path"]);
     for item in items {
         table.row(vec![
             item.get_generation().to_string(),
             item.get_at().to_string(),
-            rpc::text(item.get_repo()?)?,
-            item.get_run().to_string(),
-            rpc::text(item.get_commit()?)?,
-            rpc::text(item.get_intent()?)?,
+            rpc::text(item.get_scope()?)?,
+            rpc::text(item.get_revision()?)?,
+            rpc::text(item.get_path()?)?,
         ]);
     }
     table.print(json)
@@ -315,16 +274,6 @@ fn expand_home(path: &std::path::Path) -> PathBuf {
             None => path.to_path_buf(),
         },
         Err(_) => path.to_path_buf(),
-    }
-}
-
-/// `Result(Empty, Text)`: `Ok` or the server's message.
-fn decode_empty(
-    result: result::Reader<commands::common_capnp::empty::Owned, capnp::text::Owned>,
-) -> Result<(), Error> {
-    match result.which().map_err(Error::from)? {
-        result::Which::Ok(_) => Ok(()),
-        result::Which::Err(text) => Err(Error::Remote(rpc::text(text?)?)),
     }
 }
 

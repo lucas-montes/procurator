@@ -86,24 +86,18 @@ fails the run with a clear error and does not fall back to defaults.
 What a run deploys is a flake output, not config: with `deploy.url` set
 (default branch) and the run on `deploy.branch`, the run also evaluates and
 builds `procuratorDeployment`, shown as a check of that name. It must be a
-derivation whose output is a JSON file:
+derivation whose output is a schema 3 deployment file
+(`deployment-schema.md`): one project and environment, its VMs and their
+services. No Nix builder writes one until plan T11.
 
-```json
-{"version": 1, "vms": [{"id": "web", "worker": "worker-1",
-  "kernel": "/nix/store/…/bzImage", "initramfs": "/nix/store/…/initrd",
-  "cmdline": "console=ttyS0 … init=/nix/store/…/init",
-  "disk": "/nix/store/…/nixos.img", "cpus": 2, "memoryMiB": 1024}]}
-```
-
-`procurator.libs.<system>.deployment { vms.<id> = { worker; nixos; cpus;
-memoryMiB; }; }` writes it from `diskVm` systems. The file references the
-boot files, so building it builds them and the cache push carries them.
-Every VM is checked (version 1; 1–256 VMs; unique ids of `a-z 0-9 -`; boot
-files are store paths; 1–256 CPUs; 64 MiB–1 TiB): an invalid file, or a
-deployment that was skipped or did not build, fails the run and nothing is
-deployed. A missing `procuratorDeployment` fails its check. The deployment
-is the whole desired state: the control plane replaces its generation with
-it, and the file's store path is the intent, so deploying the same file
+The file references what it runs, so building it builds them and the cache
+push carries its closure. The CI checks it with the `deployment` crate
+(`Model::parse`): an invalid file, or a deployment that was skipped or did
+not build, fails the run and nothing is deployed. A missing
+`procuratorDeployment` fails its check. The CI keeps only the file's store
+path, project, environment and revision. The control plane realises the
+path from the cache and makes it the scope's next generation (it replaces
+that one scope); the store path is the intent, so deploying the same file
 again changes nothing.
 
 ### Which commit's config applies

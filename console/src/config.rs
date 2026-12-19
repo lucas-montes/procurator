@@ -103,17 +103,10 @@ pub struct Config {
     bootstrap_entries: u64,
     /// A worker with no state line for this long is shown as unhealthy.
     stale_after_millis: u64,
-    /// Repohub's base URL: the VM page links the run that deployed it.
-    repohub_url: Option<String>,
     sources: Vec<SourceConfig>,
 }
 
 impl Config {
-    #[must_use]
-    pub fn repohub_url(&self) -> Option<&str> {
-        self.repohub_url.as_deref()
-    }
-
     /// Reads and validates the config file.
     ///
     /// # Errors

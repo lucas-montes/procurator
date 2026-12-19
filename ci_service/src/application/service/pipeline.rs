@@ -323,8 +323,10 @@ where
             Ok(deployment) => {
                 self.push_deployment(run, &deployment, repo).await?;
                 let message = format!(
-                    "deploying {} vms from {}",
-                    deployment.vms().len(),
+                    "deploying {}/{} at {} from {}",
+                    deployment.project(),
+                    deployment.environment(),
+                    deployment.revision(),
                     deployment.path()
                 );
                 self.log_text(id, LogOrigin::Run, &message).await?;

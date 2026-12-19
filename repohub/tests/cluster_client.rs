@@ -2,7 +2,6 @@
 
 use std::net::{SocketAddr, TcpListener};
 
-use control_plane::{DesiredVm, VmImage};
 use repohub::ClusterClient;
 use repohub::adapters::cluster::ClusterError;
 
@@ -11,15 +10,6 @@ fn free_addr() -> SocketAddr {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
         .unwrap()
-}
-
-fn image() -> VmImage<'static> {
-    VmImage::new(
-        "/nix/store/k/vmlinux",
-        "/nix/store/i/initrd",
-        "init=/nix/store/t/init",
-        "/nix/store/d/nixos.img",
-    )
 }
 
 #[tokio::test]
@@ -37,43 +27,24 @@ async fn reads_status_and_history_over_capnp() {
         database.display()
     ))
     .unwrap();
-    let publisher = control_plane::start(&config).unwrap();
-    let vms = vec![DesiredVm::new("web", "w1", &image()).unwrap()];
-    publisher
-        .deploy("lucas/app", 7, "abc", "/nix/store/x-release", vms)
-        .await
-        .unwrap();
+    // Why nothing is published: publishing realises the file from a cache.
+    control_plane::start(&config).unwrap();
 
     let client = ClusterClient::spawn(addr, Vec::new()).unwrap();
     let cluster = client.status().await.unwrap();
-    assert_eq!(cluster.generation(), 1);
-    assert_eq!(cluster.commit(), "abc");
-    assert_eq!(cluster.intent(), "/nix/store/x-release");
-    assert_eq!(cluster.origin(), Some(("lucas/app", 7)));
+    assert_eq!(cluster.deployments(), []);
     assert_eq!(cluster.workers().len(), 1);
     assert_eq!(cluster.workers()[0].id(), "w1");
     assert!(!cluster.workers()[0].healthy());
-    let [vm] = cluster.vms() else {
-        panic!("one vm expected: {:?}", cluster.vms())
-    };
+    assert!(cluster.vms().is_empty(), "{:?}", cluster.vms());
     assert_eq!(
-        (vm.id(), vm.worker(), vm.status()),
-        ("web", "w1", "pending")
+        client.generations(10).await.unwrap(),
+        [] as [repohub::adapters::cluster::GenerationRecord; 0]
     );
-    assert!(vm.desired());
-
-    // The recorder writes off the node's loop; give it a moment.
-    let mut generations = Vec::new();
-    for _ in 0..50 {
-        generations = client.generations(10).await.unwrap();
-        if !generations.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    match client.deployment("app", "dev", 1).await {
+        Err(ClusterError::Refused(message)) => assert!(message.contains("no [deployments]")),
+        other => panic!("expected a refusal, got {other:?}"),
     }
-    assert_eq!(generations.len(), 1);
-    assert_eq!(generations[0].origin(), Some(("lucas/app", 7)));
-    assert_eq!(generations[0].commit(), "abc");
     assert!(
         client.events(0, 10).await.unwrap().is_empty(),
         "{:?}",

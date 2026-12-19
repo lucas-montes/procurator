@@ -8,7 +8,7 @@ let
   cfg = config.services.procurator.console;
   toml = pkgs.formats.toml { };
 
-  # console/src/config.rs. No default: `sources`. Optional: `repohub_url`.
+  # console/src/config.rs. No default: `sources`.
   defaults = {
     http_addr = "127.0.0.1:8095"; # no auth: loopback or a trusted network
     bootstrap_entries = 2000;

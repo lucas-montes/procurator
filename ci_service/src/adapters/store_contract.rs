@@ -191,7 +191,7 @@ async fn deploys<S: RunStore>(store: &S, run: &Run) {
     let succeeded = EventPayload::for_run(EventKind::RunSucceeded, run, RunStatus::Passed);
     let settings =
         DeploySettings::new(String::from("http://cp/deploy"), String::from("main")).unwrap();
-    let file = r#"{"version":1,"vms":[{"id":"web","worker":"w1","kernel":"/nix/store/k","initramfs":"/nix/store/i","cmdline":"x","disk":"/nix/store/d","cpus":1,"memoryMiB":512}]}"#;
+    let file = r#"{"version":3,"project":"shop","environment":"dev","revision":"abc","vms":[{"id":"web","placement":{"strategy":"static","worker":"worker-1"},"cpus":2,"memoryMiB":1024,"kernel":"/nix/store/k/bzImage","initramfs":"/nix/store/i/initrd","cmdline":"console=ttyS0","volumes":[],"services":[{"name":"web","package":"/nix/store/p-web","command":["/nix/store/p-web/bin/web"],"reload":"restart","secrets":[],"ports":[],"routes":[]}]}]}"#;
     let deployment = Deployment::parse(String::from("/nix/store/p"), file).unwrap();
     let deploy = deploy_delivery(&[succeeded], &settings, deployment).unwrap();
     store

@@ -434,14 +434,14 @@ mod tests {
     fn only_a_succeeded_run_deploys() {
         let deploy =
             DeploySettings::new(String::from("http://cp/deploy"), String::from("main")).unwrap();
-        let file = r#"{"version":1,"vms":[{"id":"web","worker":"w1","kernel":"/nix/store/k","initramfs":"/nix/store/i","cmdline":"x","disk":"/nix/store/d","cpus":1,"memoryMiB":512}]}"#;
+        let file = r#"{"version":3,"project":"shop","environment":"dev","revision":"abc","vms":[{"id":"web","placement":{"strategy":"static","worker":"worker-1"},"cpus":2,"memoryMiB":1024,"kernel":"/nix/store/k/bzImage","initramfs":"/nix/store/i/initrd","cmdline":"console=ttyS0","volumes":[],"services":[{"name":"web","package":"/nix/store/p-web","command":["/nix/store/p-web/bin/web"],"reload":"restart","secrets":[],"ports":[],"routes":[]}]}]}"#;
         let deployment = || Deployment::parse(String::from("/nix/store/p"), file).unwrap();
         let passed = EventPayload::for_finished(&run(), RunStatus::Passed, &[], None, true);
         let (target, payload) = deploy_delivery(&passed, &deploy, deployment()).unwrap();
         assert_eq!(target, Target::Deploy(String::from("http://cp/deploy")));
         assert_eq!(payload.kind(), EventKind::RunSucceeded);
         let json = serde_json::to_value(&payload).unwrap();
-        assert_eq!(json["deployment"]["vms"][0]["id"], "web");
+        assert_eq!(json["deployment"]["project"], "shop");
         assert!(
             passed[0].deployment().is_none(),
             "webhooks get no deployment"

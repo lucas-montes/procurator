@@ -22,6 +22,8 @@ sqlx.workspace = true
 toml = "0.8"
 # SIGHUP handler for config reload (src/reload.rs).
 libc = "0.2"
+# The cache's roots API (src/deployments/cache_roots.rs).
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [lints]
 workspace = true

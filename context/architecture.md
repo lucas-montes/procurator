@@ -1,11 +1,14 @@
 # Architecture
 
 ## Control plane and workers (current state)
-- Control plane owns desired state in memory (`control_plane/src/node.rs`
-  `NodeState` over `registry.rs` + `store.rs`): generations with commit and
-  intent hash, and the desired VM keys per worker (`DesiredState`).
+- Control plane owns desired state (`control_plane/src/node.rs` `NodeState`
+  over `registry.rs`): each scope (project, environment) has a Nix profile
+  of deployment files (`control_plane/src/deployments/`); the node keeps
+  each scope's current file in memory and derives the desired VM keys per
+  worker from them. A restart reloads them from the profiles.
 - `Master` RPC (`control_plane/src/server.rs`) is thin translation onto the
-  node channel: `publishState` maps `id`/`targetWorker`, `register` keeps
+  node channel and the deployments: `publish(storePath)`, generation reads
+  and `rollback`; `register` keeps
   the worker's capability as its session (`directory.rs`), `heartbeat`
   reports what runs, `getClusterStatus`/`getWorker` and the history calls
   serve read views.

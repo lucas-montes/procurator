@@ -6,9 +6,11 @@
 {% if let Some(note) = note %}<p class="note">{{ note }}</p>{% endif %}
 <div class="panel">
     <h3>Now</h3>
-    {% if let Some((generation, run, commit, intent)) = active %}
-    <p>Generation <span class="mono">{{ generation }}</span> from <a href="{{ base }}/-/runs/{{ run }}">run #{{ run }}</a>, commit <span class="mono" title="{{ commit }}">{{ commit }}</span></p>
-    <p class="path">{{ intent }}</p>
+    {% if !active.is_empty() %}
+    {% for a in active %}
+    <p>{{ a.project }} / {{ a.environment }}: generation <span class="mono">{{ a.generation }}</span>{% if let Some(run) = a.run %} from <a href="{{ base }}/-/runs/{{ run }}">run #{{ run }}</a>{% endif %}, revision <span class="mono" title="{{ a.revision }}">{{ a.revision }}</span></p>
+    <p class="path">{{ a.path }}</p>
+    {% endfor %}
     <table class="data">
         <thead><tr><th>VM</th><th>Worker</th><th>State</th><th>IP</th><th>Up</th><th>Health</th><th>Requests</th></tr></thead>
         <tbody>
@@ -31,13 +33,12 @@
 <div class="panel">
     <h3>Services</h3>
     <table class="data">
-        <thead><tr><th>Service</th><th>Kind</th><th>VM</th><th>Ports</th><th>Health check</th></tr></thead>
+        <thead><tr><th>Service</th><th>VM</th><th>Ports</th><th>Health check</th></tr></thead>
         <tbody>
         {% for service in services %}
         <tr>
             <td><a href="{{ base }}/-/services/{{ service.name() }}">{{ service.name() }}</a></td>
-            <td>{{ service.kind() }}</td>
-            <td class="mono">{{ service.vm().unwrap_or("–") }}</td>
+            <td class="mono">{{ service.vm() }}</td>
             <td class="mono">{% for (name, port) in service.ports() %}{{ name }}:{{ port }} {% endfor %}</td>
             <td>{% if service.checked() %}declared{% else %}<span class="muted">none</span>{% endif %}</td>
         </tr>
@@ -50,10 +51,10 @@
     <h3>Generations</h3>
     {% if generations.is_empty() %}<p class="empty">None recorded.</p>{% else %}
     <table class="data">
-        <thead><tr><th>Generation</th><th>Run</th><th>Commit</th><th>Published</th><th>Release</th></tr></thead>
+        <thead><tr><th>Generation</th><th>Scope</th><th>Run</th><th>Revision</th><th>Published</th><th>File</th></tr></thead>
         <tbody>
         {% for g in generations %}
-        <tr><td class="mono">{{ g.generation }}</td><td><a href="{{ base }}/-/runs/{{ g.run }}">#{{ g.run }}</a></td><td class="mono">{{ g.commit }}</td><td class="mono">{{ g.at }}</td><td class="path">{{ g.intent }}</td></tr>
+        <tr><td class="mono">{{ g.generation }}</td><td>{{ g.scope }}</td><td>{% if let Some(run) = g.run %}<a href="{{ base }}/-/runs/{{ run }}">#{{ run }}</a>{% else %}<span class="muted">–</span>{% endif %}</td><td class="mono">{{ g.revision }}</td><td class="mono">{{ g.at }}</td><td class="path">{{ g.path }}</td></tr>
         {% endfor %}
         </tbody>
     </table>
@@ -63,14 +64,15 @@
     <h3>Deliveries from the CI</h3>
     {% if deployments.is_empty() %}<p class="empty">No run sent a deployment.</p>{% else %}
     <table class="data">
-        <thead><tr><th>Run</th><th>State</th><th>System</th><th>VMs</th></tr></thead>
+        <thead><tr><th>Run</th><th>State</th><th>Scope</th><th>Revision</th><th>File</th></tr></thead>
         <tbody>
         {% for d in deployments %}
         <tr>
             <td><a href="{{ base }}/-/runs/{{ d.run() }}">#{{ d.run() }}</a></td>
             <td><span class="pill {{ d.state() }}">{{ d.state() }}</span></td>
-            <td>{% if let Some(system) = d.system() %}{{ system }} / {{ d.environment().unwrap_or("") }}{% else %}<span class="muted">format 1</span>{% endif %}</td>
-            <td class="mono">{% for (vm, worker) in d.vms() %}{{ vm }}@{{ worker }} {% endfor %}</td>
+            <td>{{ d.project() }} / {{ d.environment() }}</td>
+            <td class="mono">{{ d.revision() }}</td>
+            <td class="path">{{ d.path() }}</td>
         </tr>
         {% endfor %}
         </tbody>

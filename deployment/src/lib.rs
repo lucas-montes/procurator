@@ -8,4 +8,4 @@ pub use model::cluster::plan::{Applied, LedgerError, Plan, Status, Step, UnitSta
 pub use model::cluster::{Ceiling, Cluster, ClusterError, Worker};
 pub use model::diff::Changes;
 pub use model::resolve::{Invalid, ParseError, Path, Rule};
-pub use model::{Model, ScopeId, ServiceId, VmId};
+pub use model::{Model, ScopeId, ServiceId, ServiceInfo, VmId};

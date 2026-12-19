@@ -9,11 +9,11 @@ What a project's developers see of CI, the cache and the running system
 | Page | Path | Shows | Reads |
 |---|---|---|---|
 | runs | `/{user}/{project}/{repo}/-/runs` | run, status, branch, commit, tags, pusher, check counts, took; run/queue chart with deploy markers | CI, bare repo tags, generations |
-| run | `…/-/runs/{id}` | commit, branch, tags; checks with output paths (`.drv` under "derivation"); cache uploads; the deploy and its generation | CI, generations |
-| deployments | `…/-/deployments` | now (generation, run, commit, release path; VMs with state, IP, uptime, health per service, requests/5xx); declared services; generations; CI deliveries; events (7 d) | cluster status, history, CI |
-| service | `…/-/services/{service}` | kind, ports, placement; health results; CPU, memory, network, requests, latency charts (deploy markers, `?hours=`); log lines (`?all=true`: every unit) | CI (latest release), cluster series, worker logs |
+| run | `…/-/runs/{id}` | commit, branch, tags; checks with output paths (`.drv` under "derivation"); cache uploads; the deploy (scope, revision, file) and its generation | CI, generations |
+| deployments | `…/-/deployments` | now (each scope the repo deploys: generation, run, revision, file; its VMs with state, IP, uptime, health per service, requests/5xx); declared services; generations; CI deliveries; events (7 d) | cluster status, history, current files, CI |
+| service | `…/-/services/{service}` | ports, placement; health results; CPU, memory, network, requests, latency charts (deploy markers, `?hours=`); log lines (`?all=true`: every unit) | current file (control plane), cluster series, worker logs |
 | cache | `…/-/cache` | per cache the newest runs pushed to: hit rate, hits/misses, uploads, chart; uploads by run | CI pushes, cache stats |
-| service map | `/{user}/{project}/-/map` | services of every repo's latest release, `dependsOn` arrows, placement and state; repos without a model | CI, cluster status |
+| service map | `/{user}/{project}/-/map` | services of each repo's latest scope, placement and state (no arrows: files declare no dependencies); repos with nothing current | CI, cluster status, current files |
 | insights | `/{user}/{project}/-/insights` | DORA and adjacent (28 d), run/queue chart | CI runs, generations, events, request series |
 | redirect | `/-/repos/{owner}/{repo}/runs/{id}` | 303 to the run page (the console links here) | repohub DB |
 
@@ -42,7 +42,11 @@ deploy, a 5xx share over the threshold, VMs pending past the grace period (the
 active deploy), or a rollback (a commit replaced earlier). Restored at the
 matching `vm_recovered`/`health_recovered`. No `[insights]`: the page says so.
 
+## Scopes
+- **Which scopes a repo has:** those its CI deployment records name (project, environment), newest first.
+- **Services:** read from each scope's current file (`getDeployment` on the control plane, parsed with the `deployment` crate). Without a control plane, the service page answers 404 and the map lists the repo as not current.
+- **Runs of generations:** a generation records no run; repohub matches it to the newest CI record of the same scope and revision.
+- **VMs of a scope:** keys ending in `.<environment>.<project>`.
+
 ## Known limits
-- Generations are keyed by number in the metrics store and the control plane
-  numbers from 1 after a restart, so history across restarts is overwritten.
 - Observed edges on the map, hit rate per worker and download time per deploy are not built.

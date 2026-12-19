@@ -34,11 +34,7 @@ async fn main() {
 
     let http_addr = config.http_addr();
     let entries = config.bootstrap_entries();
-    let (model, channels) = model::Model::new(
-        config.sources(),
-        config.stale_after_millis(),
-        config.repohub_url(),
-    );
+    let (model, channels) = model::Model::new(config.sources(), config.stale_after_millis());
 
     let (events_tx, events_rx) = mpsc::channel(4096);
     for (index, source) in config.into_sources().into_iter().enumerate() {

@@ -19,9 +19,7 @@ use ci_service::domain::access::Credential;
 use ci_service::domain::record::DeploymentRecord;
 use ci_service::domain::run::{RepoName, Run, RunId};
 use repohub::application::delivery::{CacheReads, CiReads, ReadError, Viewer};
-use repohub::domain::{
-    CachePoint, CheckView, DeploymentView, PushView, RunDetail, RunSummary, ServiceDecl,
-};
+use repohub::domain::{CachePoint, CheckView, DeploymentView, PushView, RunDetail, RunSummary};
 
 use crate::access::RepohubAccess;
 use crate::deploy::Deploys;
@@ -97,46 +95,16 @@ fn summary(run: &Run) -> RunSummary {
 
 fn deployment_view(record: &DeploymentRecord) -> DeploymentView {
     let deployment = record.deployment();
-    let view = DeploymentView::new(
+    DeploymentView::new(
         record.id(),
         record.run(),
         record.state().as_str().to_owned(),
         deployment.path().to_owned(),
-        deployment
-            .vms()
-            .iter()
-            .map(|vm| (vm.id().to_owned(), vm.worker().to_owned()))
-            .collect(),
-    );
-    let Some(release) = deployment.release() else {
-        return view;
-    };
-    let model = release.model();
-    view.with_release(
-        release.system().to_owned(),
-        release.environment().to_owned(),
-        model
-            .services()
-            .iter()
-            .map(|service| {
-                ServiceDecl::new(
-                    service.name().to_owned(),
-                    service.vm().map(str::to_owned),
-                    service.kind().to_owned(),
-                    service
-                        .ports()
-                        .iter()
-                        .map(|(name, port)| (name.clone(), *port))
-                        .collect(),
-                    service.health().is_some(),
-                )
-            })
-            .collect(),
-        model
-            .relationships()
-            .iter()
-            .map(|r| (r.from().to_owned(), r.to().to_owned()))
-            .collect(),
+    )
+    .with_scope(
+        deployment.project().to_owned(),
+        deployment.environment().to_owned(),
+        deployment.revision().to_owned(),
     )
 }
 

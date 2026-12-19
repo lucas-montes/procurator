@@ -50,11 +50,11 @@ pub struct Line<'a> {
     #[serde(borrow, default)]
     scope: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
-    commit: Option<Cow<'a, str>>,
+    project: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
-    repo: Option<Cow<'a, str>>,
-    #[serde(default)]
-    run: Option<i64>,
+    environment: Option<Cow<'a, str>>,
+    #[serde(borrow, default)]
+    revision: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
     vms: Option<Cow<'a, str>>,
     #[serde(borrow, default)]
@@ -138,6 +138,10 @@ pub fn parse(text: &str) -> Result<Parsed<'_>, Unparsed> {
         "state" => {
             match line.scope.as_deref() {
                 Some("cluster") => {}
+                Some("deployment") => {
+                    require(line.project.is_some(), "project")?;
+                    require(line.environment.is_some(), "environment")?;
+                }
                 Some("desired" | "worker") => require(line.worker.is_some(), "worker")?,
                 Some("vm") => {
                     require(line.worker.is_some(), "worker")?;
@@ -256,14 +260,14 @@ impl Line<'_> {
     pub fn scope(&self) -> Option<&str> {
         self.scope.as_deref()
     }
-    pub fn commit(&self) -> Option<&str> {
-        self.commit.as_deref()
+    pub fn project(&self) -> Option<&str> {
+        self.project.as_deref()
     }
-    pub fn repo(&self) -> Option<&str> {
-        self.repo.as_deref()
+    pub fn environment(&self) -> Option<&str> {
+        self.environment.as_deref()
     }
-    pub fn run(&self) -> Option<i64> {
-        self.run
+    pub fn revision(&self) -> Option<&str> {
+        self.revision.as_deref()
     }
     pub fn vms(&self) -> Option<&str> {
         self.vms.as_deref()

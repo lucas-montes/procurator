@@ -284,17 +284,13 @@ impl<C: CiReads, K: CacheReads> DeliveryState<C, K> {
         tags
     }
 
-    /// The cluster now, when the active generation is this repo's.
-    async fn cluster_for(&self, full: &str) -> Option<Cluster> {
-        let cluster = self.cluster.as_ref()?.status().await.ok()?;
-        cluster
-            .origin()
-            .is_some_and(|(repo, _)| repo == full)
-            .then_some(cluster)
+    /// The cluster now.
+    async fn cluster_now(&self) -> Option<Cluster> {
+        self.cluster.as_ref()?.status().await.ok()
     }
 
-    /// Generations this repo deployed, newest first.
-    async fn generations_of(&self, full: &str) -> Vec<GenerationRecord> {
+    /// Generations of `scopes` (`project/environment`), newest first.
+    async fn generations_of(&self, scopes: &[String]) -> Vec<GenerationRecord> {
         let Some(cluster) = &self.cluster else {
             return Vec::new();
         };
@@ -303,8 +299,48 @@ impl<C: CiReads, K: CacheReads> DeliveryState<C, K> {
             .await
             .unwrap_or_default()
             .into_iter()
-            .filter(|g| g.origin().is_some_and(|(repo, _)| repo == full))
+            .filter(|g| scopes.iter().any(|scope| scope == g.scope()))
             .collect()
+    }
+
+    /// The services the current files of `scopes` declare, read from the
+    /// control plane.
+    async fn services_of(&self, cluster: Option<&Cluster>, scopes: &[String]) -> Vec<ServiceDecl> {
+        let (Some(client), Some(cluster)) = (&self.cluster, cluster) else {
+            return Vec::new();
+        };
+        let mut services = Vec::new();
+        for current in cluster
+            .deployments()
+            .iter()
+            .filter(|d| in_scopes(scopes, d.project(), d.environment()))
+        {
+            let file = client
+                .deployment(
+                    current.project(),
+                    current.environment(),
+                    current.generation(),
+                )
+                .await;
+            let Ok(file) = file else {
+                continue;
+            };
+            let Ok(model) = deployment::Model::parse(&file) else {
+                continue;
+            };
+            services.extend(model.services().map(|service| {
+                ServiceDecl::new(
+                    String::from(service.name()),
+                    service.vm().to_string(),
+                    service
+                        .ports()
+                        .map(|(name, port)| (String::from(name), port))
+                        .collect(),
+                    service.checked(),
+                )
+            }));
+        }
+        services
     }
 
     /// Events since `since` on `vms`.
@@ -320,6 +356,54 @@ impl<C: CiReads, K: CacheReads> DeliveryState<C, K> {
             .filter(|e| e.vm().is_some_and(|vm| vms.contains(&vm)))
             .collect()
     }
+}
+
+// ── Scopes ───────────────────────────────────────────────────────────────
+
+/// The scopes (`project/environment`) `deployments` name, without repeats,
+/// newest first.
+fn scopes_of(deployments: &[DeploymentView]) -> Vec<String> {
+    let mut scopes: Vec<String> = Vec::new();
+    for deployment in deployments {
+        if !in_scopes(&scopes, deployment.project(), deployment.environment()) {
+            scopes.push(format!(
+                "{}/{}",
+                deployment.project(),
+                deployment.environment()
+            ));
+        }
+    }
+    scopes
+}
+
+/// Whether `project`/`environment` is one of `scopes`.
+fn in_scopes(scopes: &[String], project: &str, environment: &str) -> bool {
+    scopes
+        .iter()
+        .any(|scope| scope.split_once('/') == Some((project, environment)))
+}
+
+/// Whether VM key `vm` (`<id>.<environment>.<project>`) is in one of
+/// `scopes`.
+fn vm_in(scopes: &[String], vm: &str) -> bool {
+    let mut parts = vm.rsplitn(3, '.');
+    let (Some(project), Some(environment), Some(_)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    in_scopes(scopes, project, environment)
+}
+
+/// The CI run that sent `generation`: the newest record of its scope and
+/// revision.
+fn run_of(generation: &GenerationRecord, deployments: &[DeploymentView]) -> Option<i64> {
+    deployments
+        .iter()
+        .find(|d| {
+            generation.scope().split_once('/') == Some((d.project(), d.environment()))
+                && d.revision() == generation.revision()
+        })
+        .map(DeploymentView::run)
 }
 
 // ── Runs ─────────────────────────────────────────────────────────────────
@@ -377,9 +461,10 @@ async fn runs<C: CiReads, K: CacheReads>(
         Err(response) => return *response,
     };
     let viewer = Viewer::new(bearer(&headers));
-    let (runs, tags) = futures::join!(
+    let (runs, tags, sent) = futures::join!(
         ci.runs(viewer, &user, &repo, RUNS_PAGE),
-        state.tags(&user, &repo)
+        state.tags(&user, &repo),
+        ci.deployments(viewer, &user, &repo, DEPLOYMENTS_PAGE)
     );
     let runs = match runs {
         Ok(runs) => runs,
@@ -391,7 +476,7 @@ async fn runs<C: CiReads, K: CacheReads>(
         repo,
     };
     let markers: Vec<i64> = state
-        .generations_of(&path.full())
+        .generations_of(&scopes_of(&sent.unwrap_or_default()))
         .await
         .iter()
         .map(GenerationRecord::at)
@@ -451,12 +536,19 @@ async fn run<C: CiReads, K: CacheReads>(
         project,
         repo,
     };
-    let generation = state
-        .generations_of(&path.full())
-        .await
-        .iter()
-        .find(|g| g.origin().is_some_and(|(_, run)| run == id))
-        .map(GenerationRecord::generation);
+    let deployment = deployments
+        .unwrap_or_default()
+        .into_iter()
+        .find(|d| d.run() == id);
+    let generation = match &deployment {
+        Some(sent) => state
+            .generations_of(&scopes_of(std::slice::from_ref(sent)))
+            .await
+            .iter()
+            .find(|g| g.revision() == sent.revision())
+            .map(GenerationRecord::generation),
+        None => None,
+    };
     HtmlTemplate::new(RunTemplate {
         base: path.base(),
         run: run_row(detail.summary(), &tags),
@@ -464,10 +556,7 @@ async fn run<C: CiReads, K: CacheReads>(
             .summary()
             .queued_for()
             .map_or_else(|| String::from("–"), views::span),
-        deployment: deployments
-            .unwrap_or_default()
-            .into_iter()
-            .find(|d| d.run() == id),
+        deployment,
         generation,
         detail,
         path,
@@ -534,10 +623,22 @@ fn vm_row(vm: &VmState) -> VmRow {
 /// One row of the generations history.
 struct GenerationRow {
     generation: u64,
-    run: i64,
-    commit: String,
-    intent: String,
+    scope: String,
+    /// The CI run that sent it, when one did.
+    run: Option<i64>,
+    revision: String,
+    path: String,
     at: String,
+}
+
+/// One scope's current generation.
+struct ActiveRow {
+    project: String,
+    environment: String,
+    generation: u64,
+    run: Option<i64>,
+    revision: String,
+    path: String,
 }
 
 /// One row of the events list.
@@ -564,8 +665,8 @@ fn event_row(event: &ClusterEvent) -> EventRow {
 struct DeploymentsTemplate {
     path: RepoPath,
     base: String,
-    /// The active generation, when it is this repo's.
-    active: Option<(u64, i64, String, String)>,
+    /// The current generation of each scope this repo deploys.
+    active: Vec<ActiveRow>,
     vms: Vec<VmRow>,
     services: Vec<ServiceDecl>,
     generations: Vec<GenerationRow>,
@@ -587,7 +688,6 @@ async fn deployments<C: CiReads, K: CacheReads>(
         project,
         repo,
     };
-    let full = path.full();
     let viewer = Viewer::new(bearer(&headers));
     let history = match &state.ci {
         Some(ci) => ci
@@ -596,12 +696,21 @@ async fn deployments<C: CiReads, K: CacheReads>(
             .map_err(|e| e.to_string()),
         None => Err(String::from("no CI configured")),
     };
-    let (cluster, generations) =
-        futures::join!(state.cluster_for(&full), state.generations_of(&full));
-    let latest = history.as_ref().ok().and_then(|d| d.first().cloned());
-    let vm_ids: Vec<&str> = latest.as_ref().map_or_else(Vec::new, |d| {
-        d.vms().iter().map(|(vm, _)| vm.as_str()).collect()
+    let sent = history.as_deref().unwrap_or_default();
+    let scopes = scopes_of(sent);
+    let cluster = state.cluster_now().await;
+    let (generations, services) = futures::join!(
+        state.generations_of(&scopes),
+        state.services_of(cluster.as_ref(), &scopes)
+    );
+    let vms: Vec<VmRow> = cluster.as_ref().map_or_else(Vec::new, |c| {
+        c.vms()
+            .iter()
+            .filter(|vm| vm_in(&scopes, vm.id()))
+            .map(vm_row)
+            .collect()
     });
+    let vm_ids: Vec<&str> = vms.iter().map(|vm| vm.id.as_str()).collect();
     let events = state.events_of(&vm_ids, now() - 7 * 86_400).await;
     let note = match (&state.cluster, &history) {
         (None, _) => Some(String::from(
@@ -610,36 +719,43 @@ async fn deployments<C: CiReads, K: CacheReads>(
         (_, Err(error)) => Some(format!("CI: {error}")),
         _ => None,
     };
+    let active = cluster.as_ref().map_or_else(Vec::new, |c| {
+        c.deployments()
+            .iter()
+            .filter(|d| in_scopes(&scopes, d.project(), d.environment()))
+            .map(|d| ActiveRow {
+                project: d.project().to_owned(),
+                environment: d.environment().to_owned(),
+                generation: d.generation(),
+                run: sent
+                    .iter()
+                    .find(|s| s.is_of(d.project(), d.environment()) && s.revision() == d.revision())
+                    .map(DeploymentView::run),
+                revision: d.revision().to_owned(),
+                path: d.path().to_owned(),
+            })
+            .collect()
+    });
+    let generations = generations
+        .iter()
+        .map(|g| GenerationRow {
+            generation: g.generation(),
+            scope: g.scope().to_owned(),
+            run: run_of(g, sent),
+            revision: g.revision().get(..12).unwrap_or(g.revision()).to_owned(),
+            path: g.path().to_owned(),
+            at: views::when(g.at()),
+        })
+        .collect();
+    let events = events.iter().rev().take(50).map(event_row).collect();
     HtmlTemplate::new(DeploymentsTemplate {
         base: path.base(),
-        active: cluster.as_ref().map(|c| {
-            (
-                c.generation(),
-                c.origin().map_or(0, |(_, run)| run),
-                c.commit().to_owned(),
-                c.intent().to_owned(),
-            )
-        }),
-        vms: cluster.as_ref().map_or_else(Vec::new, |c| {
-            c.vms()
-                .iter()
-                .filter(|vm| vm_ids.contains(&vm.id()))
-                .map(vm_row)
-                .collect()
-        }),
-        services: latest.map_or_else(Vec::new, |d| d.services().to_vec()),
-        generations: generations
-            .iter()
-            .map(|g| GenerationRow {
-                generation: g.generation(),
-                run: g.origin().map_or(0, |(_, run)| run),
-                commit: g.commit().get(..12).unwrap_or(g.commit()).to_owned(),
-                intent: g.intent().to_owned(),
-                at: views::when(g.at()),
-            })
-            .collect(),
+        active,
+        vms,
+        services,
+        generations,
         deployments: history.unwrap_or_default(),
-        events: events.iter().rev().take(50).map(event_row).collect(),
+        events,
         note,
         path,
     })
@@ -807,8 +923,8 @@ async fn service<C: CiReads, K: CacheReads>(
         Err(response) => return *response,
     };
     let viewer = Viewer::new(bearer(&headers));
-    let latest = match ci.deployments(viewer, &user, &repo, 1).await {
-        Ok(mut d) if !d.is_empty() => d.remove(0),
+    let scopes = match ci.deployments(viewer, &user, &repo, DEPLOYMENTS_PAGE).await {
+        Ok(sent) if !sent.is_empty() => scopes_of(&sent),
         Ok(_) => {
             return problem(
                 StatusCode::NOT_FOUND,
@@ -818,11 +934,17 @@ async fn service<C: CiReads, K: CacheReads>(
         }
         Err(error) => return read_problem("Service", &error),
     };
-    let Some(service) = latest.services().iter().find(|s| s.name() == name).cloned() else {
+    let cluster = state.cluster_now().await;
+    let Some(service) = state
+        .services_of(cluster.as_ref(), &scopes)
+        .await
+        .into_iter()
+        .find(|s| s.name() == name)
+    else {
         return problem(
             StatusCode::NOT_FOUND,
             "Service",
-            format!("The release declares no service {name}."),
+            format!("No current deployment declares a service {name}."),
         );
     };
     let path = RepoPath {
@@ -833,16 +955,11 @@ async fn service<C: CiReads, K: CacheReads>(
     let hours = query.hours.unwrap_or(DEFAULT_HOURS).clamp(1, 24 * 90);
     let since = now() - hours * 3600;
     let all = query.all.unwrap_or(false);
-    let full = path.full();
-    let cluster = state.cluster_for(&full).await;
-    let vm = cluster.as_ref().and_then(|c| {
-        c.vms()
-            .iter()
-            .find(|vm| Some(vm.id()) == service.vm())
-            .cloned()
-    });
+    let vm = cluster
+        .as_ref()
+        .and_then(|c| c.vms().iter().find(|vm| vm.id() == service.vm()).cloned());
     let markers: Vec<i64> = state
-        .generations_of(&full)
+        .generations_of(&scopes)
         .await
         .iter()
         .map(GenerationRecord::at)
@@ -1089,7 +1206,7 @@ async fn map<C: CiReads, K: CacheReads>(
         Some(client) => client.status().await.ok(),
         None => None,
     };
-    let mut releases: Vec<(String, DeploymentView)> = Vec::new();
+    let mut declared: Vec<(String, Vec<ServiceDecl>)> = Vec::new();
     let mut missing = Vec::new();
     for repo in &repos {
         let latest = match &state.ci {
@@ -1097,43 +1214,40 @@ async fn map<C: CiReads, K: CacheReads>(
             None => Err(ReadError::Unavailable(String::from("no CI configured"))),
         };
         match latest {
-            Ok(mut d) if d.first().is_some_and(|d| d.system().is_some()) => {
-                releases.push((repo.full(), d.remove(0)));
-            }
-            Ok(d) if d.is_empty() => {
+            Ok(sent) if sent.is_empty() => {
                 missing.push((repo.repo.clone(), String::from("nothing deployed")));
             }
-            Ok(_) => missing.push((
-                repo.repo.clone(),
-                String::from("deployed without a model (format 1)"),
-            )),
+            Ok(sent) => {
+                let services = state.services_of(cluster.as_ref(), &scopes_of(&sent)).await;
+                if services.is_empty() {
+                    missing.push((
+                        repo.repo.clone(),
+                        String::from("its deployment is not current on the control plane"),
+                    ));
+                } else {
+                    declared.push((repo.full(), services));
+                }
+            }
             Err(error) => missing.push((repo.repo.clone(), error.to_string())),
         }
     }
     let mut placed = Vec::new();
-    let mut relationships = Vec::new();
-    for (full, deployment) in &releases {
-        let here = cluster
-            .as_ref()
-            .filter(|c| c.origin().is_some_and(|(repo, _)| repo == full));
-        for service in deployment.services() {
-            let vm = here.and_then(|c| c.vms().iter().find(|vm| Some(vm.id()) == service.vm()));
+    for (full, services) in &declared {
+        for service in services {
+            let vm = cluster
+                .as_ref()
+                .and_then(|c| c.vms().iter().find(|vm| vm.id() == service.vm()));
             let (tone, word) = service_state(vm, service.name(), service.checked());
-            let placement = match (
-                service.vm(),
-                deployment
-                    .vms()
-                    .iter()
-                    .find(|(id, _)| Some(id.as_str()) == service.vm()),
-            ) {
-                (Some(vm), Some((_, worker))) => format!("{vm} @ {worker}"),
-                _ => String::from("no VM in this environment"),
-            };
+            let placement = vm.map_or_else(
+                || format!("{} (not reported)", service.vm()),
+                |vm| format!("{} @ {}", vm.id(), vm.worker()),
+            );
             placed.push(Placed::new(service, full, placement, tone, word));
         }
-        relationships.extend(deployment.relationships().iter().cloned());
     }
-    let (nodes, edges, width, height) = views::layout(&placed, &relationships);
+    // Why no lines: deployment files declare no dependencies between
+    // services; the atlas draws the network instead.
+    let (nodes, edges, width, height) = views::layout(&placed, &[]);
     HtmlTemplate::new(MapTemplate {
         user,
         project,
@@ -1326,26 +1440,34 @@ async fn insights<C: CiReads, K: CacheReads>(
     let mut runs: Vec<RunSummary> = Vec::new();
     let mut deploys = Vec::new();
     let mut vms: Vec<String> = Vec::new();
+    let cluster = state.cluster_now().await;
     for repo in &repos {
         runs.extend(
             ci.runs(viewer, &repo.user, &repo.repo, 100)
                 .await
                 .unwrap_or_default(),
         );
-        for generation in state.generations_of(&repo.full()).await {
-            if let Some((_, run)) = generation.origin() {
+        let sent = ci
+            .deployments(viewer, &repo.user, &repo.repo, DEPLOYMENTS_PAGE)
+            .await
+            .unwrap_or_default();
+        let scopes = scopes_of(&sent);
+        for generation in state.generations_of(&scopes).await {
+            if let Some(run) = run_of(&generation, &sent) {
                 deploys.push(Deploy::new(
                     generation.at(),
                     run,
-                    generation.commit().to_owned(),
+                    generation.revision().to_owned(),
                 ));
             }
         }
-        if let Ok(latest) = ci.deployments(viewer, &repo.user, &repo.repo, 1).await {
+        if let Some(cluster) = &cluster {
             vms.extend(
-                latest
+                cluster
+                    .vms()
                     .iter()
-                    .flat_map(|d| d.vms().iter().map(|(vm, _)| vm.clone())),
+                    .filter(|vm| vm_in(&scopes, vm.id()))
+                    .map(|vm| vm.id().to_owned()),
             );
         }
     }

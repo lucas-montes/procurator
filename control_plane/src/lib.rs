@@ -5,6 +5,7 @@ use tokio::{sync::mpsc::channel, task};
 use crate::{node::Node, registry::DeclaredWorker, server::Server};
 
 pub mod config;
+pub mod deployments;
 mod directory;
 mod dto;
 mod embedded;
@@ -14,11 +15,10 @@ mod msglog;
 mod node;
 mod registry;
 mod reload;
-mod scheduler;
 mod server;
 mod store;
 
-pub use embedded::{DesiredVm, ImageDisk, IngressRoute, Publisher, VmImage, start};
+pub use embedded::{PublishError, Publisher, start};
 
 pub async fn main<T: capnp::traits::Owned + 'static>(
     config_path: std::path::PathBuf,
@@ -27,6 +27,7 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     declared: Vec<DeclaredWorker>,
     state_log_interval: std::time::Duration,
     metrics: Option<&metrics::MetricsConfig>,
+    deployments: Option<&deployments::DeploymentsConfig>,
 ) {
     let (tx, rx) = channel(100);
     let reload_task = task::spawn(reload::watch(config_path, tx.clone(), addr));
@@ -45,11 +46,28 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     if let Some(store) = &store {
         node = node.with_recorder(metrics::Recorder::spawn(store.clone()));
     }
-    let server: Server<T> = Server::new(tx).with_history(store);
+    let deployments = match deployments {
+        Some(section) => match deployments::Deployments::new(section, tx.clone().into()) {
+            Ok(deployments) => Some(std::sync::Arc::new(tokio::sync::Mutex::new(deployments))),
+            Err(error) => {
+                tracing::error!(%error, "deployments unavailable; publishing is refused");
+                None
+            }
+        },
+        None => None,
+    };
 
     tracing::info!(?addr, "Starting control plane server",);
 
     let node_task = task::spawn(node.run());
+    if let Some(deployments) = &deployments
+        && let Err(error) = deployments.lock().await.load().await
+    {
+        tracing::error!(%error, "deployments not loaded");
+    }
+    let server: Server<T> = Server::new(tx)
+        .with_history(store)
+        .with_deployments(deployments);
 
     task::LocalSet::new()
         .run_until(async move {

@@ -35,6 +35,7 @@ async fn main() {
         declared,
         std::time::Duration::from_millis(config.state_log_interval_millis().get()),
         config.metrics(),
+        config.deployments(),
     )
     .await;
 }

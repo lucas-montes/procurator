@@ -2,7 +2,7 @@
 //!
 //! - `samples`: per tier, the last heartbeat numbers in each time bucket, for
 //!   each VM (`scope = 'vm'`) and each worker's host (`scope = 'host'`).
-//! - `generations`: every generation published, with the run that deployed it.
+//! - `published`: every generation made current, per scope.
 //! - `events`: VM and worker changes seen between heartbeats.
 //! - `requests`: per tier, the worker proxy's counters per VM, summed over
 //!   paths.
@@ -17,7 +17,7 @@ use commands::history_capnp;
 use super::config::{MetricsConfig, Tier};
 use super::sample::{HostSample, VmSample};
 
-const SCHEMA: [&str; 7] = [
+const SCHEMA: [&str; 8] = [
     "CREATE TABLE IF NOT EXISTS samples (
         tier INTEGER NOT NULL,
         scope TEXT NOT NULL,
@@ -32,10 +32,14 @@ const SCHEMA: [&str; 7] = [
         PRIMARY KEY (tier, scope, worker, vm, bucket)
     )",
     "CREATE INDEX IF NOT EXISTS samples_age ON samples (tier, at)",
-    "CREATE TABLE IF NOT EXISTS generations (
-        generation INTEGER PRIMARY KEY,
-        repo TEXT, run INTEGER, commit_hash TEXT NOT NULL,
-        intent TEXT NOT NULL, at INTEGER NOT NULL
+    // One global generation number per publish, before each scope had its
+    // own profile: nothing reads it any more.
+    "DROP INDEX IF EXISTS generations_run",
+    "DROP TABLE IF EXISTS generations",
+    "CREATE TABLE IF NOT EXISTS published (
+        scope TEXT NOT NULL, generation INTEGER NOT NULL,
+        revision TEXT NOT NULL, path TEXT NOT NULL, at INTEGER NOT NULL,
+        PRIMARY KEY (scope, generation)
     )",
     "CREATE TABLE IF NOT EXISTS events (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,7 +51,6 @@ const SCHEMA: [&str; 7] = [
         detail TEXT
     )",
     "CREATE INDEX IF NOT EXISTS events_at ON events (at, id)",
-    "CREATE INDEX IF NOT EXISTS generations_run ON generations (run)",
     // The proxy's counters per VM, summed over paths (cumulative).
     "CREATE TABLE IF NOT EXISTS requests (
         tier INTEGER NOT NULL,
@@ -134,14 +137,13 @@ impl RequestPoint {
     }
 }
 
-/// A published generation.
+/// A generation made current in a scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationRow {
+    scope: String,
     generation: i64,
-    repo: Option<String>,
-    run: Option<i64>,
-    commit: String,
-    intent: String,
+    revision: String,
+    path: String,
     at: i64,
 }
 
@@ -181,18 +183,18 @@ impl EventRow {
 }
 
 impl GenerationRow {
+    /// The scope, `project/environment`.
     #[must_use]
-    pub fn run(&self) -> Option<i64> {
-        self.run
+    pub fn scope(&self) -> &str {
+        &self.scope
     }
 
     /// Writes the row as `Master.getGenerations` answers it.
     pub fn write(&self, mut out: history_capnp::generation_record::Builder<'_>) {
         out.set_generation(unsigned(self.generation));
-        out.set_repo(self.repo.as_deref().unwrap_or_default());
-        out.set_run(self.run.unwrap_or_default());
-        out.set_commit(self.commit.as_str());
-        out.set_intent(self.intent.as_str());
+        out.set_scope(self.scope.as_str());
+        out.set_revision(self.revision.as_str());
+        out.set_path(self.path.as_str());
         out.set_at(self.at);
     }
 }
@@ -367,29 +369,27 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps a published generation (`repo` and `run` when the CI deployed it).
+    /// Keeps generation `generation` of `scope` becoming current.
     ///
     /// # Errors
     ///
     /// When `SQLite` fails.
     pub async fn record_generation(
         &self,
+        scope: &str,
         generation: u64,
-        repo: Option<&str>,
-        run: Option<i64>,
-        commit: &str,
-        intent: &str,
+        revision: &str,
+        path: &str,
         now: i64,
     ) -> Result<(), StoreError> {
         sqlx::query(
-            "INSERT OR REPLACE INTO generations (generation, repo, run, commit_hash, intent, at)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO published (scope, generation, revision, path, at)
+             VALUES (?, ?, ?, ?, ?)",
         )
+        .bind(scope)
         .bind(int(generation))
-        .bind(repo)
-        .bind(run)
-        .bind(commit)
-        .bind(intent)
+        .bind(revision)
+        .bind(path)
         .bind(now)
         .execute(&self.pool)
         .await
@@ -579,8 +579,8 @@ impl Store {
     /// When `SQLite` fails.
     pub async fn generations(&self, limit: u32) -> Result<Vec<GenerationRow>, StoreError> {
         let rows = sqlx::query(
-            "SELECT generation, repo, run, commit_hash, intent, at FROM generations
-             ORDER BY generation DESC LIMIT ?",
+            "SELECT scope, generation, revision, path, at FROM published
+             ORDER BY at DESC, scope, generation DESC LIMIT ?",
         )
         .bind(limit)
         .fetch_all(&self.pool)
@@ -589,11 +589,10 @@ impl Store {
         rows.iter()
             .map(|row| {
                 Ok(GenerationRow {
+                    scope: row.try_get("scope").map_err(store_error)?,
                     generation: row.try_get("generation").map_err(store_error)?,
-                    repo: row.try_get("repo").map_err(store_error)?,
-                    run: row.try_get("run").map_err(store_error)?,
-                    commit: row.try_get("commit_hash").map_err(store_error)?,
-                    intent: row.try_get("intent").map_err(store_error)?,
+                    revision: row.try_get("revision").map_err(store_error)?,
+                    path: row.try_get("path").map_err(store_error)?,
                     at: row.try_get("at").map_err(store_error)?,
                 })
             })
@@ -730,7 +729,7 @@ mod tests {
     async fn generations_and_events_read_back() {
         let store = Store::in_memory(vec![Tier::new(60, 600)]).await.unwrap();
         store
-            .record_generation(1, Some("dev/shop"), Some(4), "abc", "/nix/store/r", 10)
+            .record_generation("shop/dev", 1, "abc", "/nix/store/r", 10)
             .await
             .unwrap();
         store
@@ -738,7 +737,7 @@ mod tests {
             .await
             .unwrap();
         let generations = store.generations(10).await.unwrap();
-        assert_eq!(generations[0].run, Some(4));
+        assert_eq!(generations[0].scope(), "shop/dev");
         let events = store.events(0, 10).await.unwrap();
         assert_eq!(events[0].kind(), "vm_failed");
         assert_eq!(events[0].vm(), Some("all"));

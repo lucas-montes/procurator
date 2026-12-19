@@ -1,6 +1,6 @@
 //! Channel messages between the Cap'n Proto server and the control-plane node.
 //!
-//! Events carry validated domain types (`WorkerId`, `DesiredEntry`,
+//! Events carry validated domain types (`WorkerId`, `Installed`,
 //! `ObservedReport`); wire parsing and its failures belong to `server.rs`
 //! (T04). Replies are typed per event via [`NodeReply`]; every event the loop
 //! receives is answered exactly once.
@@ -15,8 +15,7 @@ use tokio::sync::{
 use super::{
     metrics::{HostSample, VmSample},
     registry::{DeclaredWorker, WorkerId},
-    scheduler::ScheduleError,
-    store::{DesiredEntry, Generation, VmKey},
+    store::VmKey,
 };
 
 /// One heartbeat from a worker: what runs, from its `heartbeat`, with the
@@ -160,94 +159,91 @@ impl WorkerStatusView {
     }
 }
 
+/// A scope's current generation, as `getClusterStatus` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeploymentView {
+    project: String,
+    environment: String,
+    generation: u64,
+    revision: String,
+    path: String,
+    vms: u32,
+}
+
+impl DeploymentView {
+    /// The project of the scope.
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// The environment of the scope.
+    #[must_use]
+    pub fn environment(&self) -> &str {
+        &self.environment
+    }
+
+    /// The current generation's number.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The revision the file was built from.
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// The deployment file's store path.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// How many VMs the file declares.
+    #[must_use]
+    pub fn vms(&self) -> u32 {
+        self.vms
+    }
+}
+
 /// Cluster-wide status snapshot served to read-only clients.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClusterSnapshot {
-    generation: Option<Generation>,
-    commit: String,
-    intent_hash: String,
     total_workers: u32,
     up_to_date_workers: u32,
     workers: Vec<WorkerStatusView>,
-    /// The repo and CI run that deployed the active generation, when the CI did.
-    origin: Option<(String, i64)>,
+    deployments: Vec<DeploymentView>,
 }
 
 impl ClusterSnapshot {
     /// Builds a cluster snapshot.
     #[must_use]
     pub fn new(
-        generation: Option<Generation>,
-        commit: String,
-        intent_hash: String,
         total_workers: u32,
         up_to_date_workers: u32,
         workers: Vec<WorkerStatusView>,
+        deployments: Vec<DeploymentView>,
     ) -> Self {
         Self {
-            generation,
-            commit,
-            intent_hash,
             total_workers,
             up_to_date_workers,
             workers,
-            origin: None,
+            deployments,
         }
-    }
-
-    /// Adds the repo and CI run that deployed the generation.
-    #[must_use]
-    pub fn with_origin(mut self, origin: Option<(String, i64)>) -> Self {
-        self.origin = origin;
-        self
-    }
-
-    /// The repo and CI run that deployed the generation, when the CI did.
-    #[must_use]
-    pub fn origin(&self) -> Option<(&str, i64)> {
-        self.origin
-            .as_ref()
-            .map(|(repo, run)| (repo.as_str(), *run))
-    }
-
-    /// Returns the active generation, if anything was published.
-    #[must_use]
-    pub fn generation(&self) -> Option<Generation> {
-        self.generation
-    }
-
-    /// Borrows the active commit hash (empty when nothing published).
-    #[must_use]
-    pub fn commit(&self) -> &str {
-        &self.commit
-    }
-
-    /// Borrows the active intent hash (empty when nothing published).
-    #[must_use]
-    pub fn intent_hash(&self) -> &str {
-        &self.intent_hash
-    }
-
-    /// Returns the number of declared workers.
-    #[must_use]
-    // Pull-domain read API: covered by unit tests; reserved for CLI views.
-    #[allow(dead_code)]
-    pub fn total_workers(&self) -> u32 {
-        self.total_workers
-    }
-
-    /// Returns the number of workers converged on the active generation.
-    #[must_use]
-    // Pull-domain read API: covered by unit tests; reserved for CLI views.
-    #[allow(dead_code)]
-    pub fn up_to_date_workers(&self) -> u32 {
-        self.up_to_date_workers
     }
 
     /// Borrows the per-worker views in declared (sorted) order.
     #[must_use]
     pub fn workers(&self) -> &[WorkerStatusView] {
         &self.workers
+    }
+
+    /// Every scope's current generation, by project then environment.
+    #[must_use]
+    pub fn deployments(&self) -> &[DeploymentView] {
+        &self.deployments
     }
 
     /// Returns the convergence percentage over declared workers: 0–100.
@@ -259,44 +255,84 @@ impl ClusterSnapshot {
         }
         (self.up_to_date_workers * 100) / self.total_workers
     }
+}
 
-    /// Returns whether every declared worker is converged (vacuously true
-    /// with no declared workers, matching [`Self::convergence_percent`]).
+/// A generation made current in a scope: what the node installs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installed {
+    generation: u64,
+    path: String,
+    /// The schema 3 JSON, already parsed once by the publisher.
+    file: String,
+}
+
+impl Installed {
+    /// Generation `generation` of the file `file` at store path `path`.
     #[must_use]
-    // Pull-domain read API: covered by unit tests; reserved for CLI views.
-    #[allow(dead_code)]
-    pub fn is_converged(&self) -> bool {
-        self.up_to_date_workers == self.total_workers
+    pub fn new(generation: u64, path: String, file: String) -> Self {
+        Self {
+            generation,
+            path,
+            file,
+        }
     }
+
+    /// The generation's number in its scope.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The deployment file's store path.
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The deployment file.
+    #[must_use]
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+
+    /// The view `getClusterStatus` lists, from the parsed `model`.
+    #[must_use]
+    pub fn view(&self, model: &deployment::Model<'_>) -> DeploymentView {
+        DeploymentView {
+            project: String::from(model.project()),
+            environment: String::from(model.environment()),
+            generation: self.generation,
+            revision: String::from(model.revision()),
+            path: String::from(self.path.as_str()),
+            vms: u32::try_from(model.placements().count()).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// The status view of `installed`, or `None` when its file does not parse.
+#[must_use]
+pub fn deployment_view(installed: &Installed) -> Option<DeploymentView> {
+    deployment::Model::parse(installed.file())
+        .ok()
+        .map(|model| installed.view(&model))
 }
 
 /// Events the RPC server forwards to the control-plane node.
 #[derive(Debug)]
 pub enum NodeEvent {
-    /// A new desired generation was published (explicit-target entries).
-    PublishState {
-        /// Commit hash the generation was evaluated from.
-        commit: String,
-        /// Monotonic generation number proposed by the publisher.
-        generation: Generation,
-        /// Content hash of the evaluated intent.
-        intent_hash: String,
-        /// Desired VMs pinned to explicit target workers.
-        entries: Vec<DesiredEntry>,
+    /// Check a deployment file against every other scope's current file and
+    /// the declared workers, before it is made current.
+    Validate {
+        /// The schema 3 JSON.
+        file: String,
     },
-    /// An in-process publisher (the CI's deploy) replaces the desired state;
-    /// the node numbers the generation itself.
-    Deploy {
-        /// The repo the deployment comes from. One repo per control plane.
-        repo: String,
-        /// The CI run that built the deployment. Older runs never deploy over newer ones.
-        run: i64,
-        /// Commit hash the intent was built from.
-        commit: String,
-        /// Identity of the intent; deploying the active one again is a no-op.
-        intent_hash: String,
-        /// Desired VMs pinned to explicit target workers.
-        entries: Vec<DesiredEntry>,
+    /// Make a generation its scope's current one (after `Validate`, or on
+    /// startup from the profiles).
+    Install(Installed),
+    /// The steps publishing a file would take now, as text.
+    Preview {
+        /// The schema 3 JSON.
+        file: String,
     },
     /// A CLI client requests the cluster snapshot.
     GetClusterStatus,
@@ -334,8 +370,12 @@ pub enum NodeEvent {
 /// Typed replies, one per event variant in order.
 #[derive(Debug, Clone, PartialEq)]
 pub enum NodeReply {
-    /// New active generation after a publish.
-    Published(Generation),
+    /// The file can be made current; it is handed back.
+    Valid(String),
+    /// The generation is its scope's current one.
+    Installed,
+    /// The steps a preview would take.
+    Plan(String),
     /// Cluster-wide snapshot.
     Cluster(ClusterSnapshot),
     /// One worker's view, or `None` when undeclared.
@@ -346,26 +386,12 @@ pub enum NodeReply {
     Reported,
 }
 
-/// Node failures with operator-facing messages (mapped to Cap'n Proto
-/// errors by the server in T04).
+/// Node failures with operator-facing messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeError {
-    /// Publish commit hash was empty or whitespace-only.
-    EmptyCommit,
-    /// Proposed generation is not newer than the active one.
-    StaleGeneration {
-        /// Generation the publisher proposed.
-        proposed: Generation,
-        /// Currently active generation.
-        active: Generation,
-    },
-    /// Explicit-map scheduling failed (undeclared target).
-    Schedule(ScheduleError),
-    /// A deploy from a repo other than the one this control plane deploys.
-    OtherRepo {
-        /// The repo that owns the desired state.
-        owner: String,
-    },
+    /// The file does not parse, or does not fit with the other scopes and
+    /// the workers.
+    Invalid(String),
     /// A worker outside the declared inventory registered or reported.
     UnknownWorker(WorkerId),
 }
@@ -373,16 +399,7 @@ pub enum NodeError {
 impl Display for NodeError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyCommit => f.write_str("publish commit must not be empty"),
-            Self::StaleGeneration { proposed, active } => write!(
-                f,
-                "stale generation {proposed}: active generation is {active}"
-            ),
-            Self::Schedule(err) => write!(f, "{err}"),
-            Self::OtherRepo { owner } => write!(
-                f,
-                "this control plane deploys {owner} only: one repo per control plane"
-            ),
+            Self::Invalid(reason) => f.write_str(reason),
             Self::UnknownWorker(id) => write!(f, "worker {id} is not in the inventory"),
         }
     }
@@ -483,34 +500,16 @@ impl From<Sender<NodeMessage>> for NodeMessenger {
 #[cfg(test)]
 mod tests {
     use super::{NodeError, RequestError};
-    use crate::{scheduler::ScheduleError, store::Generation};
-
     use crate::registry::WorkerId;
 
     #[test]
     fn error_messages_name_the_offending_values() {
         assert_eq!(
-            format!("{}", NodeError::EmptyCommit),
-            "publish commit must not be empty"
-        );
-        assert_eq!(
             format!(
                 "{}",
-                NodeError::StaleGeneration {
-                    proposed: Generation::new(1),
-                    active: Generation::new(2),
-                }
+                NodeError::UnknownWorker(WorkerId::new("ghost").expect("valid"))
             ),
-            "stale generation 1: active generation is 2"
-        );
-        assert_eq!(
-            format!(
-                "{}",
-                NodeError::Schedule(ScheduleError::UnknownWorker(
-                    WorkerId::new("ghost").expect("valid")
-                ))
-            ),
-            "desired VM targets undeclared worker: ghost"
+            "worker ghost is not in the inventory"
         );
         assert_eq!(
             format!("{}", RequestError::Send),

@@ -19,6 +19,7 @@ hex = "0.4"
 getrandom = "0.2"
 ui = { path = "../ui" }
 commands.workspace = true
+deployment.workspace = true
 capnp.workspace = true
 capnp-rpc.workspace = true
 futures.workspace = true

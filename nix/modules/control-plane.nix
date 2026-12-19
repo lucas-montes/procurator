@@ -10,12 +10,22 @@ let
   configFile = toml.generate "procurator-control-plane.toml" cfg.settings;
   configPath = "/etc/procurator/control-plane.toml";
 
-  # control_plane/src/config.rs. No default: `addr`. Optional: `metrics`.
+  # control_plane/src/config.rs. No default: `addr`. Optional: `metrics`,
+  # `deployments.cache`.
+  # Why the profiles live in the state directory, not under
+  # /nix/var/nix/profiles: the service runs unprivileged with a read-only
+  # system (ProtectSystem=strict).
   defaults = {
     hostname = config.networking.hostName;
     workers = [ ];
     state_log_interval_millis = 10000;
+    deployments = {
+      profiles_dir = "/var/lib/procurator-control-plane/profiles";
+      retention = 10;
+    };
   };
+  # The cache deployment files are realised from, when one is set.
+  cache = lib.attrByPath [ "deployments" "cache" ] null cfg.settings;
 in
 {
   options.services.procurator.control-plane = {
@@ -35,6 +45,13 @@ in
     # A binary change changes ExecStart, which restarts the unit as usual.
     environment.etc."procurator/control-plane.toml".source = configFile;
 
+    # Why: the service is not a trusted Nix user, so the daemon substitutes
+    # from the cache only when nix.conf trusts it.
+    nix.settings = lib.mkIf (cache != null) {
+      trusted-substituters = [ "${lib.removeSuffix "/" cache.url}/${cache.name}" ];
+      trusted-public-keys = lib.optional (cache ? public_key) cache.public_key;
+    };
+
     users.users.procurator-control-plane = {
       isSystemUser = true;
       group = "procurator-control-plane";
@@ -46,6 +63,8 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       reloadTriggers = [ configFile ];
+      # nix-store and nix-env: publishing realises files and sets profiles.
+      path = [ config.nix.package ];
 
       serviceConfig = {
         User = "procurator-control-plane";

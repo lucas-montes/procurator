@@ -424,8 +424,7 @@ mod tests {
         let decl = |name: &str| {
             ServiceDecl::new(
                 name.to_owned(),
-                None,
-                String::from("app"),
+                String::from("api.dev.shop"),
                 Vec::new(),
                 false,
             )

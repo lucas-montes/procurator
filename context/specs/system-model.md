@@ -25,15 +25,18 @@ generated flake) but nothing reads it.
 ## How it works today
 
 ```
-flake output procuratorDeployment (nix/lib/deployment.nix, JSON format 1:
-  vms = [ { id, worker, kernel, initramfs, cmdline, disk, cpus, memoryMiB } ])
+flake output procuratorDeployment: a schema 3 file (deployment-schema.md);
+  no Nix builder writes one until T11, so it is written by hand for now
 → CI: a passing run on deploy.branch builds it (so every VM; pushed to the
-  cache) and validates it (ci_service/src/domain/deploy.rs)
-→ monolith: ControlPlaneDeploy (src/deploy.rs) → Publisher.deploy
+  cache) and validates it with the deployment crate
+  (ci_service/src/domain/deploy.rs); it keeps only {path, project,
+  environment, revision}, and any other format fails the run
+→ monolith: ControlPlaneDeploy (src/deploy.rs) → Publisher.publish(path)
   (control_plane/src/embedded.rs)
-→ control plane: NodeState::deploy → generation + 1, the VM keys per
-  worker (spec bytes are encoded, not kept); placement = the worker named in the JSON
-  (scheduler.rs explicit_map)
+→ control plane: realise from the cache, validate against every other
+  scope, set the scope's profile (next generation), install it in the node
+  (control_plane/src/deployments/, ../control-plane/node-state.md);
+  placement = static { worker }
 → nothing delivers it to workers until the reconciler (T09) and the worker
   executor (T13); `pcr-test worker create` boots a VM on a worker by hand
 ```

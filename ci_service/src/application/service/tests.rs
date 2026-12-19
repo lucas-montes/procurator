@@ -865,7 +865,7 @@ async fn logs_are_deleted_after_the_repos_retention_but_runs_stay() {
 
 const DEPLOYMENT_DRV: &str = "/nix/store/dep-procurator-deployment.drv";
 const DEPLOYMENT_OUT: &str = "/nix/store/dep-procurator-deployment.drv-out";
-const DEPLOYMENT_FILE: &str = r#"{"version":1,"vms":[{"id":"web","worker":"worker-1","kernel":"/nix/store/k/bzImage","initramfs":"/nix/store/i/initrd","cmdline":"console=ttyS0","disk":"/nix/store/d/nixos.img","cpus":2,"memoryMiB":1024}]}"#;
+const DEPLOYMENT_FILE: &str = r#"{"version":3,"project":"shop","environment":"dev","revision":"abc","vms":[{"id":"web","placement":{"strategy":"static","worker":"worker-1"},"cpus":2,"memoryMiB":1024,"kernel":"/nix/store/k/bzImage","initramfs":"/nix/store/i/initrd","cmdline":"console=ttyS0","volumes":[],"services":[{"name":"web","package":"/nix/store/p-web","command":["/nix/store/p-web/bin/web"],"reload":"restart","secrets":[],"ports":[],"routes":[]}]}]}"#;
 
 /// A builder whose run passes, deployment included, and holds `file`.
 fn deploying_builder(file: &str) -> ScriptedBuilder {
@@ -912,11 +912,11 @@ async fn a_passed_run_on_the_deploy_branch_deploys_what_it_built() {
     assert!(delivered[0].1.deployment().is_none());
     let deployment = delivered[1].1.deployment().unwrap();
     assert_eq!(deployment.path(), DEPLOYMENT_OUT);
-    assert_eq!(deployment.vms()[0].id(), "web");
+    assert_eq!(deployment.project(), "shop");
     let log = service.run_log(ANYONE, id).await.unwrap();
     assert!(
         log.iter()
-            .any(|line| line.text().starts_with("deploying 1 vms from"))
+            .any(|line| line.text().starts_with("deploying shop/dev at abc from"))
     );
 }
 
@@ -986,7 +986,7 @@ async fn a_broken_deployment_fails_the_run_and_deploys_nothing() {
     assert!(
         log.iter().any(|line| line
             .text()
-            .starts_with("deploy: deployment file: vm web: cpus")),
+            .starts_with("deploy: deployment file: vms[0].cpus")),
         "{log:?}"
     );
     service.deliver_due().await.unwrap();

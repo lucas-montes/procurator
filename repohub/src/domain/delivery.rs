@@ -265,14 +265,12 @@ impl RunDetail {
     }
 }
 
-/// A service a release declares.
+/// A service a deployment file declares.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceDecl {
     name: String,
-    /// The VM that runs it in this environment.
-    vm: Option<String>,
-    /// app or ready-made.
-    kind: String,
+    /// The VM that runs it: `<id>.<environment>.<project>`.
+    vm: String,
     ports: Vec<(String, u16)>,
     /// Whether it declares a health check.
     checked: bool,
@@ -280,17 +278,10 @@ pub struct ServiceDecl {
 
 impl ServiceDecl {
     #[must_use]
-    pub fn new(
-        name: String,
-        vm: Option<String>,
-        kind: String,
-        ports: Vec<(String, u16)>,
-        checked: bool,
-    ) -> Self {
+    pub fn new(name: String, vm: String, ports: Vec<(String, u16)>, checked: bool) -> Self {
         Self {
             name,
             vm,
-            kind,
             ports,
             checked,
         }
@@ -302,13 +293,8 @@ impl ServiceDecl {
     }
 
     #[must_use]
-    pub fn vm(&self) -> Option<&str> {
-        self.vm.as_deref()
-    }
-
-    #[must_use]
-    pub fn kind(&self) -> &str {
-        &self.kind
+    pub fn vm(&self) -> &str {
+        &self.vm
     }
 
     #[must_use]
@@ -322,52 +308,40 @@ impl ServiceDecl {
     }
 }
 
-/// A deployment a run sent.
+/// A deployment a run sent: the file's store path and the scope and
+/// revision it names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeploymentView {
     id: i64,
     run: i64,
     /// pending, delivered, failed.
     state: String,
-    /// The deployment file (a release, for format 2).
     path: String,
-    /// For a release: its system and environment.
-    release: Option<(String, String)>,
-    /// (VM, worker).
-    vms: Vec<(String, String)>,
-    services: Vec<ServiceDecl>,
-    /// (from, to): `from` depends on `to`.
-    relationships: Vec<(String, String)>,
+    project: String,
+    environment: String,
+    revision: String,
 }
 
 impl DeploymentView {
     #[must_use]
-    pub fn new(id: i64, run: i64, state: String, path: String, vms: Vec<(String, String)>) -> Self {
+    pub fn new(id: i64, run: i64, state: String, path: String) -> Self {
         Self {
             id,
             run,
             state,
             path,
-            release: None,
-            vms,
-            services: Vec::new(),
-            relationships: Vec::new(),
+            project: String::new(),
+            environment: String::new(),
+            revision: String::new(),
         }
     }
 
-    /// The same deployment as a release (format 2) of `system` in
-    /// `environment`, with its model.
+    /// The same deployment, of `project`/`environment` at `revision`.
     #[must_use]
-    pub fn with_release(
-        mut self,
-        system: String,
-        environment: String,
-        services: Vec<ServiceDecl>,
-        relationships: Vec<(String, String)>,
-    ) -> Self {
-        self.release = Some((system, environment));
-        self.services = services;
-        self.relationships = relationships;
+    pub fn with_scope(mut self, project: String, environment: String, revision: String) -> Self {
+        self.project = project;
+        self.environment = environment;
+        self.revision = revision;
         self
     }
 
@@ -392,30 +366,24 @@ impl DeploymentView {
     }
 
     #[must_use]
-    pub fn system(&self) -> Option<&str> {
-        self.release.as_ref().map(|(system, _)| system.as_str())
+    pub fn project(&self) -> &str {
+        &self.project
     }
 
     #[must_use]
-    pub fn environment(&self) -> Option<&str> {
-        self.release
-            .as_ref()
-            .map(|(_, environment)| environment.as_str())
+    pub fn environment(&self) -> &str {
+        &self.environment
     }
 
     #[must_use]
-    pub fn vms(&self) -> &[(String, String)] {
-        &self.vms
+    pub fn revision(&self) -> &str {
+        &self.revision
     }
 
+    /// Whether it names `project`/`environment`.
     #[must_use]
-    pub fn services(&self) -> &[ServiceDecl] {
-        &self.services
-    }
-
-    #[must_use]
-    pub fn relationships(&self) -> &[(String, String)] {
-        &self.relationships
+    pub fn is_of(&self, project: &str, environment: &str) -> bool {
+        self.project == project && self.environment == environment
     }
 }
 

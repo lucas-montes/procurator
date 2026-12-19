@@ -5,13 +5,11 @@ using WorkerModule = import "worker.capnp";
 using History = import "history.capnp";
 
 interface Master(BackendConfig) {
-  # CD platform publishes new commits and desired cluster state
-  publishState @0 (
-    commit :Text,
-    generation :UInt64,
-    intentHash :Text,
-    vmSpecs :List(Common.VmSpec(BackendConfig))
-  ) -> (result :Common.Result(Common.Empty, Text));
+  # Publish a deployment file (schema 3) by its store path: the control
+  # plane realises it from the cache, checks it against every other scope
+  # and the workers, and makes it the next generation of its scope's profile.
+  # Republishing the current path changes nothing.
+  publish @0 (storePath :Text) -> (result :Common.Result(Published, Text));
 
   # CLI gets cluster status
   getClusterStatus @1 () -> (status :Common.ClusterStatus);
@@ -40,4 +38,53 @@ interface Master(BackendConfig) {
       -> (result :Common.Result(Common.Empty, Text));
   # What runs now. The reply is liveness for the worker.
   heartbeat @9 (heartbeat :Common.Heartbeat) -> (result :Common.Result(Common.Empty, Text));
+
+  # A scope's generations, oldest first, as its profile keeps them.
+  listGenerations @10 (project :Text, environment :Text)
+      -> (result :Common.Result(List(GenerationInfo), Text));
+  # One generation's deployment file.
+  getDeployment @11 (project :Text, environment :Text, generation :UInt64)
+      -> (result :Common.Result(DeploymentFile, Text));
+  # What changes from generation `from` to `to`, one line per change.
+  getDiff @12 (project :Text, environment :Text, from :UInt64, to :UInt64)
+      -> (result :Common.Result(Text, Text));
+  # The steps publishing `storePath` would take now, without publishing it.
+  getPlan @13 (storePath :Text) -> (result :Common.Result(Text, Text));
+  # Make an earlier generation the scope's current one again.
+  rollback @14 (project :Text, environment :Text, generation :UInt64)
+      -> (result :Common.Result(Published, Text));
+  # The scope, generation and revision that first deployed a store path
+  # (the path a deployment file names, or the store path that holds it).
+  getLabel @15 (storePath :Text) -> (result :Common.Result(Label, Text));
+}
+
+# What a publish or rollback made current.
+struct Published {
+  project @0 :Text;
+  environment @1 :Text;
+  generation @2 :UInt64;
+  changed @3 :Bool;                 # false: it already was current
+}
+
+# One generation of a scope's profile.
+struct GenerationInfo {
+  number @0 :UInt64;
+  storePath @1 :Text;               # The deployment file
+  revision @2 :Text;
+  current @3 :Bool;
+  createdAt @4 :Int64;              # Unix seconds
+}
+
+struct DeploymentFile {
+  generation @0 :UInt64;
+  storePath @1 :Text;
+  revision @2 :Text;
+  file @3 :Text;                    # The schema 3 JSON
+}
+
+struct Label {
+  project @0 :Text;
+  environment @1 :Text;
+  generation @2 :UInt64;
+  revision @3 :Text;
 }

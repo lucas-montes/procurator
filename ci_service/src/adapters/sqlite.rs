@@ -208,6 +208,15 @@ impl SqliteRunStore {
                         .map_err(StoreError::new)?;
                 }
             }
+            // Why: deploy deliveries of the old file formats (1 and 2) name
+            // VMs, not a scope; nothing can deploy or read them any more.
+            sqlx::query(
+                "DELETE FROM deliveries WHERE target_kind = 'deploy'
+                 AND json_extract(payload, '$.deployment.project') IS NULL",
+            )
+            .execute(&pool)
+            .await
+            .map_err(StoreError::new)?;
             Ok(Self { pool })
         }
     }

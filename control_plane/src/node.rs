@@ -1,17 +1,22 @@
 //! Control-plane node: channel loop over a pure in-memory state machine.
 //!
-//! [`NodeState`] owns the declared registry, the desired state, the
-//! active generation metadata, and the last heartbeat report per worker. It
-//! is directly unit-testable; [`Node`] only pumps channel messages through it
-//! and always replies exactly once, so Cap'n Proto callers (T04) never hang.
+//! [`NodeState`] owns the declared registry, every scope's current
+//! deployment file, and the last heartbeat report per worker. It is directly
+//! unit-testable; [`Node`] only pumps channel messages through it and always
+//! replies exactly once, so Cap'n Proto callers never hang.
+//!
+//! Desired VMs, the status views and plan previews are all read from the
+//! installed files, so they always agree with what was published.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     fmt::{Display, Formatter},
     net::SocketAddr,
     time::Duration,
 };
 
+use capnp::message::ReaderOptions;
+use deployment::{Applied, Ceiling, Cluster, Model, Status, Worker};
 use tokio::{
     sync::mpsc::Receiver,
     time::{MissedTickBehavior, interval},
@@ -20,43 +25,44 @@ use tokio::{
 use crate::metrics::{HealthSample, Recorder, VmSample};
 use crate::{
     dto::{
-        ClusterSnapshot, NodeError, NodeEvent, NodeMessage, NodeReply, ObservedReport,
-        WorkerStatusView,
+        ClusterSnapshot, DeploymentView, Installed, NodeError, NodeEvent, NodeMessage, NodeReply,
+        ObservedReport, WorkerStatusView, deployment_view,
     },
     registry::{
         DeclaredWorker, InMemoryWorkerRegistry, ObservedState, WorkerId, WorkerRegistry as _,
     },
-    scheduler::explicit_map,
-    store::{DesiredEntry, DesiredState, Generation, VmKey},
+    store::VmKey,
 };
 
-/// Active desired-state metadata (commit plus intent it was evaluated from).
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ActiveState {
-    generation: Generation,
-    commit: String,
-    intent_hash: String,
+/// A scope: its project and environment.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct ScopeKey {
+    project: String,
+    environment: String,
 }
 
-/// What the last in-process deploy came from: its repo and CI run.
-/// Why: one repo owns the desired state, and a run never deploys over a
-/// newer one.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Deployed {
-    repo: String,
-    run: i64,
+impl ScopeKey {
+    fn of(model: &Model<'_>) -> Self {
+        Self {
+            project: String::from(model.project()),
+            environment: String::from(model.environment()),
+        }
+    }
+
+    fn is(&self, model: &Model<'_>) -> bool {
+        self.project == model.project() && self.environment == model.environment()
+    }
 }
 
-/// Pure in-memory control-plane state: publish/assignment/heartbeat/status.
+/// Pure in-memory control-plane state: scopes, workers, heartbeats, status.
 #[derive(Debug)]
 struct NodeState {
     registry: InMemoryWorkerRegistry,
-    store: DesiredState,
-    active: Option<ActiveState>,
+    /// Every scope's current generation.
+    scopes: BTreeMap<ScopeKey, Installed>,
     reports: HashMap<WorkerId, ObservedReport>,
-    deployed: Option<Deployed>,
     /// Schema 3: what each worker last registered and reported, as the
-    /// messages it sent, read again by the reconciler (T09).
+    /// messages it sent, read again by the plan.
     runtime: HashMap<WorkerId, Runtime>,
 }
 
@@ -67,10 +73,22 @@ struct Runtime {
     heartbeat: Option<Vec<u8>>,
 }
 
+/// A deployment file that does not parse, as a node error.
+fn unparsable(error: impl Display) -> NodeError {
+    NodeError::Invalid(error.to_string())
+}
+
+/// One stored message, framed as `capnp::serialize::write_message` wrote it.
+fn message(
+    bytes: &[u8],
+) -> Option<capnp::message::Reader<capnp::serialize::BufferSegments<&[u8]>>> {
+    capnp::serialize::read_message_from_flat_slice(&mut &bytes[..], ReaderOptions::new()).ok()
+}
+
 impl NodeState {
     /// Builds the state from pre-validated inventory
-    /// (`Config::declared_workers`, T02). Duplicate ids cannot occur from
-    /// that path; defensively, first declaration wins here.
+    /// (`Config::declared_workers`). Duplicate ids cannot occur from that
+    /// path; defensively, first declaration wins here.
     #[must_use]
     fn new(declared: Vec<DeclaredWorker>) -> Self {
         let mut registry = InMemoryWorkerRegistry::new();
@@ -79,136 +97,147 @@ impl NodeState {
         }
         Self {
             registry,
-            store: DesiredState::default(),
-            active: None,
+            scopes: BTreeMap::new(),
             reports: HashMap::new(),
-            deployed: None,
             runtime: HashMap::new(),
         }
     }
 
-    /// Validates and stores a new desired generation, replacing the full
-    /// explicit assignment.
+    /// Every installed model except `new`'s scope, then `new`: the models
+    /// the cluster would have if `new` were current.
+    fn models_with<'a>(&'a self, new: Model<'a>) -> Vec<Model<'a>> {
+        let mut models: Vec<Model<'a>> = self
+            .scopes
+            .iter()
+            .filter(|(scope, _)| !scope.is(&new))
+            .filter_map(|(_, installed)| Model::parse(installed.file()).ok())
+            .collect();
+        models.push(new);
+        models
+    }
+
+    /// Checks `file` against every other scope's current file and the
+    /// declared workers.
     ///
     /// # Errors
     ///
-    /// Returns `NodeError::EmptyCommit` for blank commits,
-    /// `NodeError::StaleGeneration` when `generation` is not newer than the
-    /// active one, or `NodeError::Schedule` for undeclared targets. Nothing
-    /// is stored on any error.
-    fn publish(
-        &mut self,
-        commit: &str,
-        generation: Generation,
-        intent_hash: &str,
-        entries: Vec<DesiredEntry>,
-    ) -> Result<Generation, NodeError> {
-        if commit.trim().is_empty() {
-            return Err(NodeError::EmptyCommit);
-        }
-        if let Some(active) = &self.active
-            && !generation.is_newer_than(active.generation.value())
-        {
-            return Err(NodeError::StaleGeneration {
-                proposed: generation,
-                active: active.generation,
-            });
-        }
-        // Fail fast on undeclared targets before persisting anything.
-        let known = self.registry.known_workers();
-        let grouped = explicit_map(entries, &known).map_err(NodeError::Schedule)?;
-        // Flattening is deterministic: sorted workers from the registry,
-        // sorted entries from the scheduler.
-        let mut groups: Vec<(WorkerId, Vec<DesiredEntry>)> = grouped.into_iter().collect();
-        groups.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        let ordered: Vec<DesiredEntry> = groups
-            .into_iter()
-            .flat_map(|(_, entries)| entries)
+    /// [`NodeError::Invalid`] when it does not parse, repeats a VM of
+    /// another scope, or places a VM on an undeclared worker.
+    fn validate(&self, file: &str) -> Result<(), NodeError> {
+        let model = Model::parse(file).map_err(unparsable)?;
+        let models = self.models_with(model);
+        let ids = self.registry.known_workers();
+        let workers: Vec<Worker<'_>> = ids
+            .iter()
+            .map(|id| Worker::new(id.as_str(), Ceiling::new(0, 0)))
             .collect();
-        let count = u64::try_from(ordered.len()).unwrap_or(u64::MAX);
-        self.store.publish(ordered);
-        self.active = Some(ActiveState {
-            generation,
-            commit: commit.to_string(),
-            intent_hash: intent_hash.to_string(),
-        });
+        Cluster::new(&models, &workers)
+            .map(|_| ())
+            .map_err(|error| NodeError::Invalid(error.to_string()))
+    }
+
+    /// Makes `installed` its scope's current generation. Returns the scope's
+    /// view when it changed, `None` when it already was current.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::Invalid`] when the file does not parse.
+    fn install(&mut self, installed: Installed) -> Result<Option<DeploymentView>, NodeError> {
+        let model = Model::parse(installed.file()).map_err(unparsable)?;
+        let view = installed.view(&model);
+        let scope = ScopeKey::of(&model);
+        drop(model);
+        if self
+            .scopes
+            .get(&scope)
+            .is_some_and(|current| current == &installed)
+        {
+            return Ok(None);
+        }
         tracing::info!(
             log.schema = 1_u64,
             log.event = "change",
             change = "generation",
-            generation = generation.value(),
-            commit,
-            count,
+            project = view.project(),
+            environment = view.environment(),
+            generation = view.generation(),
+            revision = view.revision(),
+            path = view.path(),
+            count = u64::from(view.vms()),
             "change"
         );
-        Ok(generation)
+        self.scopes.insert(scope, installed);
+        Ok(Some(view))
     }
 
-    /// Publishes `entries` as the next generation, unless `intent_hash` is
-    /// already the active intent: then nothing changes and the active
-    /// generation is returned.
-    /// Why: a retried deploy, or a second run of the same commit, must not
-    /// churn the workers.
+    /// The steps publishing `file` would take now, one per line.
+    /// Nothing has been applied yet as far as the control plane knows (the
+    /// ledger is the reconciler's), so every desired VM is created.
     ///
     /// # Errors
     ///
-    /// As [`Self::publish`].
-    ///
-    /// Why: one repo owns the desired state, so a deploy from another repo is
-    /// refused. A run older than the last deployed one is superseded and
-    /// changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`NodeError::OtherRepo`] for a second repo, and as [`Self::publish`].
-    fn deploy(
-        &mut self,
-        repo: &str,
-        run: i64,
-        commit: &str,
-        intent_hash: &str,
-        entries: Vec<DesiredEntry>,
-    ) -> Result<Generation, NodeError> {
-        if let Some(owner) = &self.deployed {
-            if owner.repo != repo {
-                return Err(NodeError::OtherRepo {
-                    owner: owner.repo.clone(),
-                });
-            }
-            if run < owner.run
-                && let Some(active) = &self.active
-            {
-                tracing::info!(
-                    run,
-                    deployed_run = owner.run,
-                    "deploy superseded by a newer run"
-                );
-                return Ok(active.generation);
-            }
-        }
-        let active = self.active.as_ref();
-        if let Some(active) = active
-            && active.intent_hash == intent_hash
-        {
-            let generation = active.generation;
-            self.deployed = Some(Deployed {
-                repo: repo.to_string(),
-                run,
+    /// As [`Self::validate`].
+    fn preview(&self, file: &str) -> Result<String, NodeError> {
+        let model = Model::parse(file).map_err(unparsable)?;
+        let models = self.models_with(model);
+        let ids = self.registry.known_workers();
+        let registrations: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                self.runtime
+                    .get(id)
+                    .and_then(|runtime| runtime.registration.as_deref())
+                    .and_then(message)
+            })
+            .collect();
+        let mut workers = Vec::with_capacity(ids.len());
+        for (id, registration) in ids.iter().zip(&registrations) {
+            let read = registration.as_ref().and_then(|message| {
+                message
+                    .get_root::<commands::common_capnp::registration::Reader<'_>>()
+                    .ok()
+                    .and_then(|root| Worker::read(root).ok())
             });
-            return Ok(generation);
+            workers.push(read.unwrap_or_else(|| Worker::new(id.as_str(), Ceiling::new(0, 0))));
         }
-        let next = active.map_or(0, |active| active.generation.value());
-        let generation = self.publish(
-            commit,
-            Generation::new(next.saturating_add(1)),
-            intent_hash,
-            entries,
-        )?;
-        self.deployed = Some(Deployed {
-            repo: repo.to_string(),
-            run,
-        });
-        Ok(generation)
+        let heartbeats: Vec<_> = self
+            .runtime
+            .values()
+            .filter_map(|runtime| runtime.heartbeat.as_deref().and_then(message))
+            .collect();
+        let mut status = Status::new();
+        for heartbeat in &heartbeats {
+            if let Ok(root) = heartbeat.get_root::<commands::common_capnp::heartbeat::Reader<'_>>()
+            {
+                // Why: a heartbeat that no longer reads adds nothing.
+                let _ = status.read(root);
+            }
+        }
+        let cluster = Cluster::new(&models, &workers)
+            .map_err(|error| NodeError::Invalid(error.to_string()))?;
+        let plan = cluster.plan(&Applied::new(), &status);
+        if plan.is_empty() {
+            return Ok(String::from("nothing to do\n"));
+        }
+        Ok(plan.to_string())
+    }
+
+    /// What the current files want on `worker`, in key order.
+    fn desired_for(&self, worker: &WorkerId) -> Vec<VmKey> {
+        let mut desired: Vec<VmKey> = Vec::new();
+        for installed in self.scopes.values() {
+            let Ok(model) = Model::parse(installed.file()) else {
+                continue;
+            };
+            desired.extend(
+                model
+                    .placements()
+                    .filter(|(_, on)| *on == worker.as_str())
+                    .filter_map(|(vm, _)| VmKey::new(vm.to_string()).ok()),
+            );
+        }
+        desired.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+        desired
     }
 
     /// Merges one heartbeat report. Reports from undeclared workers are
@@ -225,11 +254,11 @@ impl NodeState {
         self.reports.insert(report.worker_id().clone(), report);
     }
 
-    /// Replaces the declared inventory after a config reload. Assignments of
-    /// dropped workers are not touched; only the registry changes.
+    /// Replaces the declared inventory after a config reload. VMs placed on
+    /// dropped workers stay desired; only the registry changes.
     fn redeclare(&mut self, workers: Vec<DeclaredWorker>) {
         for id in self.registry.redeclare(workers) {
-            tracing::warn!(worker = %id, "worker removed from the config; its assignments are kept");
+            tracing::warn!(worker = %id, "worker removed from the config; its VMs stay desired");
         }
     }
 
@@ -262,60 +291,44 @@ impl NodeState {
             }
         }
         let total = u32::try_from(workers.len()).unwrap_or(u32::MAX);
-        let (generation, commit, intent_hash) =
-            self.active
-                .as_ref()
-                .map_or((None, String::new(), String::new()), |active| {
-                    (
-                        Some(active.generation),
-                        active.commit.clone(),
-                        active.intent_hash.clone(),
-                    )
-                });
-        let origin = self
-            .deployed
-            .as_ref()
-            .map(|deployed| (deployed.repo.clone(), deployed.run));
-        ClusterSnapshot::new(generation, commit, intent_hash, total, up_to_date, workers)
-            .with_origin(origin)
+        let deployments = self.scopes.values().filter_map(deployment_view).collect();
+        ClusterSnapshot::new(total, up_to_date, workers, deployments)
     }
 
-    /// The active generation's number, if any.
-    fn active_generation(&self) -> Option<u64> {
-        self.active.as_ref().map(|active| active.generation.value())
-    }
-
-    /// Writes the `cluster` and per-worker `desired` state lines (see
-    /// `context/specs/log-events.md`).
+    /// Writes the `cluster`, per-scope `deployment` and per-worker `desired`
+    /// state lines (see `context/specs/log-events.md`).
     fn log_state(&self) {
         let known = self.registry.known_workers();
-        let (generation, commit) = self.active.as_ref().map_or((0, ""), |active| {
-            (active.generation.value(), active.commit.as_str())
-        });
-        // The repo and CI run that deployed it; "" and 0 when none did.
-        let (repo, run) = self
-            .deployed
-            .as_ref()
-            .map_or(("", 0), |deployed| (deployed.repo.as_str(), deployed.run));
         tracing::info!(
             log.schema = 1_u64,
             log.event = "state",
             scope = "cluster",
-            generation,
-            commit,
-            repo,
-            run,
+            deployments = u64::try_from(self.scopes.len()).unwrap_or(u64::MAX),
             count = u64::try_from(known.len()).unwrap_or(u64::MAX),
             "state"
         );
+        for view in self.scopes.values().filter_map(deployment_view) {
+            tracing::info!(
+                log.schema = 1_u64,
+                log.event = "state",
+                scope = "deployment",
+                project = view.project(),
+                environment = view.environment(),
+                generation = view.generation(),
+                revision = view.revision(),
+                path = view.path(),
+                count = u64::from(view.vms()),
+                "state"
+            );
+        }
         for worker in &known {
-            let desired = self.store.desired_for(worker);
+            let desired = self.desired_for(worker);
             tracing::info!(
                 log.schema = 1_u64,
                 log.event = "state",
                 scope = "desired",
                 worker = worker.as_str(),
-                vms = %JoinedKeys(desired),
+                vms = %JoinedKeys(&desired),
                 count = u64::try_from(desired.len()).unwrap_or(u64::MAX),
                 "state"
             );
@@ -324,12 +337,11 @@ impl NodeState {
 
     fn view_for(&self, worker: &WorkerId) -> Option<WorkerStatusView> {
         let snapshot = self.registry.snapshot(worker)?;
-        let desired: Vec<VmKey> = self.store.desired_for(worker).to_vec();
+        let desired = self.desired_for(worker);
         let reported = self.reports.get(worker).cloned();
-        let up_to_date = match (&self.active, &reported) {
-            (Some(_), Some(report)) => same_keys(report.running(), &desired),
-            (Some(_), None) | (None, _) => false,
-        };
+        let up_to_date = reported
+            .as_ref()
+            .is_some_and(|report| same_keys(report.running(), &desired));
         Some(WorkerStatusView::new(
             worker.clone(),
             snapshot.declared().labels().to_vec(),
@@ -425,7 +437,7 @@ impl Node {
                     let mut published = false;
                     message.answer(|event| {
                         let reply = self.handle(event);
-                        published = matches!(reply, Ok(NodeReply::Published(_)));
+                        published = matches!(reply, Ok(NodeReply::Installed));
                         reply
                     });
                     if published {
@@ -439,47 +451,24 @@ impl Node {
 
     fn handle(&mut self, event: NodeEvent) -> Result<NodeReply, NodeError> {
         match event {
-            NodeEvent::PublishState {
-                commit,
-                generation,
-                intent_hash,
-                entries,
-            } => {
-                let before = self.state.active_generation();
-                let published = self
-                    .state
-                    .publish(&commit, generation, &intent_hash, entries)?;
-                if before != Some(published.value())
-                    && let Some(recorder) = &self.recorder
-                {
-                    recorder.generation(published.value(), None, None, &commit, &intent_hash);
-                }
-                Ok(NodeReply::Published(published))
+            NodeEvent::Validate { file } => {
+                self.state.validate(&file)?;
+                Ok(NodeReply::Valid(file))
             }
-            NodeEvent::Deploy {
-                repo,
-                run,
-                commit,
-                intent_hash,
-                entries,
-            } => {
-                let before = self.state.active_generation();
-                let published = self
-                    .state
-                    .deploy(&repo, run, &commit, &intent_hash, entries)?;
-                if before != Some(published.value())
+            NodeEvent::Install(installed) => {
+                if let Some(view) = self.state.install(installed)?
                     && let Some(recorder) = &self.recorder
                 {
                     recorder.generation(
-                        published.value(),
-                        Some(&repo),
-                        Some(run),
-                        &commit,
-                        &intent_hash,
+                        &format!("{}/{}", view.project(), view.environment()),
+                        view.generation(),
+                        view.revision(),
+                        view.path(),
                     );
                 }
-                Ok(NodeReply::Published(published))
+                Ok(NodeReply::Installed)
             }
+            NodeEvent::Preview { file } => Ok(NodeReply::Plan(self.state.preview(&file)?)),
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetWorker { worker_id } => {
                 Ok(NodeReply::Worker(self.state.worker_snapshot(&worker_id)))
@@ -520,7 +509,8 @@ impl Node {
     /// whose status changed since the worker's previous heartbeat.
     fn record(&self, recorder: &Recorder, report: &ObservedReport) {
         let worker = report.worker_id().as_str();
-        let generation = self.state.active_generation();
+        // Why: generations are per scope; an event names its VM instead.
+        let generation = None;
         let previous = self.state.reports.get(report.worker_id());
         if previous.is_none() {
             recorder.event("worker_seen", worker, None, generation, None);
@@ -587,11 +577,32 @@ mod tests {
 
     use super::{Node, NodeState};
     use crate::{
-        dto::{NodeError, NodeEvent, NodeReply, ObservedReport},
+        dto::{Installed, NodeError, NodeEvent, NodeReply, ObservedReport},
         registry::{DeclaredWorker, WorkerId},
-        scheduler::ScheduleError,
-        store::{DesiredEntry, Generation, VmKey},
+        store::VmKey,
     };
+
+    /// The python-server example: VM `hello` on `w1`.
+    const FILE: &str = r#"{
+      "version": 3, "project": "python-server", "environment": "dev",
+      "revision": "abc",
+      "vms": [{
+        "id": "hello",
+        "placement": { "strategy": "static", "worker": "w1" },
+        "cpus": 1, "memoryMiB": 512,
+        "kernel": "/nix/store/aaaa-linux/bzImage",
+        "initramfs": "/nix/store/bbbb-initrd/initrd",
+        "cmdline": "console=ttyS0",
+        "volumes": [],
+        "services": [{
+          "name": "hello",
+          "package": "/nix/store/dddd-hello",
+          "command": ["/nix/store/dddd-hello/bin/hello"],
+          "reload": "restart",
+          "secrets": [], "ports": [], "routes": []
+        }]
+      }]
+    }"#;
 
     fn worker_id(name: &str) -> WorkerId {
         WorkerId::new(name).expect("test worker id must be valid")
@@ -599,10 +610,6 @@ mod tests {
 
     fn key(name: &str) -> VmKey {
         VmKey::new(name).expect("test vm key must be valid")
-    }
-
-    fn entry(vm: &str, worker: &str) -> DesiredEntry {
-        DesiredEntry::new(key(vm), worker_id(worker))
     }
 
     fn declared(name: &str) -> DeclaredWorker {
@@ -613,195 +620,33 @@ mod tests {
         NodeState::new(vec![declared("w1"), declared("w2")])
     }
 
-    /// What the active generation wants on `worker`.
-    fn desired(state: &NodeState, worker: &str) -> Vec<VmKey> {
-        state.store.desired_for(&worker_id(worker)).to_vec()
-    }
-
-    fn publish(state: &mut NodeState) {
-        state
-            .publish(
-                "abc",
-                Generation::new(1),
-                "intent-1",
-                vec![entry("vm-a", "w1")],
-            )
-            .expect("test publish must succeed");
+    fn installed(file: &str) -> Installed {
+        Installed::new(
+            1,
+            String::from("/nix/store/f-deployment.json"),
+            String::from(file),
+        )
     }
 
     #[test]
-    fn publish_assignment_roundtrip() {
-        let mut state = state();
-        publish(&mut state);
-
-        assert_eq!(
-            state.cluster_snapshot().generation(),
-            Some(Generation::new(1))
-        );
-        assert_eq!(desired(&state, "w1"), vec![key("vm-a")]);
-        assert_eq!(desired(&state, "w2"), []);
-        assert!(state.worker_snapshot(&worker_id("ghost")).is_none());
-    }
-
-    #[test]
-    fn deploys_number_generations_and_skip_the_active_intent() {
-        let mut state = state();
-        let first = state.deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-a", "w1")]);
-        assert_eq!(first, Ok(Generation::new(1)));
-        let again = state.deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-b", "w1")]);
-        assert_eq!(again, Ok(Generation::new(1)), "same intent: unchanged");
-        assert_eq!(desired(&state, "w1"), vec![key("vm-a")]);
-
-        let second = state.deploy("lucas/app", 2, "def", "intent-2", vec![entry("vm-b", "w2")]);
-        assert_eq!(second, Ok(Generation::new(2)));
-        assert_eq!(desired(&state, "w1"), []);
-        assert_eq!(desired(&state, "w2"), vec![key("vm-b")]);
-
-        let ghost = state.deploy(
-            "lucas/app",
-            3,
-            "ghi",
-            "intent-3",
-            vec![entry("vm-c", "ghost")],
-        );
-        assert!(matches!(ghost, Err(NodeError::Schedule(_))));
-    }
-
-    #[test]
-    fn a_run_older_than_the_deployed_one_does_not_roll_back() {
-        let mut state = state();
-        let newer = state.deploy(
-            "lucas/app",
-            7,
-            "new",
-            "intent-new",
-            vec![entry("vm-a", "w1")],
-        );
-        assert_eq!(newer, Ok(Generation::new(1)));
-
-        // Run 5 finished late: it must not replace run 7's desired state.
-        let late = state.deploy(
-            "lucas/app",
-            5,
-            "old",
-            "intent-old",
-            vec![entry("vm-b", "w2")],
-        );
-        assert_eq!(
-            late,
-            Ok(Generation::new(1)),
-            "superseded: nothing published"
-        );
-        assert_eq!(desired(&state, "w1"), vec![key("vm-a")]);
-
-        let next = state.deploy(
-            "lucas/app",
-            8,
-            "next",
-            "intent-next",
-            vec![entry("vm-b", "w2")],
-        );
-        assert_eq!(
-            next,
-            Ok(Generation::new(2)),
-            "no generation was spent on run 5"
-        );
-    }
-
-    #[test]
-    fn one_repo_owns_the_control_plane() {
-        let mut state = state();
-        state
-            .deploy("lucas/app", 1, "abc", "intent-1", vec![entry("vm-a", "w1")])
-            .unwrap();
-        let other = state.deploy(
-            "lucas/other",
-            2,
-            "def",
-            "intent-2",
-            vec![entry("vm-b", "w2")],
-        );
-        assert_eq!(
-            other,
-            Err(NodeError::OtherRepo {
-                owner: String::from("lucas/app")
-            })
-        );
-        assert_eq!(
-            desired(&state, "w1"),
-            vec![key("vm-a")],
-            "the owner's deployment is untouched"
-        );
-    }
-
-    #[test]
-    fn rejects_stale_generations_and_empty_commits() {
-        let mut state = state();
-        publish(&mut state);
-
-        let err = state
-            .publish(
-                "def",
-                Generation::new(1),
-                "intent-2",
-                vec![entry("vm-b", "w1")],
-            )
-            .expect_err("same generation must be stale");
-        assert_eq!(
-            err,
-            NodeError::StaleGeneration {
-                proposed: Generation::new(1),
-                active: Generation::new(1),
-            }
-        );
-
-        let err = state
-            .publish(
-                "   ",
-                Generation::new(2),
-                "intent-2",
-                vec![entry("vm-b", "w1")],
-            )
-            .expect_err("blank commit must fail");
-        assert_eq!(err, NodeError::EmptyCommit);
-
-        // Failed publishes store nothing: w1 still sees only vm-a at g1.
-        assert_eq!(
-            state.cluster_snapshot().generation(),
-            Some(Generation::new(1))
-        );
-        assert_eq!(desired(&state, "w1"), vec![key("vm-a")]);
-    }
-
-    #[test]
-    fn rejects_undeclared_targets_without_storing() {
-        let mut state = state();
-        let err = state
-            .publish(
-                "abc",
-                Generation::new(1),
-                "intent-1",
-                vec![entry("vm-a", "ghost")],
-            )
-            .expect_err("undeclared target must fail");
-        assert_eq!(
-            err,
-            NodeError::Schedule(ScheduleError::UnknownWorker(worker_id("ghost")))
-        );
-
-        let snapshot = state.cluster_snapshot();
-        assert_eq!(snapshot.generation(), None);
-        assert!(!snapshot.is_converged() || snapshot.total_workers() == 2);
+    fn rejects_undeclared_workers_without_installing() {
+        let state = NodeState::new(vec![declared("w2")]);
+        let error = state.validate(FILE).unwrap_err();
+        assert!(matches!(error, NodeError::Invalid(_)), "{error:?}");
+        assert_eq!(state.cluster_snapshot().deployments(), []);
     }
 
     #[test]
     fn heartbeat_merge_and_convergence() {
         let mut state = state();
-        publish(&mut state);
+        state.validate(FILE).unwrap();
+        assert!(state.install(installed(FILE)).unwrap().is_some());
+        assert!(state.install(installed(FILE)).unwrap().is_none());
 
+        let hello = key("hello.dev.python-server");
         state.observe(ObservedReport::new(
             worker_id("w1"),
-            vec![key("vm-a")],
+            vec![hello.clone()],
             true,
         ));
         // Heartbeats from undeclared workers are ignored.
@@ -812,20 +657,16 @@ mod tests {
         ));
 
         let snapshot = state.cluster_snapshot();
-        assert_eq!(snapshot.generation(), Some(Generation::new(1)));
-        assert_eq!(snapshot.commit(), "abc");
-        assert_eq!(snapshot.intent_hash(), "intent-1");
-        assert_eq!(snapshot.total_workers(), 2);
-        assert_eq!(snapshot.up_to_date_workers(), 1);
+        assert_eq!(snapshot.deployments()[0].generation(), 1);
+        assert_eq!(snapshot.deployments()[0].revision(), "abc");
         assert_eq!(snapshot.convergence_percent(), 50);
-        assert!(!snapshot.is_converged());
 
         let w1 = state
             .worker_snapshot(&worker_id("w1"))
             .expect("declared worker must have a view");
         assert!(w1.is_up_to_date());
         assert!(w1.reported().expect("report merged").is_healthy());
-        assert_eq!(w1.desired(), &[key("vm-a")]);
+        assert_eq!(w1.desired(), &[hello]);
 
         let w2 = state
             .worker_snapshot(&worker_id("w2"))
@@ -838,10 +679,7 @@ mod tests {
     #[test]
     fn empty_inventory_converges_vacuously() {
         let state = NodeState::new(Vec::new());
-        let snapshot = state.cluster_snapshot();
-        assert_eq!(snapshot.total_workers(), 0);
-        assert_eq!(snapshot.convergence_percent(), 100);
-        assert!(snapshot.is_converged());
+        assert_eq!(state.cluster_snapshot().convergence_percent(), 100);
     }
 
     #[tokio::test]
@@ -854,21 +692,20 @@ mod tests {
         let messenger = NodeMessenger::from(tx);
 
         let reply = messenger
-            .request(NodeEvent::PublishState {
-                commit: "abc".to_string(),
-                generation: Generation::new(1),
-                intent_hash: "intent-1".to_string(),
-                entries: vec![entry("vm-a", "w1")],
-            })
+            .request(NodeEvent::Install(installed(FILE)))
             .await
-            .expect("publish request must succeed");
-        assert_eq!(reply, Ok(NodeReply::Published(Generation::new(1))));
+            .expect("install request must succeed");
+        assert_eq!(reply, Ok(NodeReply::Installed));
 
         let reply = messenger
             .request(NodeEvent::Heartbeat {
                 worker_id: worker_id("w1"),
                 heartbeat: Vec::new(),
-                report: ObservedReport::new(worker_id("w1"), vec![key("vm-a")], true),
+                report: ObservedReport::new(
+                    worker_id("w1"),
+                    vec![key("hello.dev.python-server")],
+                    true,
+                ),
             })
             .await
             .expect("heartbeat request must succeed");
@@ -938,13 +775,7 @@ mod tests {
         let messenger = NodeMessenger::from(tx);
 
         messenger
-            .request(NodeEvent::Deploy {
-                repo: String::from("dev/shop"),
-                run: 4,
-                commit: String::from("abc"),
-                intent_hash: String::from("/nix/store/r"),
-                entries: vec![entry("all", "w1")],
-            })
+            .request(NodeEvent::Install(installed(FILE)))
             .await
             .unwrap()
             .unwrap();
@@ -970,10 +801,8 @@ mod tests {
             Ok(NodeReply::Cluster(snapshot)) => snapshot,
             other => panic!("unexpected status reply: {other:?}"),
         };
-        assert_eq!(snapshot.generation().map(Generation::value), Some(1));
-        assert_eq!(snapshot.origin(), Some(("dev/shop", 4)));
         let worker = &snapshot.workers()[0];
-        assert_eq!(worker.desired()[0].as_str(), "all");
+        assert_eq!(worker.desired()[0].as_str(), "hello.dev.python-server");
         let report = worker.reported().unwrap();
         assert_eq!(report.vms()[0].status(), "failed");
         assert_eq!(report.host().cpus(), 2);
@@ -1010,7 +839,7 @@ mod tests {
             [5]
         );
         let generations = store.generations(10).await.unwrap();
-        assert_eq!(generations[0].run(), Some(4));
+        assert_eq!(generations[0].scope(), "python-server/dev");
 
         drop(messenger);
         task.await.unwrap();

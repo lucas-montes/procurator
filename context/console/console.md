@@ -95,5 +95,5 @@ Log convention:
 ## Overview, placement, VM origin (2026-12-01)
 - **Needs attention** (overview): machines silent or never seen, and every VM not `running` (`missing`, `failed`, `orphan`…), longest first, with time in state.
 - **Placement** (`/placement`, replaces Units): per machine, whether it is up to date (every desired VM running, nothing else) and each VM with state, time in state, desired, IP, CPU, memory.
-- **VM page:** "For" (time in state) and "Deployed by" (repo, run, commit), linked to repohub's `/-/repos/{owner}/{repo}/runs/{run}` when `repohub_url` is set (console TOML; NixOS `repohubUrl`).
+- **VM page:** "For" (time in state) and "Deployed by": its scope's current generation and revision, from the `deployment` state lines.
 - **Model:** the `cluster` state line carries `repo` and `run` (`../specs/log-events.md`); each VM keeps when its status changed, each desired key when it became desired (`state_age_s` in the snapshot).

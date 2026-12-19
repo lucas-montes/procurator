@@ -30,6 +30,49 @@ pub struct Model<'a> {
 }
 
 impl<'a> Model<'a> {
+    /// The project of the scope this file replaces.
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    /// The environment of the scope this file replaces.
+    #[must_use]
+    pub fn environment(&self) -> &str {
+        &self.environment
+    }
+
+    /// The source revision the file was built from (`unknown` when none).
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    /// Every VM with the worker its placement resolves to, in file order.
+    pub fn placements(&self) -> impl Iterator<Item = (VmId<'_>, &str)> {
+        self.vms.iter().map(|vm| (self.vm_id(vm), vm.worker()))
+    }
+
+    /// Every path into the store the file names: boot files, packages and
+    /// configs (a boot file is a path inside a store path).
+    /// Why: the control plane's label index maps them back to the
+    /// generation that introduced them.
+    pub fn store_paths(&self) -> impl Iterator<Item = &str> {
+        let boot = self
+            .vms
+            .iter()
+            .flat_map(|vm| [vm.kernel.as_ref(), vm.initramfs.as_ref()]);
+        let services = self.services.iter().flat_map(|service| {
+            std::iter::once(service.package.as_ref()).chain(service.config.as_deref())
+        });
+        boot.chain(services)
+    }
+
+    /// Every service, in file order.
+    pub fn services(&self) -> impl Iterator<Item = ServiceInfo<'_, 'a>> {
+        (0..self.services.len()).map(|index| ServiceInfo { model: self, index })
+    }
+
     /// The scope this model replaces when published.
     fn scope(&self) -> ScopeId<'_> {
         ScopeId {
@@ -219,6 +262,47 @@ struct Route<'a> {
 struct Endpoint<'a> {
     port: PortIx,
     path: Cow<'a, str>,
+}
+
+/// One service of a [`Model`], for readers outside the crate.
+#[derive(Debug, Clone, Copy)]
+pub struct ServiceInfo<'m, 'a> {
+    model: &'m Model<'a>,
+    index: usize,
+}
+
+impl<'m, 'a> ServiceInfo<'m, 'a> {
+    fn service(&self) -> &'m Service<'a> {
+        &self.model.services[self.index]
+    }
+
+    /// The VM that runs it.
+    #[must_use]
+    pub fn vm(&self) -> VmId<'m> {
+        self.model.vm_id(&self.model.vms[self.service().vm.0])
+    }
+
+    /// Its name, unique in its VM.
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        &self.service().name
+    }
+
+    /// Its named ports: (name, number).
+    pub fn ports(&self) -> impl Iterator<Item = (&'m str, u16)> {
+        let index = self.index;
+        self.model
+            .ports
+            .iter()
+            .filter(move |port| port.service.0 == index)
+            .map(|port| (port.name.as_ref(), port.number))
+    }
+
+    /// Whether it declares a health check.
+    #[must_use]
+    pub fn checked(&self) -> bool {
+        self.service().health.is_some()
+    }
 }
 
 /// A VM's position in [`Model::vms`].

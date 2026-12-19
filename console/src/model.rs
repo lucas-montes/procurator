@@ -93,12 +93,16 @@ struct WorkerState {
 
 #[derive(Default)]
 struct Cluster {
-    generation: u64,
-    commit: String,
-    /// The repo and CI run that deployed the generation ("" and 0: none).
-    repo: String,
-    run: i64,
+    /// Each scope's current generation, by `project/environment`.
+    deployments: BTreeMap<String, Deployment>,
     last_seen: Option<DateTime<Utc>>,
+}
+
+/// One scope's current generation, as its `deployment` state line says.
+#[derive(Serialize)]
+struct Deployment {
+    generation: u64,
+    revision: String,
 }
 
 /// Receiving ends handed to the HTTP layer.
@@ -126,8 +130,6 @@ pub struct Model {
     workers: BTreeMap<String, WorkerState>,
     started: DateTime<Utc>,
     stale_after_ms: i64,
-    /// Repohub's base URL, for links.
-    repohub: Option<String>,
     messages: broadcast::Sender<String>,
     logs: broadcast::Sender<String>,
     snapshot: watch::Sender<Bytes>,
@@ -144,11 +146,7 @@ fn worker_mut<'a>(workers: &'a mut BTreeMap<String, WorkerState>, id: &str) -> &
 }
 
 impl Model {
-    pub fn new(
-        sources: &[SourceConfig],
-        stale_after_ms: u64,
-        repohub: Option<&str>,
-    ) -> (Self, Channels) {
+    pub fn new(sources: &[SourceConfig], stale_after_ms: u64) -> (Self, Channels) {
         let (messages, _) = broadcast::channel(1024);
         let (logs, _) = broadcast::channel(1024);
         let (snapshot, snapshot_rx) = watch::channel(Bytes::from_static(b"{}"));
@@ -177,7 +175,6 @@ impl Model {
             workers,
             started: Utc::now(),
             stale_after_ms: i64::try_from(stale_after_ms).unwrap_or(i64::MAX),
-            repohub: repohub.map(str::to_owned),
             messages: messages.clone(),
             logs: logs.clone(),
             snapshot,
@@ -271,15 +268,23 @@ impl Model {
     fn apply_state(&mut self, line: &Line<'_>, at: DateTime<Utc>) {
         match line.scope() {
             Some("cluster") => {
-                self.cluster.generation = line.generation().unwrap_or(0);
-                line.commit()
-                    .unwrap_or_default()
-                    .clone_into(&mut self.cluster.commit);
-                line.repo()
-                    .unwrap_or_default()
-                    .clone_into(&mut self.cluster.repo);
-                self.cluster.run = line.run().unwrap_or(0);
+                // Why: the scope's `deployment` lines follow, so a removed
+                // scope drops out here.
+                self.cluster.deployments.clear();
                 self.cluster.last_seen = Some(at);
+            }
+            Some("deployment") => {
+                let (Some(project), Some(environment)) = (line.project(), line.environment())
+                else {
+                    return;
+                };
+                self.cluster.deployments.insert(
+                    format!("{project}/{environment}"),
+                    Deployment {
+                        generation: line.generation().unwrap_or(0),
+                        revision: line.revision().unwrap_or_default().to_owned(),
+                    },
+                );
             }
             Some("desired") => {
                 let Some(id) = line.worker() else { return };
@@ -457,11 +462,7 @@ impl Model {
             now: now.to_rfc3339(),
             cluster: ClusterView {
                 known: cluster_known,
-                generation: self.cluster.generation,
-                commit: &self.cluster.commit,
-                repo: &self.cluster.repo,
-                run: self.cluster.run,
-                repohub: self.repohub.as_deref(),
+                deployments: &self.cluster.deployments,
                 age_s: self.cluster.last_seen.map(|seen| age_seconds(seen, now)),
             },
             workers,
@@ -488,12 +489,8 @@ struct SnapshotView<'a> {
 #[derive(Serialize)]
 struct ClusterView<'a> {
     known: bool,
-    generation: u64,
-    commit: &'a str,
-    repo: &'a str,
-    run: i64,
-    /// Where the VM page links the run (`repohub_url` in the config).
-    repohub: Option<&'a str>,
+    /// Each scope's current generation, by `project/environment`.
+    deployments: &'a BTreeMap<String, Deployment>,
     age_s: Option<f64>,
 }
 
@@ -668,7 +665,7 @@ mod tests {
             "#,
         )
         .expect("config");
-        Model::new(config.sources(), 15_000, None).0
+        Model::new(config.sources(), 15_000).0
     }
 
     fn line(at: chrono::DateTime<Utc>, body: &str) -> String {
@@ -688,7 +685,8 @@ mod tests {
         let mut model = model();
         let now = Utc::now();
         let cp = [
-            r#""log.event":"state","scope":"cluster","generation":3,"commit":"abc","count":1"#,
+            r#""log.event":"state","scope":"cluster","deployments":1,"count":1"#,
+            r#""log.event":"state","scope":"deployment","project":"shop","environment":"dev","generation":3,"revision":"abc","count":2"#,
             r#""log.event":"state","scope":"desired","worker":"w1","vms":"db,web","count":2"#,
         ];
         for body in cp {
@@ -721,7 +719,7 @@ mod tests {
         );
         assert_eq!(view["workers"][0]["healthy"], true);
         assert_eq!(view["workers"][0]["up_to_date"], false);
-        assert_eq!(view["cluster"]["generation"], 3);
+        assert_eq!(view["cluster"]["deployments"]["shop/dev"]["generation"], 3);
     }
 
     #[test]
@@ -774,7 +772,11 @@ mod tests {
         for (at, body) in [
             (
                 start,
-                r#""log.event":"state","scope":"cluster","generation":2,"commit":"abc","repo":"dev/shop","run":6,"count":1"#,
+                r#""log.event":"state","scope":"cluster","deployments":1,"count":1"#,
+            ),
+            (
+                start,
+                r#""log.event":"state","scope":"deployment","project":"shop","environment":"dev","generation":2,"revision":"abc","count":2"#,
             ),
             (
                 start,
@@ -798,8 +800,10 @@ mod tests {
             model.handle_line(1, &line(at, &vm), at);
         }
         let view = snapshot(&mut model, later + chrono::Duration::seconds(30));
-        assert_eq!(view["cluster"]["repo"], "dev/shop");
-        assert_eq!(view["cluster"]["run"], 6);
+        assert_eq!(
+            view["cluster"]["deployments"]["shop/dev"]["revision"],
+            "abc"
+        );
         let vms = &view["workers"][0]["vms"];
         // db: missing since it became desired; web: failed since the change.
         assert_eq!(vms[0]["key"], "db");

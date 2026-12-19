@@ -44,11 +44,11 @@
   when its version changed (deployment pipeline P2, P8). Unit and loopback
   RPC tests cover both sides; there is no cross-crate e2e test, and the VM
   lifecycle RPCs (`pause_vm`/`resume_vm`) have no tests.
-- **No deploy path while T09 and T13 are pending:** `publishState` and the
-  CI's deploy still store the desired state (explicit `id` + `targetWorker`,
-  blank ids and unknown targets fail loudly) and `getClusterStatus` shows it
-  as `pending`, but nothing delivers it to workers. VMs are created by hand
-  with `pcr-test worker create`.
+- **No deploy path while T09 and T13 are pending:** `publish(storePath)` and
+  the CI's deploy set a scope's Nix profile and the node's desired state
+  (schema 3 files; `getClusterStatus` shows the VMs as `pending`), but
+  nothing delivers it to workers. VMs are created by hand with
+  `pcr-test worker create`. No Nix builder writes schema 3 files until T11.
 - Worker inventory is deterministic + Nix-configured (the control plane's
   `workers` list) with dynamic liveness from heartbeats; both binaries fail
   fast on invalid config.

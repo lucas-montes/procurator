@@ -6,7 +6,6 @@
 <div class="panel">
     <h2>{{ service.name() }}</h2>
     <div class="stats">
-        <div class="stat"><div class="label">Kind</div><div class="value">{{ service.kind() }}</div></div>
         <div class="stat"><div class="label">Ports</div><div class="value mono">{% for (name, port) in service.ports() %}{{ name }}:{{ port }} {% endfor %}</div></div>
         {% if let Some(vm) = vm %}
         <div class="stat"><div class="label">Runs on</div><div class="value mono">{{ vm.id }} @ {{ vm.worker }}</div><div class="sub mono">{{ vm.ip }}, up {{ vm.uptime }}</div></div>

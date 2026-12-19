@@ -1,75 +1,79 @@
 # Control Plane Node State
 
-In-memory desired state behind the `Master` RPC surface: `NodeState` +
-channel loop in `control_plane/src/node.rs`, message types in
-`control_plane/src/dto.rs`, explicit placement in
-`control_plane/src/scheduler.rs`, the desired VMs per worker in
-`control_plane/src/store.rs` (`DesiredState`), inventory in
-`control_plane/src/registry.rs`, worker sessions in
-`control_plane/src/directory.rs`, file loading in `control_plane/src/config.rs`.
-Not yet wired: persistence (restart loses all generations), and delivery of
-the desired state to workers (the reconciler, T09).
+The state behind the `Master` RPC surface:
+- **Node:** `NodeState` + channel loop in `control_plane/src/node.rs`, message types in `control_plane/src/dto.rs`, inventory in `control_plane/src/registry.rs`, worker sessions in `control_plane/src/directory.rs`, VM keys in `control_plane/src/store.rs` (`VmKey`), file loading in `control_plane/src/config.rs`.
+- **Deployments:** `control_plane/src/deployments/`: publishing, Nix profiles per scope, cache roots, label index (below).
+- **Not yet wired:** delivery of the desired state to workers (the reconciler, T09); nothing deploys to workers until then.
 
-## Spec identity
+## Scopes and generations
 
-`Common.VmSpec` carries `id` + `targetWorker`. Publish maps each spec to
-`DesiredEntry{key, target, spec bytes}`: blank ids and unparseable targets
-fail loudly through the `Result` union, undeclared targets fail in Node.
-The store keeps the keys per worker, replaced wholesale per publish; the
-spec bytes are checked at publish and not stored (nothing reads them until
-T08 replaces publishing).
+A **scope** is a project and environment; one deployment file (schema 3, `../specs/deployment-schema.md`) replaces one scope.
+- **Where generations live:** a Nix profile per scope, `<profiles_dir>/<project>/<environment>` (`profiles.rs`, `nix-env --set/--switch-generation/--delete-generations`). Generation numbers are the profile's; links are `<environment>-<N>-link`.
+  - Default `profiles_dir`: `/var/lib/procurator-control-plane/profiles` (NixOS module), not `/nix/var/nix/profiles/procurator`: the service runs unprivileged with `ProtectSystem=strict`.
+- **In memory:** `NodeState.scopes` maps each scope to its current `Installed{generation, path, file}`. Desired VMs per worker are derived from those files (`desired_for`), never stored apart.
+- **Restart:** `Deployments::load` reads every profile's current generation and installs it, then rebuilds the label index. Nothing else is persisted for this.
+
+## Publish (`deployments/book.rs` `Deployments::publish`)
+
+Input: only a store path. Steps, in order; any failure leaves the scope as it was:
+1. **Realise** the path on the host (`nix.rs` `NixStore::realise`: `nix-store --realise --add-root <profiles_dir>/.roots/<name> --indirect`), with `extra-substituters` `<url>/<name>`, the cache's public key and netrc when `[deployments.cache]` is set. Files over 1 MiB are refused.
+2. **Parse** the `deployment::Model`.
+3. **Republishing the scope's current path** answers `changed = false` with the current generation.
+4. **Validate** in the node (`NodeEvent::Validate`): `deployment::Cluster::new` over every other scope's current file plus this one and the declared workers (unknown worker, repeated scope, the model's own rules).
+5. **Set** the profile to the path (new generation), **install** it in the node (`NodeEvent::Install`), **root** it in the cache (`cache_roots.rs`, `PUT …/roots/<hash>` with a `root` token; skipped without `token_file`).
+6. **Prune** to `retention` generations per scope: older profile generations are deleted, their host roots removed and cache roots unregistered.
+7. **Record** the generation in history (`Recorder::generation`) and log a `change` line.
+
+A file with `vms: []` empties the scope: no VMs, profile and history kept, so it can be rolled back.
+
+## Reads and rollback
+
+| `Master` call | Answer |
+|---|---|
+| `publish(storePath)` | `Published{project, environment, generation, changed}` |
+| `listGenerations(project, environment)` | each kept generation, oldest first: number, store path, revision, current, created at |
+| `getDeployment(project, environment, generation)` | that generation's file text |
+| `getDiff(project, environment, from, to)` | `Model::diff` lines between two kept generations |
+| `getPlan(storePath)` | the plan the file would give, against registrations and heartbeats (`NodeEvent::Preview`); publishes nothing |
+| `rollback(project, environment, generation)` | switches the profile and installs that file, as a publish does |
+| `getLabel(storePath)` | the scope, generation and revision that introduced a store path (`labels.rs`, rebuilt from kept generations) |
+
+Each answers `err` ("no [deployments] …") when the config has no `[deployments]`; content rejections answer through the `Result` union.
 
 ## RPC translation (`server.rs`)
 
-Thin delegation from `Master` handlers to the node channel
-(`NodeMessenger::request`).
+Thin delegation from `Master` handlers to the node channel (`NodeMessenger::request`) or to `Deployments` (shared as `Arc<tokio::sync::Mutex<_>>`: publishes and rollbacks run one at a time; the monolith's `Publisher` holds the same one).
 
 | Method | Wire → Node | Reply mapping |
 |---|---|---|
-| `publishState` | commit/generation/intentHash + specs (id/target validated) | `Published` → `ok`; `NodeError` → `err` text |
 | `register` | registration + the worker's capability (see "Worker sessions") | `Reported` → `ok`; `NodeError` → `err` |
 | `heartbeat` | VMs by id and state, plus what is pulled back (see "Worker sessions") | `Reported` → `ok`; blank VM id or `NodeError` → `err` |
-| `getClusterStatus` | — | snapshot → generation/commit/percent, worker rows, VM rows |
+| `getClusterStatus` | — | convergence percent, worker rows, VM rows, one `DeploymentStatus` per scope (project, environment, generation, revision, store path, VM count) |
 | `getWorker` | validated id → node lookup → the worker's session | unknown/not connected → Cap'n Proto failure |
 
-Content rejections answer through the `Result` union; only broken framing
-or a lost node channel becomes a `Promise` failure.
+Only broken framing or a lost node channel becomes a `Promise` failure.
 
 ## Event → reply
 
 | Event | Reply | Notes |
 |---|---|---|
-| `PublishState{commit, generation, intent_hash, entries}` | `Published(generation)` or `NodeError` | Full desired-state replace per generation |
-| `Deploy{commit, intent_hash, entries}` | `Published(generation)` or `NodeError` | In-process publisher (`control_plane::Publisher`, used by the CI in the monolith): the node picks active + 1; an intent equal to the active one returns the active generation unchanged |
+| `Validate{file}` | `Valid(file)` or `NodeError::Invalid` | Hands the file back, so it is not copied |
+| `Install(Installed)` | `Installed` | Replaces the scope's current file; logs the change and the state lines |
+| `Preview{file}` | `Plan(text)` or `NodeError::Invalid` | `Cluster::plan` with an empty ledger (the ledger is T09) |
 | `Register{worker_id, registration}` | `Reported` or `UnknownWorker` | Keeps the registration bytes |
 | `Heartbeat{worker_id, heartbeat, report}` | `Reported` or `UnknownWorker` | Keeps the heartbeat bytes, merges the report (liveness, convergence), records it in history |
 | `GetClusterStatus` | `Cluster(ClusterSnapshot)` | Read-only snapshot |
 | `GetWorker{worker_id}` | `Worker(Option<View>)` | `None` when undeclared |
+| `Redeclare{workers}` | `Declared` | Config reload |
 
-Every loop iteration replies exactly once (`NodeMessenger::request`).
-Transport failures (`Send`, `ReplyClosed`) are distinct from node
-rejections (`NodeError`).
-
-## Validation rules (`NodeState::publish`)
-
-- Blank commit → `EmptyCommit`; nothing stored.
-- `generation <= active` → `StaleGeneration{proposed, active}`; nothing stored.
-- Entry target outside declared inventory → `Schedule(UnknownWorker)`; nothing stored.
-
-## Explicit placement (`explicit_map`)
-
-Pure `desired × declared inventory → per-worker slices`. v1 pins every VM
-to a target worker; no bin-packing, labels, or resource fit. Unknown targets
-rejected (typos never silently drop VMs). Keys sorted per worker.
+Every loop iteration replies exactly once.
 
 ## Convergence (`ClusterSnapshot`)
 
-- Per worker `up_to_date`: a generation is active and the heartbeat's
-  running keys equal the desired keys (order-insensitive).
-- `convergence_percent`: up-to-date / declared workers, 0–100; 100 with no
-  declared workers (vacuous). `is_converged` matches.
-- Each heartbeat becomes an `ObservedReport{worker_id, running: [VmKey],
-  healthy, vms: [VmSample], host}`; `healthy` means "sent a heartbeat".
+- Per worker `up_to_date`: the heartbeat's running keys equal the desired keys (order-insensitive).
+- `convergence_percent`: up-to-date / declared workers, 0–100; 100 with no declared workers (vacuous).
+- Each heartbeat becomes an `ObservedReport{worker_id, running: [VmKey], healthy, vms: [VmSample], host}`; `healthy` means "sent a heartbeat".
+- VM keys are `<id>.<environment>.<project>` (`deployment::VmId`).
 
 ## Inventory seeding
 
@@ -96,9 +100,8 @@ and restarts it.
 `control_plane::start(&Config)` binds `addr`, then runs the node and the
 Cap'n Proto server on a `control-plane` thread (current-thread runtime +
 `LocalSet`, since capabilities are `!Send`) until the process exits, and
-returns a `Publisher`. `DesiredVm::new(id, worker, &VmImage)` encodes the
-same `VmSpec(ch.VmConfig)` bytes `publishState` stores (one raw disk,
-console and serial `Off`; the worker fills disk copy, serial, network).
+returns a `Publisher` whose `publish(path)` runs `Deployments::publish`.
+With `[deployments]` set, the deployments are loaded once the node runs.
 `Config::read` loads the TOML config without exiting the process.
 
 ## See also
@@ -110,20 +113,20 @@ console and serial `Off`; the worker fills disk copy, serial, network).
 ## Reads and metric history
 
 - **Reads go through `Master`** (no HTTP API; `../decisions/control-plane-reads-capnp.md`):
-  - `getClusterStatus`: the generation, commit, intent, the repo and run that deployed it (`ClusterSnapshot::origin`), each worker (heartbeat seen, up to date, host memory, load, CPUs) and every VM a worker should run (`pending` until reported) or reports (`desired = false`), with status, IP, uptime and counters. Written by `server.rs` `write_cluster`.
-  - History, from the metrics store (`Server::with_history`); each answers `err` when `[metrics]` is unset: `getGenerations(limit)`, `getEvents(since, limit)`, `getWorkerSeries(workerId, since)`, `getVmSeries(workerId, vmId, since)`. Wire types in `commands/schema/history.capnp`; the store's row types write themselves (`write`).
-  - Readers: repohub's client (`repohub/src/adapters/control_plane/`).
+  - `getClusterStatus`: each scope's current generation, each worker (heartbeat seen, up to date, host memory, load, CPUs) and every VM a worker should run (`pending` until reported) or reports (`desired = false`), with status, IP, uptime and counters. Written by `server.rs` `write_cluster`.
+  - History, from the metrics store (`Server::with_history`); each answers `err` when `[metrics]` is unset: `getGenerations(limit)` (scope, revision, file path; newest first), `getEvents(since, limit)`, `getWorkerSeries(workerId, since)`, `getVmSeries(workerId, vmId, since)`. Wire types in `commands/schema/history.capnp`; the store's row types write themselves (`write`).
+  - Readers: repohub's client (`repohub/src/adapters/cluster/`), devtools `cp`.
 - **Metrics module** (`src/metrics/`, its own SQLite file, extractable into a service later at the user's request):
   - **Config:** `[metrics] database` plus `[[metrics.retention]] resolution_secs, keep_secs` tiers.
   - **Recorder:** `Recorder::spawn(store)` gives the node a channel, so it never waits on disk.
-  - **Tables:** `samples` per tier and bucket (last heartbeat wins), `generations` (with repo and run), `events`.
+  - **Tables:** `samples` per tier and bucket (last heartbeat wins), `published` (scope, generation, revision, path), `events`.
   - **Pruning:** every 5 minutes, per tier.
   - **Reads:** the finest tier covering the range.
 - **Node:**
   - `Node::with_recorder` records each new generation and each heartbeat.
   - Events from VM status changes between heartbeats: `worker_seen`, `vm_started`, `vm_failed`, `vm_recovered`, `vm_gone`. Health transitions: `health_failing` (detail `<service>: <output>`), `health_recovered`.
 - **Guest data:** `VmSample` carries health (`HealthSample`) and proxy counters (`EndpointSample`); `getClusterStatus` returns both per VM; the store keeps request totals per VM in `requests` (per tier), read by `getRequestSeries`.
-- **State line:** `cluster` carries `repo` and `run` of the deploying CI run (the console's VM origin).
+- **State lines:** `cluster` carries the scope count; one `deployment` line per scope (project, environment, generation, revision, path, VM count), read by the console.
 - **Wiring:** `embedded::start` and the standalone `main` both open the store, spawn the recorder and give the store to the server. NixOS: `services.procurator.control-plane.metrics.*`.
 
 ## Worker sessions

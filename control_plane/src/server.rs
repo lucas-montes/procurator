@@ -14,7 +14,7 @@
 //! (`directory`) for as long as its connection lives; `getWorker` answers
 //! with it. `heartbeat` keeps the worker's runtime status in the node.
 
-use std::{net::SocketAddr, rc::Rc};
+use std::{net::SocketAddr, rc::Rc, sync::Arc};
 
 use capnp::message::ReaderOptions;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
@@ -23,6 +23,7 @@ use tracing::{debug, info, instrument, warn};
 
 use crate::metrics::{EndpointSample, HealthSample, HostSample, Store, VmSample};
 use crate::{
+    deployments::{DeployError, Deployments, Published},
     directory::{Connection, Inventory, Sessions},
     dto::{
         ClusterSnapshot, NodeEvent, NodeMessenger, NodeReply, ObservedReport, RequestError,
@@ -30,7 +31,7 @@ use crate::{
     },
     msglog::{Endpoint, Msg},
     registry::WorkerId,
-    store::{DesiredEntry, Generation, StoreError, VmKey},
+    store::{StoreError, VmKey},
 };
 
 pub struct Server<T> {
@@ -39,6 +40,10 @@ pub struct Server<T> {
     directory: Rc<Sessions>,
     /// The metrics module's history; none when the config keeps none.
     history: Option<Store>,
+    /// Every scope's generations; none when the config has no
+    /// `[deployments]`. Why a mutex: publishes and rollbacks change
+    /// profiles one at a time, and the monolith's publisher shares it.
+    deployments: Option<Arc<tokio::sync::Mutex<Deployments>>>,
     /// Remote address of the connection this bootstrap capability serves,
     /// used as `client:<addr>` in message lines.
     peer: Option<SocketAddr>,
@@ -55,6 +60,7 @@ impl<T> Clone for Server<T> {
             messenger: self.messenger.clone(),
             directory: Rc::clone(&self.directory),
             history: self.history.clone(),
+            deployments: self.deployments.clone(),
             peer: self.peer,
             connection: self.connection,
             _phantom: std::marker::PhantomData,
@@ -68,6 +74,7 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
             messenger: messenger.into(),
             directory: Rc::new(Sessions::default()),
             history: None,
+            deployments: None,
             peer: None,
             connection: None,
             _phantom: std::marker::PhantomData,
@@ -78,6 +85,16 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
     #[must_use]
     pub fn with_history(mut self, store: Option<Store>) -> Self {
         self.history = store;
+        self
+    }
+
+    /// Publishes and reads generations through `deployments`.
+    #[must_use]
+    pub fn with_deployments(
+        mut self,
+        deployments: Option<Arc<tokio::sync::Mutex<Deployments>>>,
+    ) -> Self {
+        self.deployments = deployments;
         self
     }
 
@@ -157,13 +174,17 @@ fn write_cluster(
     snapshot: &ClusterSnapshot,
     mut out: commands::common_capnp::cluster_status::Builder<'_>,
 ) {
-    out.set_active_generation(snapshot.generation().map_or(0, Generation::value));
-    out.set_active_commit(snapshot.commit());
-    out.set_active_intent(snapshot.intent_hash());
     out.set_convergence_percent(snapshot.convergence_percent());
-    if let Some((repo, run)) = snapshot.origin() {
-        out.set_repo(repo);
-        out.set_run(run);
+    let deployments = snapshot.deployments();
+    let mut list = out.reborrow().init_deployments(count(deployments.len()));
+    for (index, view) in (0..).zip(deployments) {
+        let mut row = list.reborrow().get(index);
+        row.set_project(view.project());
+        row.set_environment(view.environment());
+        row.set_generation(view.generation());
+        row.set_revision(view.revision());
+        row.set_store_path(view.path());
+        row.set_vms(view.vms());
     }
     let views = snapshot.workers();
     let rows: usize = views.iter().map(vm_rows).sum();
@@ -459,15 +480,37 @@ const NO_HISTORY: &str = "no [metrics] in the control plane config: no history i
 /// Most rows one history call answers.
 const MAX_ROWS: u32 = 1000;
 
-/// Serializes one borrowed spec into owned bytes for Node retention.
-fn serialize_spec<T: capnp::traits::Owned>(
-    spec: commands::common_capnp::vm_spec::Reader<'_, T>,
-) -> Result<Vec<u8>, capnp::Error> {
-    let mut message = capnp::message::Builder::new_default();
-    message.set_root(spec)?;
-    let mut bytes = Vec::new();
-    capnp::serialize::write_message(&mut bytes, &message)?;
-    Ok(bytes)
+/// The answer when the config has no `[deployments]`.
+const NO_DEPLOYMENTS: &str =
+    "no [deployments] in the control plane config: publishing and generations are off";
+
+/// Writes what a publish or rollback made current into `result`.
+fn write_published(
+    published: Result<Published, DeployError>,
+    mut result: commands::common_capnp::result::Builder<
+        '_,
+        commands::master_capnp::published::Owned,
+        capnp::text::Owned,
+    >,
+    msg: &mut Msg,
+) -> Result<(), capnp::Error> {
+    match published {
+        Ok(published) => {
+            msg.set_generation(published.generation());
+            msg.ok();
+            let mut out = result.init_ok();
+            out.set_project(published.project());
+            out.set_environment(published.environment());
+            out.set_generation(published.generation());
+            out.set_changed(published.changed());
+        }
+        Err(error) => {
+            warn!(%error, "publish refused");
+            msg.rejected(&error);
+            result.set_err(error.to_string().as_str())?;
+        }
+    }
+    Ok(())
 }
 
 /// Serializes one borrowed struct into owned bytes for Node retention.
@@ -511,93 +554,202 @@ async fn reported(
 }
 
 impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T> for Server<T> {
-    fn publish_state(
+    fn publish(
         &mut self,
-        params: commands::master_capnp::master::PublishStateParams<T>,
-        mut results: commands::master_capnp::master::PublishStateResults<T>,
+        params: commands::master_capnp::master::PublishParams<T>,
+        mut results: commands::master_capnp::master::PublishResults<T>,
     ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
-        let messenger = self.messenger.clone();
-        let mut msg = Msg::start("publish", "publishState", self.caller(), Endpoint::Myself);
+        let deployments = self.deployments.clone();
+        let mut msg = Msg::start("publish", "publish", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let path = params.get()?.get_store_path()?.to_str()?;
+            info!(path, "Publish request");
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                msg.rejected(NO_DEPLOYMENTS);
+                return Ok(());
+            };
+            let published = deployments.lock().await.publish(path).await;
+            write_published(published, result, &mut msg)
+        })
+    }
+
+    fn rollback(
+        &mut self,
+        params: commands::master_capnp::master::RollbackParams<T>,
+        mut results: commands::master_capnp::master::RollbackResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let deployments = self.deployments.clone();
+        let mut msg = Msg::start("publish", "rollback", self.caller(), Endpoint::Myself);
         ::capnp::capability::Promise::from_future(async move {
             let params = params.get()?;
-            let commit = read_text(params.get_commit()?)?;
-            let generation = Generation::new(params.get_generation());
-            let intent_hash = read_text(params.get_intent_hash()?)?;
-            let wire_specs = params.get_vm_specs()?;
-            msg.set_generation(generation.value());
-            msg.set_count(usize::try_from(wire_specs.len()).unwrap_or(usize::MAX));
-
-            info!(
-                generation = generation.value(),
-                ?commit,
-                ?intent_hash,
-                specs = wire_specs.len(),
-                "Publish request"
-            );
-
-            // Specs carry explicit identity (id) and placement (targetWorker);
-            // blank ids and unparseable targets fail loudly through the
-            // Result union, and undeclared targets fail in Node. Payloads are
-            // retained opaquely for getAssignment rebuilds (plan T09).
-            let mut entries = Vec::new();
-            for spec in wire_specs {
-                let raw_id = read_text(spec.get_id()?)?;
-                let key = match VmKey::new(raw_id) {
-                    Ok(key) => key,
-                    Err(err) => {
-                        results
-                            .get()
-                            .get_result()?
-                            .set_err(format!("{err}").as_str())?;
-                        msg.rejected(&err);
-                        return Ok(());
-                    }
-                };
-                let raw_target = read_text(spec.get_target_worker()?)?;
-                let target = match WorkerId::new(raw_target) {
-                    Ok(target) => target,
-                    Err(err) => {
-                        results
-                            .get()
-                            .get_result()?
-                            .set_err(format!("{err}").as_str())?;
-                        msg.rejected(&err);
-                        return Ok(());
-                    }
-                };
-                let bytes = serialize_spec(spec)
-                    .map_err(|err| capnp::Error::failed(format!("serialize spec {key}: {err}")))?;
-                entries.push(DesiredEntry::new(key, target).with_spec(bytes));
-            }
-
-            let reply = messenger
-                .request(NodeEvent::PublishState {
-                    commit,
-                    generation,
-                    intent_hash,
-                    entries,
-                })
+            let project = params.get_project()?.to_str()?;
+            let environment = params.get_environment()?.to_str()?;
+            let generation = params.get_generation();
+            info!(project, environment, generation, "Rollback request");
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                msg.rejected(NO_DEPLOYMENTS);
+                return Ok(());
+            };
+            let published = deployments
+                .lock()
                 .await
-                .map_err(transport_error)?;
-            match reply {
-                Err(node_err) => {
-                    results
-                        .get()
-                        .get_result()?
-                        .set_err(format!("{node_err}").as_str())?;
-                    msg.rejected(&node_err);
-                    return Ok(());
+                .rollback(project, environment, generation)
+                .await;
+            write_published(published, result, &mut msg)
+        })
+    }
+
+    fn list_generations(
+        &mut self,
+        params: commands::master_capnp::master::ListGenerationsParams<T>,
+        mut results: commands::master_capnp::master::ListGenerationsResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let deployments = self.deployments.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let project = params.get_project()?.to_str()?;
+            let environment = params.get_environment()?.to_str()?;
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                return Ok(());
+            };
+            let generations = deployments
+                .lock()
+                .await
+                .generations(project, environment)
+                .await;
+            match generations {
+                Ok(generations) => {
+                    let mut list = result.initn_ok(count(generations.len()));
+                    for (index, info) in (0..).zip(&generations) {
+                        let mut out = list.reborrow().get(index);
+                        out.set_number(info.link().number());
+                        out.set_store_path(info.link().path());
+                        out.set_revision(info.revision());
+                        out.set_current(info.current());
+                        out.set_created_at(info.link().created_at());
+                    }
                 }
-                Ok(NodeReply::Published(active)) => {
-                    debug!(generation = active.value(), "Publish stored");
-                    msg.ok();
-                    let _ = results.get().get_result()?.init_ok();
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_deployment(
+        &mut self,
+        params: commands::master_capnp::master::GetDeploymentParams<T>,
+        mut results: commands::master_capnp::master::GetDeploymentResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let deployments = self.deployments.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let project = params.get_project()?.to_str()?;
+            let environment = params.get_environment()?.to_str()?;
+            let generation = params.get_generation();
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                return Ok(());
+            };
+            let file = deployments
+                .lock()
+                .await
+                .file(project, environment, generation)
+                .await;
+            match file {
+                Ok(file) => {
+                    let mut out = result.init_ok();
+                    out.set_generation(file.link().number());
+                    out.set_store_path(file.link().path());
+                    out.set_revision(file.revision());
+                    out.set_file(file.file());
                 }
-                Ok(unexpected) => {
-                    return Err(capnp::Error::failed(format!(
-                        "node returned unexpected reply for publishState: {unexpected:?}"
-                    )));
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_diff(
+        &mut self,
+        params: commands::master_capnp::master::GetDiffParams<T>,
+        mut results: commands::master_capnp::master::GetDiffResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let deployments = self.deployments.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let project = params.get_project()?.to_str()?;
+            let environment = params.get_environment()?.to_str()?;
+            let (from, to) = (params.get_from(), params.get_to());
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                return Ok(());
+            };
+            let diff = deployments
+                .lock()
+                .await
+                .diff(project, environment, from, to)
+                .await;
+            match diff {
+                Ok(text) => result.set_ok(text.as_str())?,
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_plan(
+        &mut self,
+        params: commands::master_capnp::master::GetPlanParams<T>,
+        mut results: commands::master_capnp::master::GetPlanResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let deployments = self.deployments.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let path = params.get()?.get_store_path()?.to_str()?;
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                return Ok(());
+            };
+            let plan = deployments.lock().await.plan(path).await;
+            match plan {
+                Ok(text) => result.set_ok(text.as_str())?,
+                Err(error) => result.set_err(error.to_string().as_str())?,
+            }
+            Ok(())
+        })
+    }
+
+    fn get_label(
+        &mut self,
+        params: commands::master_capnp::master::GetLabelParams<T>,
+        mut results: commands::master_capnp::master::GetLabelResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let deployments = self.deployments.clone();
+        ::capnp::capability::Promise::from_future(async move {
+            let path = params.get()?.get_store_path()?.to_str()?;
+            let mut result = results.get().init_result();
+            let Some(deployments) = deployments else {
+                result.set_err(NO_DEPLOYMENTS)?;
+                return Ok(());
+            };
+            let deployments = deployments.lock().await;
+            match deployments.label(path) {
+                Some(label) => {
+                    let mut out = result.init_ok();
+                    out.set_project(label.project());
+                    out.set_environment(label.environment());
+                    out.set_generation(label.generation());
+                    out.set_revision(label.revision());
                 }
+                None => result.set_err(format!("no kept generation names {path}").as_str())?,
             }
             Ok(())
         })
@@ -635,7 +787,6 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
                 }
             };
 
-            msg.set_generation(snapshot.generation().map_or(0, Generation::value));
             msg.set_count(snapshot.workers().len());
             msg.ok();
             write_cluster(&snapshot, results.get().init_status());
@@ -1008,79 +1159,6 @@ mod tests {
         }
     }
 
-    async fn publish_ch(
-        client: &master::Client<vm_config::Owned>,
-        commit: &str,
-        generation: u64,
-        specs: &[(&str, &str, &str)],
-    ) -> Result<(), String> {
-        let mut request = client.publish_state_request();
-        {
-            let mut params = request.get();
-            params.set_commit(commit);
-            params.set_generation(generation);
-            params.set_intent_hash("intent");
-            let count = u32::try_from(specs.len()).unwrap_or(u32::MAX);
-            let mut wire = params.reborrow().init_vm_specs(count);
-            for (index, (id, target, kernel)) in specs.iter().enumerate() {
-                let index = u32::try_from(index).unwrap_or(u32::MAX);
-                let mut slot = wire.reborrow().get(index);
-                slot.set_id(id);
-                slot.set_target_worker(target);
-                let mut payload = slot.reborrow().init_spec();
-                {
-                    let mut payload_config = payload.reborrow().init_payload();
-                    payload_config.set_kernel(kernel);
-                    payload_config.set_cmdline("console=ttyS0");
-                    payload_config.set_initramfs("initrd");
-                }
-                {
-                    let mut cpus = payload.reborrow().init_cpus();
-                    cpus.set_boot_vcpus(2);
-                    cpus.set_max_vcpus(2);
-                }
-                {
-                    let mut memory = payload.reborrow().init_memory();
-                    memory.set_size(1024);
-                }
-            }
-        }
-        let response = request.send().promise.await.map_err(rpc_text)?;
-        decode_empty(
-            response
-                .get()
-                .map_err(rpc_text)?
-                .get_result()
-                .map_err(rpc_text)?,
-        )
-    }
-
-    /// Each VM of the cluster status as (id, worker, status).
-    async fn cluster_vms<T>(client: &master::Client<T>) -> Vec<(String, String, String)>
-    where
-        T: capnp::traits::Owned + Unpin + 'static,
-    {
-        let response = client
-            .get_cluster_status_request()
-            .send()
-            .promise
-            .await
-            .expect("status rpc");
-        let status = response.get().unwrap().get_status().unwrap();
-        status
-            .get_vms()
-            .unwrap()
-            .iter()
-            .map(|vm| {
-                (
-                    vm.get_id().unwrap().to_string().unwrap(),
-                    vm.get_worker_id().unwrap().to_string().unwrap(),
-                    vm.get_status().unwrap().to_string().unwrap(),
-                )
-            })
-            .collect()
-    }
-
     /// A heartbeat from `worker` running `ids`, unlabelled.
     async fn beat<T>(client: &master::Client<T>, worker: &str, ids: &[&str]) -> Result<(), String>
     where
@@ -1119,48 +1197,32 @@ mod tests {
                 .await;
                 let client: master::Client<vm_config::Owned> = connect_master(addr).await;
 
-                // Publish two specs for explicit workers.
-                publish_ch(
-                    &client,
-                    "abc",
-                    1,
-                    &[("vm-a", "w1", "vmlinux-a"), ("vm-b", "w2", "vmlinux-b")],
-                )
-                .await
-                .expect("publish");
-
-                // Blank ids fail loudly instead of poisoning keys.
-                let err = publish_ch(&client, "abc", 2, &[("", "w1", "vmlinux-x")])
-                    .await
-                    .expect_err("blank id must fail");
-                assert!(err.contains("must not be empty"), "unexpected error: {err}");
-
-                // Unknown targets fail loudly instead of dropping VMs.
-                let err = publish_ch(&client, "abc", 2, &[("vm-z", "ghost", "vmlinux-x")])
-                    .await
-                    .expect_err("unknown target must fail");
-                assert!(err.contains("undeclared worker"), "unexpected error: {err}");
-
-                // Each VM is wanted on its target, pending until reported.
-                let pending = |id: &str, worker: &str| {
-                    (id.to_string(), worker.to_string(), "pending".to_string())
-                };
-                assert_eq!(
-                    cluster_vms(&client).await,
-                    vec![pending("vm-a", "w1"), pending("vm-b", "w2")]
-                );
-
-                // Republishing replaces wholesale: vm-a moves to w2.
-                publish_ch(&client, "def", 2, &[("vm-a", "w2", "vmlinux-a")])
-                    .await
-                    .expect("republish");
-                assert_eq!(cluster_vms(&client).await, vec![pending("vm-a", "w2")]);
-
-                // Stale generations are rejected; the active one stands.
-                let err = publish_ch(&client, "abc", 1, &[])
-                    .await
-                    .expect_err("stale publish must fail");
-                assert!(err.contains("stale"), "unexpected error: {err}");
+                // No [deployments]: publishing answers err, not a failure.
+                let mut request = client.publish_request();
+                request
+                    .get()
+                    .set_store_path("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-d.json");
+                let response = request.send().promise.await.expect("publish rpc");
+                match response
+                    .get()
+                    .unwrap()
+                    .get_result()
+                    .unwrap()
+                    .which()
+                    .unwrap()
+                {
+                    commands::common_capnp::result::Which::Err(message) => assert!(
+                        message
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .contains("no [deployments]"),
+                        "unexpected message"
+                    ),
+                    commands::common_capnp::result::Which::Ok(_) => {
+                        panic!("publish without deployments must answer err")
+                    }
+                }
 
                 beat(&client, "w2", &["vm-a"]).await.expect("heartbeat");
 
@@ -1184,18 +1246,7 @@ mod tests {
                     .get_status()
                     .map_err(rpc_text)
                     .expect("status body");
-                assert_eq!(status.get_active_generation(), 2);
-                assert_eq!(
-                    status
-                        .get_active_commit()
-                        .map_err(rpc_text)
-                        .expect("commit")
-                        .to_str()
-                        .map_err(rpc_text)
-                        .expect("commit text"),
-                    "def"
-                );
-                assert_eq!(status.get_convergence_percent(), 50);
+                assert_eq!(status.get_deployments().expect("deployments").len(), 0);
                 assert_eq!(
                     status
                         .get_workers()
@@ -1204,15 +1255,14 @@ mod tests {
                         .len(),
                     2
                 );
-                // vm-a is wanted on w2 and reported there, without counters.
+                // vm-a is reported on w2 without being desired anywhere.
                 let vms = status.get_vms().map_err(rpc_text).expect("vms");
                 assert_eq!(vms.len(), 1);
                 let vm = vms.get(0);
                 assert_eq!(vm.get_id().unwrap().to_str().unwrap(), "vm-a");
                 assert_eq!(vm.get_worker_id().unwrap().to_str().unwrap(), "w2");
                 assert_eq!(vm.get_status().unwrap().to_str().unwrap(), "running");
-                assert!(vm.get_desired());
-                assert!(!vm.get_drifted());
+                assert!(!vm.get_desired());
 
                 // No [metrics]: history calls answer err, not a failure.
                 let mut request = client.get_events_request();

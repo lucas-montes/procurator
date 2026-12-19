@@ -7,7 +7,7 @@ use axum::Router;
 use repohub::application::delivery::{CacheReads, CiReads, ReadError, Viewer};
 use repohub::domain::{
     CachePoint, CheckView, DeploymentView, InsightsConfig, PushView, RunDetail, RunSummary,
-    ServiceDecl, Visibility,
+    Visibility,
 };
 use repohub::{AccessService, Config, Database, DeliveryState};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -35,29 +35,12 @@ fn deployment() -> DeploymentView {
         3,
         7,
         String::from("delivered"),
-        String::from("/nix/store/r-release.json"),
-        vec![(String::from("all"), String::from("worker-2"))],
+        String::from("/nix/store/r-deployment.json"),
     )
-    .with_release(
+    .with_scope(
         String::from("shop"),
         String::from("prod"),
-        vec![
-            ServiceDecl::new(
-                String::from("api"),
-                Some(String::from("all")),
-                String::from("app"),
-                vec![(String::from("http"), 20000)],
-                true,
-            ),
-            ServiceDecl::new(
-                String::from("db"),
-                Some(String::from("all")),
-                String::from("ready-made"),
-                vec![(String::from("postgres"), 5432)],
-                true,
-            ),
-        ],
-        vec![(String::from("api"), String::from("db"))],
+        String::from("0123456789abcdef0123456789abcdef01234567"),
     )
 }
 
@@ -173,10 +156,12 @@ async fn every_page_renders_and_private_repos_stay_hidden() {
     for (path, expected) in [
         ("/dev/demo/shop/-/runs", "0123456789ab"),
         ("/dev/demo/shop/-/runs/7", "/nix/store/o-api"),
-        ("/dev/demo/shop/-/deployments", "postgres:5432"),
-        ("/dev/demo/shop/-/services/api", "Health check"),
+        (
+            "/dev/demo/shop/-/deployments",
+            "/nix/store/r-deployment.json",
+        ),
         ("/dev/demo/shop/-/cache", "90%"),
-        ("/dev/demo/-/map", "all @ worker-2"),
+        ("/dev/demo/-/map", "is not current on the control plane"),
         ("/dev/demo/-/insights", "Change failure rate"),
         ("/assets/charts.js", "uPlot"),
         (
@@ -193,5 +178,8 @@ async fn every_page_renders_and_private_repos_stay_hidden() {
     assert!(hidden.starts_with("HTTP/1.1 404"), "{hidden}");
     let missing = get(addr, "/dev/demo/shop/-/runs/8").await;
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    // Services come from the control plane's current files; none here.
+    let service = get(addr, "/dev/demo/shop/-/services/api").await;
+    assert!(service.starts_with("HTTP/1.1 404"), "{service}");
     let _ = std::fs::remove_file(file);
 }

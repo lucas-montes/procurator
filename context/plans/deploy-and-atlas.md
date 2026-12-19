@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T07 done. Next: T08. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T08 done. Next: T09. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -168,7 +168,23 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - retention prunes the profile and the roots;
   - the rejection tests are kept.
 - **Verify:** `cargo test -p control_plane -p ci_service -p repohub` and the root crate, a Cap'n Proto round trip for each read, `nix build .#ci_service`, and `context/control-plane/node-state.md` updated.
-- Status: todo
+- Status: done (2026-12-19).
+  - **Built as planned, with these changes:**
+    - **Profiles** default to `/var/lib/procurator-control-plane/profiles/<project>/<environment>` (NixOS module), not `/nix/var/nix/profiles/procurator`: the service is unprivileged under `ProtectSystem=strict`. The module adds Nix to the unit's `PATH` and trusts `[deployments.cache]` as a substituter.
+    - **Empty file:** `vms: []` empties the scope (no VMs) and keeps its profile, so it can be rolled back.
+    - **History schema:** `GenerationRecord` fields are now `scope`, `revision`, `path`; generations no longer record a CI run. Repohub matches a generation to the CI record of the same scope and revision.
+    - **Repohub:** services come from each scope's current file on the control plane (`getDeployment`); the service map has no arrows (files declare no dependencies); without a control plane the service page answers 404.
+    - **Console:** reads the new `deployment` state lines; its `repohub_url` knob is removed (generations carry no repo or run to link).
+    - **Removed:** `publishState`, `scheduler.rs` (`explicit_map`), the CI's format 1 and 2 code, `DesiredVm`/`VmImage`, the old encoder test in `worker/src/ch/dtos.rs`.
+  - **Evidence:**
+    - `cargo clippy --workspace --all-targets --all-features -D warnings` clean; `cargo test --workspace --all-features` passes (control_plane 22, ci_service 100, repohub 18+2+1, deployment 44, console 13, worker 71, root crate 1, others unchanged); `nix build .#ci_service .#control_plane .#repohub .#console .#devtools .#worker` builds.
+    - Manual run (debug `control_plane` with `[deployments]`, retention 2; files added with `nix-store --add`; `pcr-test cp publish` through a `file://` cache):
+      - shop/dev then blog/prod: both current; republishing shop/dev answers "already this file";
+      - shop/dev generations 2 and 3: `dev-1-link` and generation 1's host root pruned; `cp generations` lists all four records;
+      - a file naming an undeclared worker: refused ("worker ghost is not in the inventory");
+      - restart: both scopes back at their generations from the profiles;
+      - the empty shop/dev file: generation 4 with 0 VMs; only blog/prod's VM stays desired.
+  - **Not verified:** `listGenerations`, `getDeployment` (only through repohub's refused call), `getDiff`, `getPlan`, `rollback`, `getLabel` and cache-root registration were not exercised at runtime, and no round-trip test was added for each read (tests need the user's go-ahead). T15 gives devtools these commands; check them there against a running control plane.
 
 ### T09: Control plane reconciler
 - **Boundaries:**
@@ -299,6 +315,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 
   `devtools/examples/spec.json` and `devtools/src/spec.rs` are deleted. `devtools/README.md` is updated and links to `examples/python-server`.
 - **Done:** only schema 3 is accepted, and every command works against the dev cluster.
+  - **From T08, checked here:** against a running control plane, `listGenerations`, `getDeployment`, `getDiff` (any two of three generations), `getPlan`, `rollback` (restores the earlier file), `getLabel`, and cache roots registered and pruned with retention.
 - **Verify:** `cargo test -p devtools`, `cargo clippy -p devtools`.
 - Status: todo
 

@@ -83,7 +83,8 @@ Quick navigation for AI sessions working on Procurator.
   - `opencode/` - opencode VM for the worker and its proxy
   - `multi-repo/` - backend and frontend flakes (draft)
 - `src/` (root `procurator` crate) - the monolith: `main.rs` starts `ci_service::runtime`, repohub, the cache and optionally the control plane (`control_plane::start`) in one process; `config.rs` names their config files; `deploy.rs` (`ControlPlaneDeploy`: CI deploys published in process, with ingress routes; `Deploys`: in process or HTTP); `delivery.rs` (repohub's in-process CI and cache adapters)
-- `control_plane/src/embedded.rs` - `start` (node + Cap'n Proto server on their own thread), `Publisher`, `DesiredVm`/`VmImage` (VM spec encoding)
+- `control_plane/src/embedded.rs` - `start` (node + Cap'n Proto server on their own thread), `Publisher` (publish by store path)
+- `control_plane/src/deployments/` - publish by store path: `book.rs` (`Deployments`: publish, rollback, retention, reads), `profiles.rs` (a Nix profile per scope), `nix.rs` (realise, roots), `cache_roots.rs` (cache GC roots), `labels.rs` (store path → generation), `config.rs` (`[deployments]`)
 - `control_plane/src/directory.rs` - `Sessions`: each registered worker's `Worker` capability, kept per connection (schema 3); `worker/src/session.rs` - the worker's `register` and `heartbeat` calls
 
 ### Design system (`ui/`)

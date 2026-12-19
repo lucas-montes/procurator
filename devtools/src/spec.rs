@@ -47,11 +47,6 @@ impl Image {
             cmdline,
         })
     }
-
-    /// The store paths the image names, for `nix copy`.
-    pub fn store_paths(&self) -> [&str; 3] {
-        [&self.kernel, &self.initramfs, &self.disk]
-    }
 }
 
 /// Resolves a symlink in the image directory to its store path.
@@ -180,7 +175,7 @@ mod tests {
     fn loads_an_image_directory_and_trims_the_cmdline() {
         let dir = image_dir("root=/dev/vda init=/nix/store/x/init\n");
         let image = Image::load(dir.path()).expect("image must load");
-        let [kernel, initrd, disk] = image.store_paths();
+        let [kernel, initrd, disk] = [&image.kernel, &image.initramfs, &image.disk];
         assert!(kernel.ends_with("kernel.target"));
         assert!(initrd.ends_with("initrd.target"));
         assert!(disk.ends_with("rootfs.img.target"));

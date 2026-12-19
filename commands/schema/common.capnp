@@ -97,15 +97,22 @@ struct Resources {
 }
 
 struct ClusterStatus {
-  activeGeneration @0 :UInt64;
-  activeCommit @1 :Text;
-  convergencePercent @2 :UInt32;    # % of desired state realized
-  workers @3 :List(WorkerStatus);
+  convergencePercent @0 :UInt32;    # % of desired state realized
+  workers @1 :List(WorkerStatus);
   # Every VM a worker should run ("pending" until reported) or reports.
-  vms @4 :List(VmStatus);
-  activeIntent @5 :Text;            # The deployment file of the generation
-  repo @6 :Text;                    # The repo whose CI run deployed it
-  run @7 :Int64;                    # That CI run; 0 when not from the CI
+  vms @2 :List(VmStatus);
+  # Every scope's current generation.
+  deployments @3 :List(DeploymentStatus);
+}
+
+# A scope (project/environment) and its current generation.
+struct DeploymentStatus {
+  project @0 :Text;
+  environment @1 :Text;
+  generation @2 :UInt64;
+  revision @3 :Text;
+  storePath @4 :Text;              # The deployment file
+  vms @5 :UInt32;
 }
 
 # One service's health check, run inside the guest (nix/lib/system/vm.nix)

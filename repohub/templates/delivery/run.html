@@ -56,12 +56,8 @@
     {% if let Some(deployment) = deployment %}
     <p><span class="pill {{ deployment.state() }}">{{ deployment.state() }}</span>
        {% if let Some(generation) = generation %}as generation <span class="mono">{{ generation }}</span>{% endif %}
-       {% if let Some(system) = deployment.system() %} · {{ system }} / {{ deployment.environment().unwrap_or("") }}{% endif %}</p>
+       · {{ deployment.project() }} / {{ deployment.environment() }} at <span class="mono">{{ deployment.revision() }}</span></p>
     <p class="path">{{ deployment.path() }}</p>
-    <table class="data">
-        <thead><tr><th>VM</th><th>Worker</th></tr></thead>
-        <tbody>{% for (vm, worker) in deployment.vms() %}<tr><td class="mono">{{ vm }}</td><td class="mono">{{ worker }}</td></tr>{% endfor %}</tbody>
-    </table>
     {% else %}<p class="empty">This run deployed nothing.</p>{% endif %}
 </div>
 {% endblock %}

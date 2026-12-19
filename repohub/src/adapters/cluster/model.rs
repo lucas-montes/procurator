@@ -15,20 +15,14 @@ fn optional(value: String) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// The control plane now: the active generation, where it came from, and
-/// every worker and VM.
+/// The control plane now: every scope's current generation, and every
+/// worker and VM.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cluster {
-    /// 0 until something is published.
-    generation: u64,
-    commit: String,
-    /// The deployment file the generation came from.
-    intent: String,
-    /// The repo and CI run that deployed it, when the CI did.
-    origin: Option<(String, i64)>,
     convergence_percent: u32,
     workers: Vec<WorkerState>,
     vms: Vec<VmState>,
+    deployments: Vec<ScopeState>,
 }
 
 impl Cluster {
@@ -38,13 +32,7 @@ impl Cluster {
     ///
     /// When the message is malformed.
     pub fn read(reader: common_capnp::cluster_status::Reader<'_>) -> capnp::Result<Self> {
-        let repo = text(reader.get_repo())?;
-        let run = reader.get_run();
         Ok(Self {
-            generation: reader.get_active_generation(),
-            commit: text(reader.get_active_commit())?,
-            intent: text(reader.get_active_intent())?,
-            origin: (!repo.is_empty()).then_some((repo, run)),
             convergence_percent: reader.get_convergence_percent(),
             workers: reader
                 .get_workers()?
@@ -56,29 +44,12 @@ impl Cluster {
                 .iter()
                 .map(VmState::read)
                 .collect::<capnp::Result<_>>()?,
+            deployments: reader
+                .get_deployments()?
+                .iter()
+                .map(ScopeState::read)
+                .collect::<capnp::Result<_>>()?,
         })
-    }
-
-    #[must_use]
-    pub fn generation(&self) -> u64 {
-        self.generation
-    }
-
-    #[must_use]
-    pub fn commit(&self) -> &str {
-        &self.commit
-    }
-
-    #[must_use]
-    pub fn intent(&self) -> &str {
-        &self.intent
-    }
-
-    #[must_use]
-    pub fn origin(&self) -> Option<(&str, i64)> {
-        self.origin
-            .as_ref()
-            .map(|(repo, run)| (repo.as_str(), *run))
     }
 
     #[must_use]
@@ -94,6 +65,66 @@ impl Cluster {
     #[must_use]
     pub fn vms(&self) -> &[VmState] {
         &self.vms
+    }
+
+    #[must_use]
+    pub fn deployments(&self) -> &[ScopeState] {
+        &self.deployments
+    }
+}
+
+/// One scope's current generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeState {
+    project: String,
+    environment: String,
+    generation: u64,
+    revision: String,
+    /// The deployment file's store path.
+    path: String,
+    vms: u32,
+}
+
+impl ScopeState {
+    fn read(reader: common_capnp::deployment_status::Reader<'_>) -> capnp::Result<Self> {
+        Ok(Self {
+            project: text(reader.get_project())?,
+            environment: text(reader.get_environment())?,
+            generation: reader.get_generation(),
+            revision: text(reader.get_revision())?,
+            path: text(reader.get_store_path())?,
+            vms: reader.get_vms(),
+        })
+    }
+
+    #[must_use]
+    pub fn project(&self) -> &str {
+        &self.project
+    }
+
+    #[must_use]
+    pub fn environment(&self) -> &str {
+        &self.environment
+    }
+
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    #[must_use]
+    pub fn revision(&self) -> &str {
+        &self.revision
+    }
+
+    #[must_use]
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    #[must_use]
+    pub fn vms(&self) -> u32 {
+        self.vms
     }
 }
 
@@ -309,10 +340,11 @@ impl Counters {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GenerationRecord {
     generation: u64,
-    /// The repo and CI run that deployed it, when the CI did.
-    origin: Option<(String, i64)>,
-    commit: String,
-    intent: String,
+    /// `<project>/<environment>`.
+    scope: String,
+    revision: String,
+    /// The deployment file's store path.
+    path: String,
     at: i64,
 }
 
@@ -323,13 +355,11 @@ impl GenerationRecord {
     ///
     /// When the message is malformed.
     pub fn read(reader: history_capnp::generation_record::Reader<'_>) -> capnp::Result<Self> {
-        let repo = text(reader.get_repo())?;
-        let run = reader.get_run();
         Ok(Self {
             generation: reader.get_generation(),
-            origin: (!repo.is_empty()).then_some((repo, run)),
-            commit: text(reader.get_commit())?,
-            intent: text(reader.get_intent())?,
+            scope: text(reader.get_scope())?,
+            revision: text(reader.get_revision())?,
+            path: text(reader.get_path())?,
             at: reader.get_at(),
         })
     }
@@ -340,20 +370,18 @@ impl GenerationRecord {
     }
 
     #[must_use]
-    pub fn origin(&self) -> Option<(&str, i64)> {
-        self.origin
-            .as_ref()
-            .map(|(repo, run)| (repo.as_str(), *run))
+    pub fn scope(&self) -> &str {
+        &self.scope
     }
 
     #[must_use]
-    pub fn commit(&self) -> &str {
-        &self.commit
+    pub fn revision(&self) -> &str {
+        &self.revision
     }
 
     #[must_use]
-    pub fn intent(&self) -> &str {
-        &self.intent
+    pub fn path(&self) -> &str {
+        &self.path
     }
 
     #[must_use]
