@@ -22,6 +22,7 @@ let
     deployments = {
       profiles_dir = "/var/lib/procurator-control-plane/profiles";
       retention = 10;
+      commands_in_flight = 1;
     };
   };
   # The cache deployment files are realised from, when one is set.

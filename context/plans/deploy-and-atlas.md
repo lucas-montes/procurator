@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T08 done. Next: T09. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T09 done. Next: T10. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -209,7 +209,17 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - an unchanged cluster calls nothing;
   - all of the above with a fake `Worker` capability.
 - **Verify:** `cargo test -p control_plane`.
-- Status: todo
+- Status: done (2026-12-19), with its tests not written.
+  - **Built:** `control_plane/src/reconcile/` (`../control-plane/node-state.md` "Reconciler"); `deployment` gains `Step::vm`, `Step::effect` (`Effect`), `Step::moved/missing/orphan`; `[deployments] commands_in_flight` (NixOS default 1); `Sessions::disconnect` reports the ended workers.
+  - **Changes from the boundaries:** one command in flight per VM as well as the per-worker bound, so a replace (delete then create) never races; the reconciler runs only with `[deployments]`.
+  - **Also fixed:** the worker's TLS proxy now names its rustls provider (aws-lc-rs). With `reqwest` (T08) in the control plane, a build that also compiles the control plane gave rustls two providers and the proxy panicked at startup.
+  - **Evidence:**
+    - `cargo clippy --workspace --all-targets --all-features -D warnings` clean; `cargo test -p control_plane -p worker -p repohub -p deployment` passes (22, 71, 18+2+1, 44).
+    - Manual run (debug `control_plane` with `[deployments]` and a real `worker` registering over loopback; one published file with a VM on `worker-1`):
+      - the reconciler called `create vm web.dev.shop` on the worker's session; the worker answered "not implemented" (T13);
+      - retries backed off 2 s, 4 s, 8 s; `cp events` listed `command_failed` each time;
+      - after the worker was killed and restarted, it registered again and the command was resent when its backoff ended.
+  - **Not verified:** the `applied` path (ledger moves, ledger persisted, `plan_applied`), `busy`, the in-flight bound with several steps, refilling an empty worker, restarting a stopped unit, and move ordering. Workers apply nothing until T13; the done checks name tests with a fake `Worker` capability, which need the user's go-ahead. Check them at T13 against a real worker.
 
 ### T10: Nix base VM image and service builder
 - **Boundaries:**
@@ -275,6 +285,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Failed VMs:** the supervisor drops a VM that fails its health check; the reconciler (T09) recreates it.
   - **Drift fields:** `contentHash` and `drifted` are filled.
 - **Done:** worker tests cover every command, idempotence (a repeated command changes nothing), the restore on boot, and the runtime status after a unit is stopped by hand.
+  - **From T09, checked here** against a control plane: the reconciler's `applied` path (ledger moves and is persisted, `plan_applied`), `busy`, the in-flight bound with several steps, an emptied worker refilled, a stopped unit restarted, and a move deleting the old copy only after the new one is applied.
 - **Verify:** `cargo test -p worker`, `cargo clippy -p worker`, the manual run in T16. F12 marked fixed in `plans/platform-local.md`.
 - Status: todo
 

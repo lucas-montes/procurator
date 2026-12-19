@@ -17,6 +17,7 @@ use crate::deployments::{Deployments, Published};
 use crate::dto::NodeMessenger;
 use crate::metrics::{Recorder, Store};
 use crate::node::Node;
+use crate::reconcile::Reconciler;
 use crate::server::Server;
 
 /// Messages queued between the publisher, the server and the node.
@@ -69,8 +70,8 @@ impl Publisher {
 ///
 /// # Errors
 ///
-/// When the inventory is invalid, the cache token cannot be read, the
-/// address cannot be bound, or the thread cannot start.
+/// When the inventory is invalid, the cache token or the ledger cannot be
+/// read, the address cannot be bound, or the thread cannot start.
 pub fn start(config: &Config) -> Result<Publisher, PublishError> {
     let declared = config
         .declared_workers()
@@ -90,7 +91,14 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
         None => None,
     };
     let for_server = deployments.clone();
-    let node = Node::new(receiver, Vec::new(), declared).with_state_log_interval(interval);
+    let mut node = Node::new(receiver, Vec::new(), declared).with_state_log_interval(interval);
+    let mut dispatched = None;
+    if let Some(section) = config.deployments() {
+        let (reconciler, commands) =
+            Reconciler::open(section).map_err(|e| PublishError(format!("reconciler: {e}")))?;
+        node = node.with_reconciler(reconciler);
+        dispatched = Some(commands);
+    }
     let metrics = config.metrics().cloned();
     std::thread::Builder::new()
         .name(String::from("control-plane"))
@@ -130,7 +138,8 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
                 }
                 let server: Server<capnp::any_pointer::Owned> = Server::new(messenger)
                     .with_history(store)
-                    .with_deployments(for_server);
+                    .with_deployments(for_server)
+                    .with_executor(dispatched);
                 let outcome = match tokio::net::TcpListener::from_std(listener) {
                     Ok(listener) => server.serve_on(listener).await,
                     Err(error) => Err(error.into()),

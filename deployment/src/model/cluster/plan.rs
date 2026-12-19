@@ -283,6 +283,95 @@ pub struct Step<'m> {
     reason: Reason,
 }
 
+/// What a step changes on its worker once the worker applied it: how the
+/// control plane's ledger moves.
+#[derive(Debug, Clone, Copy)]
+pub enum Effect<'m> {
+    /// The VM runs as in `model`, with every service it declares there.
+    Created { model: &'m Model<'m>, vm: &'m str },
+    /// The VM's size is as in `model`; its services stay as they were.
+    Resized { model: &'m Model<'m>, vm: &'m str },
+    /// The VM is gone from the worker.
+    Deleted,
+    /// Service `service` of VM `vm` runs as in `model`.
+    Service {
+        model: &'m Model<'m>,
+        vm: &'m str,
+        service: &'m str,
+    },
+    /// The service is stopped and gone.
+    Stopped { service: &'m str },
+}
+
+impl<'m> Step<'m> {
+    /// The VM the step acts on.
+    #[must_use]
+    pub fn vm(&self) -> VmId<'m> {
+        match self.action {
+            Action::CreateVm { model, vm } | Action::ResizeVm { model, vm } => {
+                model.vm_id(&model.vms[vm.0])
+            }
+            Action::DeleteVm { vm } => vm,
+            Action::StartService { model, service }
+            | Action::RestartService { model, service }
+            | Action::ReloadService { model, service, .. }
+            | Action::UpdateService { model, service }
+            | Action::StopService { model, service } => {
+                model.vm_id(&model.vms[model.services[service.0].vm.0])
+            }
+        }
+    }
+
+    /// What applying the step changes.
+    #[must_use]
+    pub fn effect(&self) -> Effect<'m> {
+        match self.action {
+            Action::CreateVm { model, vm } => Effect::Created {
+                model,
+                vm: &model.vms[vm.0].id,
+            },
+            Action::ResizeVm { model, vm } => Effect::Resized {
+                model,
+                vm: &model.vms[vm.0].id,
+            },
+            Action::DeleteVm { .. } => Effect::Deleted,
+            Action::StartService { model, service }
+            | Action::RestartService { model, service }
+            | Action::ReloadService { model, service, .. }
+            | Action::UpdateService { model, service } => {
+                let desired = &model.services[service.0];
+                Effect::Service {
+                    model,
+                    vm: &model.vms[desired.vm.0].id,
+                    service: &desired.name,
+                }
+            }
+            Action::StopService { model, service } => Effect::Stopped {
+                service: &model.services[service.0].name,
+            },
+        }
+    }
+
+    /// Whether the step moves a VM between workers. Why: a move deletes the
+    /// old copy only once the new one is applied.
+    #[must_use]
+    pub fn moved(&self) -> bool {
+        self.reason == Reason::Moved
+    }
+
+    /// Whether the step recreates a VM its worker no longer reports.
+    #[must_use]
+    pub fn missing(&self) -> bool {
+        self.reason == Reason::Missing
+    }
+
+    /// Whether the step deletes a VM nothing wants on its worker.
+    #[must_use]
+    pub fn orphan(&self) -> bool {
+        self.reason == Reason::Orphan
+    }
+}
+
 /// A worker command, pointing at its data in a model.
 #[derive(Debug)]
 enum Action<'m> {

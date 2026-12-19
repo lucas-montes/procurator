@@ -37,7 +37,8 @@ flake output procuratorDeployment: a schema 3 file (deployment-schema.md);
   scope, set the scope's profile (next generation), install it in the node
   (control_plane/src/deployments/, ../control-plane/node-state.md);
   placement = static { worker }
-→ nothing delivers it to workers until the reconciler (T09) and the worker
+→ the reconciler calls each planned step on the worker's session
+  (control_plane/src/reconcile/); workers run nothing until the worker
   executor (T13); `pcr-test worker create` boots a VM on a worker by hand
 ```
 

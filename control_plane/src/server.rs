@@ -19,6 +19,7 @@ use std::{net::SocketAddr, rc::Rc, sync::Arc};
 use capnp::message::ReaderOptions;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
 use futures::AsyncReadExt;
+use tokio::sync::mpsc::UnboundedReceiver;
 use tracing::{debug, info, instrument, warn};
 
 use crate::metrics::{EndpointSample, HealthSample, HostSample, Store, VmSample};
@@ -30,6 +31,7 @@ use crate::{
         WorkerStatusView,
     },
     msglog::{Endpoint, Msg},
+    reconcile::{Dispatch, run_executor},
     registry::WorkerId,
     store::{StoreError, VmKey},
 };
@@ -49,6 +51,9 @@ pub struct Server<T> {
     peer: Option<SocketAddr>,
     /// The connection this bootstrap capability serves.
     connection: Option<Connection>,
+    /// The reconciler's dispatched commands, taken by `serve_on` to run
+    /// the executor; none on per-connection copies.
+    dispatched: Option<UnboundedReceiver<Dispatch>>,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -63,6 +68,7 @@ impl<T> Clone for Server<T> {
             deployments: self.deployments.clone(),
             peer: self.peer,
             connection: self.connection,
+            dispatched: None,
             _phantom: std::marker::PhantomData,
         }
     }
@@ -77,6 +83,7 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
             deployments: None,
             peer: None,
             connection: None,
+            dispatched: None,
             _phantom: std::marker::PhantomData,
         }
     }
@@ -85,6 +92,13 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
     #[must_use]
     pub fn with_history(mut self, store: Option<Store>) -> Self {
         self.history = store;
+        self
+    }
+
+    /// Calls the reconciler's `dispatched` commands on the workers' sessions.
+    #[must_use]
+    pub fn with_executor(mut self, dispatched: Option<UnboundedReceiver<Dispatch>>) -> Self {
+        self.dispatched = dispatched;
         self
     }
 
@@ -113,9 +127,16 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
     /// Why: an embedding process binds first, so a taken port is a startup
     /// error there instead of a log line on another thread.
     pub async fn serve_on(
-        self,
+        mut self,
         listener: tokio::net::TcpListener,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(dispatched) = self.dispatched.take() {
+            tokio::task::spawn_local(run_executor(
+                dispatched,
+                Rc::clone(&self.directory),
+                self.messenger.clone(),
+            ));
+        }
         for number in 0_u64.. {
             let (stream, peer_addr) = listener.accept().await?;
             // One bootstrap capability per connection so handlers know
@@ -139,12 +160,20 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
 
             let rpc_system = RpcSystem::new(Box::new(network), Some(client.client));
             let sessions = Rc::clone(&self.directory);
+            let messenger = self.messenger.clone();
             tokio::task::spawn_local(async move {
                 if let Err(error) = rpc_system.await {
                     debug!(peer_addr = %peer_addr, %error, "Connection closed");
                 }
                 // Why: a worker's session lives as long as its connection.
-                sessions.disconnect(id);
+                for worker_id in sessions.disconnect(id) {
+                    if let Err(error) = messenger
+                        .request(NodeEvent::Disconnected { worker_id })
+                        .await
+                    {
+                        warn!(%error, "node gone; disconnect not recorded");
+                    }
+                }
             });
         }
         Ok(())

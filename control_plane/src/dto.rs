@@ -14,6 +14,7 @@ use tokio::sync::{
 
 use super::{
     metrics::{HostSample, VmSample},
+    reconcile::Outcome,
     registry::{DeclaredWorker, WorkerId},
     store::VmKey,
 };
@@ -365,6 +366,14 @@ pub enum NodeEvent {
         /// The complete new inventory, already validated.
         workers: Vec<DeclaredWorker>,
     },
+    /// A dispatched command ended (the reconciler's executor).
+    Executed {
+        /// The command's id in the reconciler.
+        id: u64,
+        outcome: Outcome,
+    },
+    /// A worker's session ended with its connection.
+    Disconnected { worker_id: WorkerId },
 }
 
 /// Typed replies, one per event variant in order.

@@ -6,6 +6,7 @@
 //! [deployments]
 //! profiles_dir = "/var/lib/procurator-control-plane/profiles"
 //! retention = 10              # generations kept per scope
+//! commands_in_flight = 1      # worker commands running at once, per worker
 //! [deployments.cache]
 //! url = "http://127.0.0.1:8081"
 //! name = "public"
@@ -24,6 +25,7 @@ use serde::Deserialize;
 pub struct DeploymentsConfig {
     profiles_dir: PathBuf,
     retention: u32,
+    commands_in_flight: u32,
     cache: Option<CacheConfig>,
 }
 
@@ -38,6 +40,18 @@ impl DeploymentsConfig {
     #[must_use]
     pub fn retention(&self) -> u32 {
         self.retention
+    }
+
+    /// Worker commands the reconciler runs at once, per worker.
+    #[must_use]
+    pub fn commands_in_flight(&self) -> u32 {
+        self.commands_in_flight
+    }
+
+    /// Where the reconciler keeps its ledger.
+    #[must_use]
+    pub fn ledger(&self) -> PathBuf {
+        self.profiles_dir.join(".ledger.json")
     }
 
     /// The cache files are realised from and rooted in; none: only what
@@ -56,6 +70,11 @@ impl DeploymentsConfig {
         if self.retention == 0 {
             return Err(String::from(
                 "deployments.retention must keep at least the current generation",
+            ));
+        }
+        if self.commands_in_flight == 0 {
+            return Err(String::from(
+                "deployments.commands_in_flight must allow at least one command",
             ));
         }
         if let Some(cache) = &self.cache {

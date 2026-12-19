@@ -100,15 +100,22 @@ fn load_tls_config(proxy_config: &ProxyConfig) -> Result<rustls::ServerConfig, i
     let cert_chain = load_certificates(proxy_config.tls_cert_path())?;
     let private_key = load_private_key(proxy_config.tls_key_path())?;
 
-    rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(cert_chain, private_key)
-        .map_err(|err| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("invalid tls cert/key pair: {err}"),
-            )
-        })
+    // Why an explicit provider: when a build compiles in both aws-lc-rs and
+    // ring (feature unification across the workspace), rustls cannot
+    // choose one on its own and the proxy would panic.
+    rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, format!("tls versions: {err}")))?
+    .with_no_client_auth()
+    .with_single_cert(cert_chain, private_key)
+    .map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid tls cert/key pair: {err}"),
+        )
+    })
 }
 
 fn load_certificates(

@@ -76,11 +76,18 @@ impl Sessions {
         });
     }
 
-    /// `connection` closed: its sessions end.
-    pub fn disconnect(&self, connection: Connection) {
-        self.sessions
-            .borrow_mut()
-            .retain(|session| session.connection != connection);
+    /// `connection` closed: its sessions end. Returns the workers whose
+    /// session ended.
+    pub fn disconnect(&self, connection: Connection) -> Vec<WorkerId> {
+        let mut ended = Vec::new();
+        self.sessions.borrow_mut().retain(|session| {
+            let open = session.connection != connection;
+            if !open {
+                ended.push(session.worker.clone());
+            }
+            open
+        });
+        ended
     }
 
     /// The live capability of `worker`.

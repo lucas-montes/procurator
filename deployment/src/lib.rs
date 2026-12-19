@@ -4,7 +4,9 @@
 mod model;
 
 pub use model::cluster::plan::report::ReportError;
-pub use model::cluster::plan::{Applied, LedgerError, Plan, Status, Step, UnitState, VmState};
+pub use model::cluster::plan::{
+    Applied, Effect, LedgerError, Plan, Status, Step, UnitState, VmState,
+};
 pub use model::cluster::{Ceiling, Cluster, ClusterError, Worker};
 pub use model::diff::Changes;
 pub use model::resolve::{Invalid, ParseError, Path, Rule};

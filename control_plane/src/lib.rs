@@ -13,6 +13,7 @@ pub mod logging;
 pub mod metrics;
 mod msglog;
 mod node;
+mod reconcile;
 mod registry;
 mod reload;
 mod server;
@@ -46,6 +47,16 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     if let Some(store) = &store {
         node = node.with_recorder(metrics::Recorder::spawn(store.clone()));
     }
+    let mut dispatched = None;
+    if let Some(section) = deployments {
+        match reconcile::Reconciler::open(section) {
+            Ok((reconciler, receiver)) => {
+                node = node.with_reconciler(reconciler);
+                dispatched = Some(receiver);
+            }
+            Err(error) => tracing::error!(%error, "ledger unreadable; nothing is reconciled"),
+        }
+    }
     let deployments = match deployments {
         Some(section) => match deployments::Deployments::new(section, tx.clone().into()) {
             Ok(deployments) => Some(std::sync::Arc::new(tokio::sync::Mutex::new(deployments))),
@@ -67,7 +78,8 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     }
     let server: Server<T> = Server::new(tx)
         .with_history(store)
-        .with_deployments(deployments);
+        .with_deployments(deployments)
+        .with_executor(dispatched);
 
     task::LocalSet::new()
         .run_until(async move {

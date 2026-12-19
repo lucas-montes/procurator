@@ -3,7 +3,7 @@
 The state behind the `Master` RPC surface:
 - **Node:** `NodeState` + channel loop in `control_plane/src/node.rs`, message types in `control_plane/src/dto.rs`, inventory in `control_plane/src/registry.rs`, worker sessions in `control_plane/src/directory.rs`, VM keys in `control_plane/src/store.rs` (`VmKey`), file loading in `control_plane/src/config.rs`.
 - **Deployments:** `control_plane/src/deployments/`: publishing, Nix profiles per scope, cache roots, label index (below).
-- **Not yet wired:** delivery of the desired state to workers (the reconciler, T09); nothing deploys to workers until then.
+- **Reconciler:** `control_plane/src/reconcile/` (below). Workers answer every command "not implemented" until the worker executor (T13), so nothing runs on workers yet.
 
 ## Scopes and generations
 
@@ -25,6 +25,21 @@ Input: only a store path. Steps, in order; any failure leaves the scope as it wa
 7. **Record** the generation in history (`Recorder::generation`) and log a `change` line.
 
 A file with `vms: []` empties the scope: no VMs, profile and history kept, so it can be rolled back.
+
+## Reconciler (`reconcile/`)
+
+Runs only with `[deployments]`. The node decides; the executor calls.
+- **Trigger:** after each install (publish, rollback, startup load), `register`, heartbeat and command outcome, the node runs `Cluster::plan(Applied, Status)` over the current files, the ledger and the heartbeats (`Reconciler::reconcile`).
+- **Dispatch:** each step the reconciler may run now is encoded (`Step::encode`) and sent to the executor (`executor.rs`), a task on the RPC thread that calls `execute` on the worker's session and sends the outcome back as `NodeEvent::Executed`.
+- **What waits:**
+  - a worker without a live session (`NodeEvent::Register` connects it, `NodeEvent::Disconnected` from `serve_on` ends it);
+  - a VM with a command in flight: one at a time per VM, in plan order;
+  - a worker at `[deployments] commands_in_flight` (NixOS default 1);
+  - a VM backing off after `failed`: 2 s, doubling, at most 5 min;
+  - the delete of a moved VM, until its create on the new worker is applied (`Step::moved`, `Ledger::elsewhere`).
+- **Outcomes:** `applied` records the step's `Effect` in the ledger and clears the backoff; `failed` backs off and records `command_failed`; `busy` and `lost` (no session, broken connection) change nothing, so the next plan sends again.
+- **Ledger** (`ledger.rs`): per worker and VM, the file its create or resize came from and, per service, the file its last command came from. Persisted after every applied command at `<profiles_dir>/.ledger.json`, with the text of every file it names, so pruned generations never break it. A create applied records every service the VM declares.
+- **Events** (history): `vm_missing`, `vm_orphan` when such a step is sent, `command_failed`, and `plan_applied` when a plan with steps becomes empty.
 
 ## Reads and rollback
 

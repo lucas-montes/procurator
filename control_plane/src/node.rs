@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use crate::metrics::{HealthSample, Recorder, VmSample};
+use crate::reconcile::{Inputs, Note, Reconciler};
 use crate::{
     dto::{
         ClusterSnapshot, DeploymentView, Installed, NodeError, NodeEvent, NodeMessage, NodeReply,
@@ -391,6 +392,11 @@ pub struct Node {
     state_log_interval: Duration,
     /// The metrics module, when the config has `[metrics]`.
     recorder: Option<Recorder>,
+    /// Plans and dispatches worker commands, when the config has
+    /// `[deployments]`.
+    reconciler: Option<Reconciler>,
+    /// Whether the last event may change the plan.
+    replan: bool,
 }
 
 impl Node {
@@ -408,6 +414,8 @@ impl Node {
             state: NodeState::new(declared),
             state_log_interval: Duration::from_secs(10),
             recorder: None,
+            reconciler: None,
+            replan: false,
         }
     }
 
@@ -422,6 +430,14 @@ impl Node {
     #[must_use]
     pub fn with_recorder(mut self, recorder: Recorder) -> Self {
         self.recorder = Some(recorder);
+        self
+    }
+
+    /// Reconciles the workers after each install, register, heartbeat and
+    /// command outcome.
+    #[must_use]
+    pub fn with_reconciler(mut self, reconciler: Reconciler) -> Self {
+        self.reconciler = Some(reconciler);
         self
     }
 
@@ -443,6 +459,9 @@ impl Node {
                     if published {
                         self.state.log_state();
                     }
+                    if std::mem::take(&mut self.replan) {
+                        self.reconcile();
+                    }
                 }
                 _ = ticker.tick() => self.state.log_state(),
             }
@@ -456,6 +475,7 @@ impl Node {
                 Ok(NodeReply::Valid(file))
             }
             NodeEvent::Install(installed) => {
+                self.replan = true;
                 if let Some(view) = self.state.install(installed)?
                     && let Some(recorder) = &self.recorder
                 {
@@ -478,6 +498,10 @@ impl Node {
                 registration,
             } => {
                 self.state.known(&worker_id)?;
+                if let Some(reconciler) = &mut self.reconciler {
+                    reconciler.connected(worker_id.as_str());
+                }
+                self.replan = true;
                 self.state
                     .runtime
                     .entry(worker_id)
@@ -496,12 +520,70 @@ impl Node {
                 }
                 self.state.observe(report);
                 self.state.runtime.entry(worker_id).or_default().heartbeat = Some(heartbeat);
+                self.replan = true;
+                Ok(NodeReply::Reported)
+            }
+            NodeEvent::Executed { id, outcome } => {
+                if let Some(reconciler) = &mut self.reconciler {
+                    let notes = reconciler.settle(id, outcome);
+                    self.note(&notes);
+                }
+                self.replan = true;
+                Ok(NodeReply::Reported)
+            }
+            NodeEvent::Disconnected { worker_id } => {
+                if let Some(reconciler) = &mut self.reconciler {
+                    reconciler.disconnected(worker_id.as_str());
+                }
                 Ok(NodeReply::Reported)
             }
             NodeEvent::Redeclare { workers } => {
                 self.state.redeclare(workers);
                 Ok(NodeReply::Declared)
             }
+        }
+    }
+
+    /// Plans from the current files, the ledger and the heartbeats, and
+    /// dispatches what may run now.
+    fn reconcile(&mut self) {
+        let Some(reconciler) = &mut self.reconciler else {
+            return;
+        };
+        let ids = self.state.registry.known_workers();
+        let inputs = Inputs::new(
+            self.state
+                .scopes
+                .values()
+                .map(|installed| (installed.path(), installed.file()))
+                .collect(),
+            ids.iter()
+                .map(|id| {
+                    let registration = self
+                        .state
+                        .runtime
+                        .get(id)
+                        .and_then(|runtime| runtime.registration.as_deref());
+                    (id.as_str(), registration)
+                })
+                .collect(),
+            self.state
+                .runtime
+                .values()
+                .filter_map(|runtime| runtime.heartbeat.as_deref())
+                .collect(),
+        );
+        let notes = reconciler.reconcile(&inputs);
+        self.note(&notes);
+    }
+
+    /// Records the reconciler's events in the history.
+    fn note(&self, notes: &[Note]) {
+        let Some(recorder) = &self.recorder else {
+            return;
+        };
+        for note in notes {
+            recorder.event(note.kind(), note.worker(), note.vm(), None, note.detail());
         }
     }
 
