@@ -47,6 +47,27 @@ export const teamOf = (atlas, project) => {
   return team ? team.name : "—";
 };
 
+// A unit's effective facts (T22): every service's {name, value, source}.
+export const factsOf = (unit) => (unit.services ?? []).flatMap((s) => s.facts ?? []);
+export const tagsOf = (unit) => [...new Set((unit.services ?? []).flatMap((s) => s.tags ?? []))];
+const factValue = (unit, name) => factsOf(unit).find((f) => f.name === name)?.value;
+
+// The team owning a unit: its owner fact (a directory group), else a team
+// named after its project.
+export const ownerOf = (atlas, unit) => {
+  const owner = factValue(unit, "owner");
+  if (!owner) return teamOf(atlas, unit.project);
+  const team = atlas.directory.teams.find((t) => t.id === owner || t.name === owner);
+  return team ? team.name : owner;
+};
+
+// The facts of the service on `unit` that answers `port` (any when none).
+const serviceFacts = (unit, port) => {
+  const services = unit?.services ?? [];
+  const service = services.find((s) => s.ports.some((p) => p.name === port)) ?? services[0];
+  return service?.facts ?? [];
+};
+
 // Builds the map's nodes and edges.
 // settings: {level, groupBy, layers: {id: bool}, collapsed: {key: bool}}
 export function build(atlas, settings) {
@@ -80,8 +101,8 @@ export function build(atlas, settings) {
     if (unit.kind === "external") return unit.id === "external:internet" ? "Internet" : "External APIs";
     if (unit.kind === "machine") return groupBy === "Machine" ? unit.name : "Physical network";
     if (groupBy === "Project") return level === "Projects" ? "" : scopeOf(unit) ?? "Platform";
-    if (groupBy === "Owner") return teamOf(atlas, unit.project);
-    if (groupBy === "Zone") return unit.kind === "ingress" ? "DMZ" : unit.kind === "vm" ? "App tier" : "Management";
+    if (groupBy === "Owner") return ownerOf(atlas, unit);
+    if (groupBy === "Zone") return factValue(unit, "zone") ?? (unit.kind === "ingress" ? "DMZ" : unit.kind === "vm" ? "App tier" : "Management");
     const several = unit.kind === "vm" && (spread.get(keyOf(unit))?.size ?? 1) > 1;
     if (groupBy === "Machine") return several ? "several machines" : unit.machine ?? "";
     if (groupBy === "Network") return several ? "several subnets" : subnet.get(unit.machine) ?? unit.machine ?? "";
@@ -122,6 +143,7 @@ export function build(atlas, settings) {
     if (!edge) {
       edge = {
         id: key, a, b, layer, links: [], protocols: new Set(), ports: new Set(),
+        auth: new Set(), data: new Set(),
         declared: false, observed: false, requests: 0, rps: 0, errors4: 0, errors5: 0,
         latencyMax: 0, latencySum: 0, rowA: -1, rowB: -1,
       };
@@ -130,6 +152,13 @@ export function build(atlas, settings) {
     edge.links.push(link);
     edge.protocols.add(link.protocol);
     if (link.port) edge.ports.add(portNumber(link) ?? link.port);
+    // What the target declares: its auth, and the data classes it holds.
+    if (link.kind === "route" || link.kind === "call") {
+      for (const f of serviceFacts(unitById.get(link.to), link.port)) {
+        if (f.name === "auth") edge.auth.add(f.value);
+        if (f.name === "data") f.value.split(", ").forEach((c) => edge.data.add(c));
+      }
+    }
     if (link.declared) edge.declared = true;
     const seen = link.observed;
     if (seen) {
@@ -177,7 +206,7 @@ function describe(atlas, node, level) {
   const status = node.units.reduce((acc, u) => worst(acc, u.health), "healthy");
   const projects = [...new Set(node.units.map(scopeOf).filter(Boolean))];
   const machines = [...new Set(node.units.map((u) => u.machine).filter(Boolean))];
-  const teams = [...new Set(node.units.filter((u) => u.project).map((u) => teamOf(atlas, u.project)))];
+  const teams = [...new Set(node.units.filter((u) => u.project).map((u) => ownerOf(atlas, u)))];
   const up = vms.filter((u) => u.health === "healthy" || u.health === "degraded").length;
   let kind;
   let name;

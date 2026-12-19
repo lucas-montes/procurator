@@ -22,6 +22,7 @@ use tokio::{
     time::{MissedTickBehavior, interval},
 };
 
+use crate::facts::FactRules;
 use crate::metrics::{Measured, Recorder, VmSample};
 use crate::reconcile::{Drift, Inputs, Note, Reconciler};
 use crate::topology::{self, MachineInput};
@@ -66,6 +67,8 @@ struct NodeState {
     /// Schema 3: what each worker last registered and reported, as the
     /// messages it sent, read again by the plan.
     runtime: HashMap<WorkerId, Runtime>,
+    /// Cluster fact settings and directory groups (D4).
+    facts: FactRules,
 }
 
 /// One worker's last `register`, `heartbeat` and `inventory` messages
@@ -103,6 +106,7 @@ impl NodeState {
         Self {
             registry,
             scopes: BTreeMap::new(),
+            facts: FactRules::default(),
             reports: HashMap::new(),
             runtime: HashMap::new(),
         }
@@ -130,6 +134,9 @@ impl NodeState {
     /// another scope, or places a VM on an undeclared worker.
     fn validate(&self, file: &str) -> Result<(), NodeError> {
         let model = Model::parse(file).map_err(unparsable)?;
+        self.facts
+            .check(&model)
+            .map_err(|error| NodeError::Invalid(error.to_string()))?;
         let models = self.models_with(model);
         let ids = self.registry.known_workers();
         let workers: Vec<Worker<'_>> = ids
@@ -184,6 +191,9 @@ impl NodeState {
     /// As [`Self::validate`].
     fn preview(&self, file: &str) -> Result<String, NodeError> {
         let model = Model::parse(file).map_err(unparsable)?;
+        self.facts
+            .check(&model)
+            .map_err(|error| NodeError::Invalid(error.to_string()))?;
         let models = self.models_with(model);
         let ids = self.registry.known_workers();
         let registrations: Vec<_> = ids
@@ -346,7 +356,7 @@ impl NodeState {
             ));
         }
         if let Some(drift) = drift {
-            return topology::build(&scopes, &machines, drift);
+            return topology::build(&scopes, &machines, drift, &self.facts);
         }
         let mut found = Vec::new();
         for id in &ids {
@@ -370,7 +380,7 @@ impl NodeState {
                 ));
             }
         }
-        topology::build(&scopes, &machines, &found)
+        topology::build(&scopes, &machines, &found, &self.facts)
     }
 
     /// Writes the `cluster`, per-scope `deployment` and per-worker `desired`
@@ -500,6 +510,14 @@ impl Node {
     #[must_use]
     pub fn with_state_log_interval(mut self, period: Duration) -> Self {
         self.state_log_interval = period;
+        self
+    }
+
+    /// Checks published files' tags and owners against `facts`, and
+    /// resolves them into the topology.
+    #[must_use]
+    pub fn with_facts(mut self, facts: FactRules) -> Self {
+        self.state.facts = facts;
         self
     }
 

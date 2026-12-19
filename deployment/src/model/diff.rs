@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use super::facts::{self, Facts};
 use super::{Call, Endpoint, Model, Reload, ScopeId, ServiceId, ServiceIx, VmId, VmIx};
 
 #[cfg(test)]
@@ -100,6 +101,8 @@ pub enum Class {
     Secrets,
     /// `reload`, `ports`, `routes`, `health`, `metrics`, `calls`.
     Meta,
+    /// `tags` and `facts` (D4): for people and the atlas; never a step.
+    Facts,
 }
 
 impl fmt::Display for Class {
@@ -114,6 +117,7 @@ impl fmt::Display for Class {
             Self::Config => "config",
             Self::Secrets => "secrets",
             Self::Meta => "meta",
+            Self::Facts => "facts",
         })
     }
 }
@@ -184,6 +188,8 @@ pub enum Value<'x> {
     Reload(Reload),
     /// A health or metrics endpoint: port name and path.
     Endpoint(Option<(&'x str, &'x str)>),
+    /// A fact a layer sets; none: it does not.
+    Fact(Option<facts::Value<'x>>),
     Absent,
 }
 
@@ -204,7 +210,10 @@ impl fmt::Display for Value<'_> {
             }
             Self::Reload(reload) => reload.fmt(f),
             Self::Endpoint(Some((port, path))) => write!(f, "{port} {path}"),
+            Self::Fact(Some(value)) => value.fmt(f),
             Self::Endpoint(None) | Self::Absent => f.write_str("none"),
+            // Why not "none": `auth = "none"` is a value.
+            Self::Fact(None) => f.write_str("unset"),
         }
     }
 }
@@ -336,6 +345,34 @@ pub fn compare_vm_own<'x>(
             sink(Target::Volume(vm, &volume.serial), Class::Boot, What::Added);
         }
     }
+    compare_layer(sink, target, (&a.tags, &a.facts), (&b.tags, &b.facts));
+}
+
+/// A layer's tags and facts.
+fn compare_layer<'x>(
+    sink: &mut impl Sink<'x>,
+    target: Target<'x>,
+    (old_tags, old): (&'x [Cow<'x, str>], &'x Facts<'x>),
+    (new_tags, new): (&'x [Cow<'x, str>], &'x Facts<'x>),
+) {
+    field(
+        sink,
+        target,
+        Class::Facts,
+        "tags",
+        Value::Args(old_tags),
+        Value::Args(new_tags),
+    );
+    for (name, x, y) in old.pairs(new) {
+        field(
+            sink,
+            target,
+            Class::Facts,
+            name,
+            Value::Fact(x),
+            Value::Fact(y),
+        );
+    }
 }
 
 /// One service's fields, secrets, ports and routes.
@@ -349,6 +386,7 @@ pub fn compare_service<'x>(
     let (a, b) = (&old.services[old_ix.0], &new.services[new_ix.0]);
     let service = new.service_id(new_ix);
     let target = Target::Service(service);
+    compare_layer(sink, target, (&a.tags, &a.facts), (&b.tags, &b.facts));
     field(
         sink,
         target,

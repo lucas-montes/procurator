@@ -6,9 +6,10 @@
 
 use capnp::message::ReaderOptions;
 use commands::{common_capnp, master_capnp};
-use deployment::{Model, ServiceInfo, VmInfo};
+use deployment::{Model, ServiceFacts, ServiceInfo, VmInfo};
 
 use crate::dto::Installed;
+use crate::facts::FactRules;
 use crate::metrics::VmSample;
 use crate::reconcile::Drift;
 
@@ -59,6 +60,7 @@ pub fn build(
     scopes: &[&Installed],
     machines: &[MachineInput<'_>],
     drift: &[Drift],
+    facts: &FactRules,
 ) -> Result<Vec<u8>, capnp::Error> {
     let inventories: Vec<_> = machines
         .iter()
@@ -92,10 +94,17 @@ pub fn build(
         scope.set_revision(model.revision());
         scope.set_store_path(installed.path());
         let vms: Vec<VmInfo<'_, '_>> = model.vms().collect();
-        let mut nodes = scope.init_vms(len(vms.len())?);
-        for (at, vm) in vms.iter().enumerate() {
-            write_vm(vm, machines, &networks, nodes.reborrow().get(len(at)?))?;
-        }
+        facts.read(&model, |resolved| -> Result<(), capnp::Error> {
+            let mut nodes = scope.reborrow().init_vms(len(vms.len())?);
+            for (at, vm) in vms.iter().enumerate() {
+                write_vm(
+                    vm,
+                    (machines, &networks, resolved),
+                    nodes.reborrow().get(len(at)?),
+                )?;
+            }
+            Ok(())
+        })?;
     }
 
     let mut list = topology.reborrow().init_machines(len(machines.len())?);
@@ -118,8 +127,11 @@ pub fn build(
 
 fn write_vm(
     vm: &VmInfo<'_, '_>,
-    machines: &[MachineInput<'_>],
-    networks: &[(&str, common_capnp::vm_network::Reader<'_>)],
+    (machines, networks, resolved): (
+        &[MachineInput<'_>],
+        &[(&str, common_capnp::vm_network::Reader<'_>)],
+        &[ServiceFacts<'_>],
+    ),
     mut out: master_capnp::vm_node::Builder<'_>,
 ) -> Result<(), capnp::Error> {
     let key = vm.id().to_string();
@@ -147,9 +159,12 @@ fn write_vm(
                 .iter()
                 .find(|health| health.service() == service.name())
         });
+        let facts = resolved.iter().find(|facts| {
+            facts.service().vm() == vm.id() && facts.service().name() == service.name()
+        });
         write_service(
             service,
-            health.map_or("", |health| health.status()),
+            (health.map_or("", |health| health.status()), facts),
             list.reborrow().get(len(index)?),
         )?;
     }
@@ -158,7 +173,7 @@ fn write_vm(
 
 fn write_service(
     service: &ServiceInfo<'_, '_>,
-    health_state: &str,
+    (health_state, facts): (&str, Option<&ServiceFacts<'_>>),
     mut out: master_capnp::service_node::Builder<'_>,
 ) -> Result<(), capnp::Error> {
     out.set_name(service.name());
@@ -194,6 +209,19 @@ fn write_service(
         let mut endpoint = out.reborrow().init_metrics();
         endpoint.set_port(port);
         endpoint.set_path(path);
+    }
+    if let Some(facts) = facts {
+        let mut list = out.reborrow().init_facts(len(facts.facts().len())?);
+        for (index, fact) in facts.facts().iter().enumerate() {
+            let mut entry = list.reborrow().get(len(index)?);
+            entry.set_name(fact.name());
+            entry.set_value(fact.value().to_string().as_str());
+            entry.set_source(fact.source().to_string().as_str());
+        }
+        let mut list = out.reborrow().init_tags(len(facts.tags().len())?);
+        for (index, tag) in facts.tags().iter().enumerate() {
+            list.set(len(index)?, *tag);
+        }
     }
     out.set_health_state(health_state);
     Ok(())

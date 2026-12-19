@@ -62,6 +62,14 @@
         port = "http";
         path = "/health";
       };
+      # For people and the atlas only. The cluster must define the tag
+      # (`services.procurator.facts.tags.internal-api`), or publishing is
+      # refused; the owner must be a directory group when there is one.
+      tags = ["internal-api"];
+      facts = {
+        owner = "platform";
+        data = ["greetings"];
+      };
     };
 
     # A second service: calls hello through the worker's ingress every 10 s,

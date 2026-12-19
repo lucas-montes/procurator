@@ -508,6 +508,7 @@ impl Classes {
             Class::Config => 6,
             Class::Secrets => 7,
             Class::Meta => 8,
+            Class::Facts => 9,
         }
     }
 }

@@ -1,6 +1,8 @@
 // The query bar: tokens combine, plain words match names. Returns which
 // cards and links stay lit, and the answer line.
 
+import { factsOf, tagsOf } from "./graph.js";
+
 const FILTERS = ["owner", "status", "kind", "on", "port", "auth", "project", "data", "change", "tag", "text"];
 
 export function parse(text) {
@@ -46,7 +48,11 @@ function reach(graph, starts, forward) {
   return seen;
 }
 
-const factOf = (node, key) => node.units.flatMap((u) => u.facts.filter((f) => f.key === key).map((f) => f.value.toLowerCase()));
+// A fact's values on a node: its own facts and its services' (T22), lists split.
+const factOf = (node, key) => node.units.flatMap((u) => [
+  ...u.facts.filter((f) => f.key === key).map((f) => f.value),
+  ...factsOf(u).filter((f) => f.name === key).flatMap((f) => f.value.split(", ")),
+].map((v) => v.toLowerCase()));
 
 function matches(node, key, value) {
   switch (key) {
@@ -58,15 +64,15 @@ function matches(node, key, value) {
     case "project": return node.projects.some((p) => { const scope = p.toLowerCase(); return scope === value || scope.startsWith(`${value}/`); });
     case "auth": return factOf(node, "auth").includes(value);
     case "data": return factOf(node, "data").includes(value);
-    case "tag": return factOf(node, "tag").includes(value) || factOf(node, "tags").some((t) => t.split(",").includes(value));
+    case "tag": return node.units.some((u) => tagsOf(u).includes(value));
     case "change": return value === "any" ? factOf(node, "change").length > 0 : factOf(node, "change").includes(value);
     case "text": return `${node.name} ${node.sub}`.toLowerCase().includes(value);
     default: return true;
   }
 }
 
-// Hops whose declared auth is weak. Links carry no auth until T22, so none are.
-const weak = (edge) => edge.links.some((l) => l.auth === "none" || l.auth === "password" || l.auth === "public");
+// Hops whose target declares a weak auth (T22).
+const weak = (edge) => [...(edge.auth ?? [])].some((a) => a === "none" || a === "password" || a === "public");
 
 // A card's name, with its scope when another card has the same name.
 function labeller(graph) {

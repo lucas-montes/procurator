@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T15 and T17–T21 done; T16 waits on its manual run. Next: T22. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
+Status: T01–T15 and T17–T22 done; T16 waits on its manual run. Next: T23. A full deploy (control plane → worker → VM) is unverified until a worker that can create TAPs runs it (T16).
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -487,7 +487,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 - Status: done (2026-12-19), with the gaps below.
   - **Built:** `console/assets/atlas/` (`main.js`, `graph.js`, `layout.js`, `canvas.js`, `select.js`, `inspect.js`, `query.js`, `atlas.css`), served from `/assets/atlas/<file>`. The atlas is `/` (dark theme, full width); the message map moved to `/messages`. Settings, pins and collapsed groups persist in localStorage.
   - **Checked** (2026-12-19, headless Chromium 158 driven over the DevTools protocol by a Node script, against this tree's console on 127.0.0.1:17095 reading the T18 scratch control plane, and against a generated 1000-VM / 50-machine / 20-project /api/atlas fixture served by request interception): load; click a card (4 inspector tabs, source tags), a link (on the line, away from cards), a group header; collapse from the group inspector (3 members: 111 → 109 cards) and by the header button; re-layout drops pins and collapses; click on empty canvas clears; dragging a card moves and pins it and does not select; 14 queries with their answer lines (`upstream:` `downstream:` `near:` `path:` `status:` `on:` `project:` `undeclared` `declared` `owner:` `kind:` `port:` `tag:` and a plain word); every level, grouping, card colour and layout; the physical layer; no JavaScript errors. A rollback of alpha/dev while the page was open reached it as an SSE `atlas` delta (top bar g2 → g1, no reload). Perf: panning for 3 s drew 60 frames/s at Apps level (111 cards, 251 links; 1.4 ms per frame) and at VM level with all 1051 cards (4.8 ms per frame); with a `project:` filter and the rest hidden, 1.6 ms per frame. Machine: this laptop, not a mid-range reference. Screenshots reviewed: flow at Apps level, VM level behind a filter, Services level, radial.
-  - **Gaps:** overlays and label fields (T29), views (T30) and commands (T31, T32) are other tasks. `auth:`, `data:`, `change:` and `tag:` match nothing until those facts exist (T22, T29); data store and queue kinds need T22 tags. Owner is a directory team named after the project: there is no project-to-team mapping yet.
+  - **Gaps:** overlays and label fields (T29), views (T30) and commands (T31, T32) are other tasks. `change:` matches nothing until T29; data store and queue kinds are not drawn yet. Owner comes from the owner fact (T22), else a directory team named after the project.
   - **No tests written** (rule). The check scripts (DevTools driver, fixture generator) stay outside the repo. Proposed: add them under `console/checks/` as a manual check run with `nix shell nixpkgs#nodejs nixpkgs#chromium`.
 
 ### T21: Dependencies: calls through the ingress
@@ -539,7 +539,17 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - bad references are rejected;
   - the python-server example declares an owner group and a tag.
 - **Verify:** `cargo test -p deployment` with a table of precedence cases and rejections; the example's file checked by hand.
-- Status: todo
+- Status: done (2026-12-19), with the gaps below.
+  - **Built:**
+    - `deployment`: optional `tags` and `facts` (owner, zone, protocol, auth, data, external) on VMs and services (`model/facts.rs`); the parser refuses unknown keys, empty texts and repeated tags; `Settings` (cluster defaults and tag definitions, JSON) resolves each service's effective facts with D4a precedence and the layer of each value, refusing undefined tags and owners that are not directory groups; `diff` reports changes in the new `facts` class, which plan never turns into steps.
+    - Control plane: `facts` file in its config (NixOS `services.procurator.facts.{defaults,tags}`), checked at startup; publish and `getPlan` refuse bad tags and owners; `getTopology` carries each service's effective facts and tags.
+    - Atlas: service cards carry facts and tags; `owner:` `auth:` `data:` `tag:` queries, Owner and Zone grouping, inspector rows tagged `declared · <layer>`, the Owner tab names the declared owner, link Security shows the target's auth and data.
+    - Nix lib: `service { tags; facts; }` and the deployment builder's VM `tags`/`facts`, written only when set (older files unchanged). The python-server example tags `hello` `internal-api` with owner `platform` and data `greetings`.
+  - **Deviation:** resolution is `Settings::resolve`, not part of `Cluster`, so `Cluster::new` and plan stay unchanged (facts never make steps). Protocol and auth are per service, not per port. Owners are checked only when the control plane has a directory configured.
+  - **Checked** (2026-12-19, this tree's scratch control plane with a directory and a facts file): `cp plan` refuses an undefined tag, an owner outside the directory, a repeated tag, an unknown fact key and an empty fact; the valid example plans. Published twice: the console's `/api/atlas` shows `owner=platform <service>`, `zone=home <cluster default>` then `zone=vault <tag pii>` (VM tag) then `zone=dmz <VM>`, `protocol`/`auth` from `tag internal-api`, `auth=none <service>` overriding the tag, `data=greetings <service>` over `tag pii`; `cp diff` shows `tags [] → [pii] [facts]`, `zone unset → dmz [facts]`. Headless Chromium: the four queries answer, Owner grouping shows Platform, the card rows and Owner tab carry their layers, `auth none` is flagged, the caller → hello link's Security shows `none` and `greetings`, no JS errors. The NixOS module evaluates to a facts file the control plane loads; a repeated tag stops startup. `cargo clippy --workspace --all-targets -D warnings` clean; workspace tests pass (deployment 44, control_plane 22, console 13, worker 66 + 2 ignored, the rest unchanged); `nix build .#worker .#control_plane .#console .#devtools .#deployment`.
+  - **Not verified:** that a facts-only change plans no step against a real ledger (by construction: plan reads only the classes it names).
+  - **Gaps:** the host's dotfiles define no `internal-api` tag, so the example is refused there until they do; `cp topology` (devtools) prints VM rows only, not facts.
+  - **No tests written** (rule). Proposed: a precedence table for `Settings::resolve` (each layer alone, tag order, VM over tags, service over VM) with the expected `Source`; the parser's tag and fact refusals; `FactsError` for undefined tags and unknown groups; the `facts` diff class producing no plan step.
 
 ### T23: Request spans from app logs (D3)
 - **Boundaries:**

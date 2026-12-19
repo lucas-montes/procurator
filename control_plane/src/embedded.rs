@@ -78,6 +78,9 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
     let directory = config
         .load_directory()
         .map_err(|e| PublishError(e.to_string()))?;
+    let facts = config
+        .load_facts(&directory)
+        .map_err(|e| PublishError(e.to_string()))?;
     let addr = config.addr();
     let listener = std::net::TcpListener::bind(addr)
         .and_then(|listener| listener.set_nonblocking(true).map(|()| listener))
@@ -93,8 +96,9 @@ pub fn start(config: &Config) -> Result<Publisher, PublishError> {
         None => None,
     };
     let for_server = deployments.clone();
-    let mut node =
-        Node::new(receiver, Vec::new(), declared).with_state_log_interval(intervals.state_log());
+    let mut node = Node::new(receiver, Vec::new(), declared)
+        .with_state_log_interval(intervals.state_log())
+        .with_facts(facts);
     let mut dispatched = None;
     if let Some(section) = config.deployments() {
         let (reconciler, commands) =

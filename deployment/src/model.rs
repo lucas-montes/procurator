@@ -11,8 +11,11 @@ use std::fmt;
 
 use serde::Deserialize;
 
+use facts::Facts;
+
 pub mod cluster;
 pub mod diff;
+pub mod facts;
 pub mod resolve;
 
 /// One scope's desired state: a deployment file, resolved.
@@ -189,6 +192,8 @@ struct Vm<'a> {
     kernel: Cow<'a, str>,
     initramfs: Cow<'a, str>,
     cmdline: Cow<'a, str>,
+    tags: Vec<Cow<'a, str>>,
+    facts: Facts<'a>,
 }
 
 /// Where a VM runs; the control plane resolves it to a worker.
@@ -217,6 +222,8 @@ struct Service<'a> {
     reload: Reload,
     health: Option<Endpoint<'a>>,
     metrics: Option<Endpoint<'a>>,
+    tags: Vec<Cow<'a, str>>,
+    facts: Facts<'a>,
 }
 
 /// What a config change does to a service.
@@ -496,6 +503,18 @@ impl fmt::Display for VmId<'_> {
 pub struct ServiceId<'m> {
     vm: VmId<'m>,
     name: &'m str,
+}
+
+impl<'m> ServiceId<'m> {
+    #[must_use]
+    pub fn vm(&self) -> VmId<'m> {
+        self.vm
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &'m str {
+        self.name
+    }
 }
 
 impl fmt::Display for ServiceId<'_> {

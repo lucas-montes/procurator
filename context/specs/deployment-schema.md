@@ -70,6 +70,8 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 | `services[].health` | object, optional | `{ port, path }`; `port` names a port of the service; `path` starts with `/` |
 | `services[].metrics` | object, optional | `{ port, path }`: the app's own metrics page (Prometheus text format), same rules as `health` |
 | `services[].calls` | list, optional | `{ service, port }`: a service this one calls through its worker's ingress. `service` is the called route host `<service>.<environment>.<project>`, any project; `port` names one of its ports. Each (service, port) once. A target in the same file is checked by the parser; any other at publish (`Cluster`), which refuses a target no deployment has. No version bump: files without it stay valid |
+| `vms[].tags`, `services[].tags` | list, optional | names of tags the cluster defines (`services.procurator.facts.tags`), each once; an undefined tag is refused at publish |
+| `vms[].facts`, `services[].facts` | object, optional | facts for people and the atlas, never for the worker: `owner` (a directory group; checked when the control plane has a directory), `zone`, `protocol`, `auth`, `data` (list of classes), `external` (list of `{ name, host, port }`). Unknown keys and empty texts are refused. Effective facts per service: cluster defaults < tags (VM tags then service tags, in listed order) < VM < service (decision D4a); each keeps its layer |
 
 Unknown fields are rejected everywhere.
 
@@ -119,7 +121,7 @@ encode(step) ─→ worker command (Cap'n Proto)
   - Inside one `Model`, edges are typed indices into its tables.
   - `Source` is internal: the public entry point is `Model::parse`.
   - Diffs, plan steps, observations and atlas nodes all key on these IDs.
-- **Change classes:** code (`package`, `command`), config, secrets, meta (`reload`, `routes`, `health`, `metrics`, `ports`, `calls`), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement, presence (a VM or service added or removed), revision. Facts come later and only reach the control plane.
+- **Change classes:** code (`package`, `command`), config, secrets, meta (`reload`, `routes`, `health`, `metrics`, `ports`, `calls`), facts (`tags`, `facts`: shown in diffs, never a step), size, boot (`kernel`, `initramfs`, `cmdline`, `volumes`), placement, presence (a VM or service added or removed), revision.
 - **`Changes` text:** one line per change, `<target>: <field> <old> → <new> [<class>]`, or `<target>: added` / `removed`.
 - **`Plan` text:** one line per step, `<worker>: <action> (<reason>)`, e.g. `worker-1: reload hello.dev.python-server/hello with SIGHUP (config changed)`.
 - **`Applied`:** the control plane's ledger of what each worker replied as applied: per VM (on a worker) and per service, the stored `Model` whose command was applied. `plan` compares it with the desired `Model` through the same comparison as `diff`.
@@ -132,6 +134,7 @@ encode(step) ─→ worker command (Cap'n Proto)
 | Change | VM step | Service step |
 |---|---|---|
 | nothing | none | none |
+| `tags`, `facts` | none | none (the control plane and the atlas only) |
 | `routes`, `health`, `metrics`, `ports`, `calls` | none | update in place (ingress, prober), no restart. A `calls` change made through the Nix lib also changes the config file, so it reloads or restarts too |
 | `config` with `reload = { signal }` | none | reload (swap the link, send the signal) |
 | `config` with `reload = "restart"`, `secrets` | none | restart |

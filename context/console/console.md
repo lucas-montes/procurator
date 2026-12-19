@@ -81,8 +81,9 @@ Log convention:
   directory, history. Each fact carries `source` (`declared`, `observed`).
   Every change goes out as one `atlas` event (`delta.rs`: cards and links
   added or changed by id, removed ids, the rest whole when it changed).
-  Not yet: spans and flows (T23, T24), effective facts and zones (T22),
-  hardware (T25).
+  Each service card carries its effective facts (name, value, layer) and
+  tags from the topology. Not yet: spans and flows (T23, T24), hardware
+  (T25).
 - `assets/app.js`: client routing, the message map (`/messages`: SVG with
   pulses per message kind), machine/unit/VM/sources pages, client-side
   filtering. It hands the stream's `atlas` events to the atlas page and
@@ -127,13 +128,20 @@ Log convention:
     `project:` (exact name) `data:` `change:` `tag:`, `undeclared` and
     `declared`, plain words on names; one answer line; non-matches fade or
     hide, and "fit" then fits the matches.
+  - **Facts** (T22, from each service's effective facts and tags):
+    `owner:` the owner fact's directory team, else the project's team (also
+    the Owner grouping and the Owner tab, which names the layer); `auth:`,
+    `data:` (each class), `tag:`; Zone grouping by the `zone` fact; card
+    inspector rows per fact tagged `declared · <layer>`, weak auth
+    (`none`, `password`, `public`) flagged; a route or call link's Security
+    section shows the target service's auth and data classes, which also
+    drive `path:` weakest hops.
   - **Settings** (level, grouping, card colour, layout, layers, pins,
     collapsed groups, query, environment) persist in localStorage
     (`procurator.atlas`); "Re-layout" drops pins and collapses. The view
     fits on every layout change until the user pans or zooms.
   - Not yet: overlays and label fields (T29), views and the dock (T30),
-    commands (T31, T32); `auth:`, `data:`, `change:` and `tag:` match
-    nothing until their facts exist (T22, T29).
+    commands (T31, T32); `change:` matches nothing until T29.
 
 ## Nix
 - `nix/modules/console.nix` (`services.procurator.console`): `settings` is the

@@ -8,7 +8,7 @@ use std::fmt;
 use serde::Deserialize;
 
 use super::{
-    Call, Endpoint, Model, Placement, Port, PortIx, Reload, Route, ScopeId, Secret, Service,
+    Call, Endpoint, Facts, Model, Placement, Port, PortIx, Reload, Route, ScopeId, Secret, Service,
     ServiceIx, Signal, Vm, VmIx, Volume,
 };
 
@@ -179,6 +179,7 @@ enum Segment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Field {
     Calls,
+    Facts,
     Cmdline,
     Command,
     Config,
@@ -206,6 +207,7 @@ enum Field {
     Service,
     Services,
     SizeMib,
+    Tags,
     Version,
     Vms,
     Volumes,
@@ -216,6 +218,7 @@ impl Field {
     fn as_str(self) -> &'static str {
         match self {
             Self::Calls => "calls",
+            Self::Facts => "facts",
             Self::Cmdline => "cmdline",
             Self::Command => "command",
             Self::Config => "config",
@@ -243,6 +246,7 @@ impl Field {
             Self::Service => "service",
             Self::Services => "services",
             Self::SizeMib => "sizeMiB",
+            Self::Tags => "tags",
             Self::Version => "version",
             Self::Vms => "vms",
             Self::Volumes => "volumes",
@@ -297,6 +301,23 @@ fn ensure(ok: bool, path: Path, rule: Rule) -> Result<(), Invalid> {
     } else {
         Err(Invalid { path, rule })
     }
+}
+
+/// A layer of facts: tags are names, each once; every fact text is set.
+fn check_layer(at: Path, tags: &[Text<'_>], facts: &Facts<'_>) -> Result<(), Invalid> {
+    let at_tags = at.key(Field::Tags);
+    for (i, tag) in tags.iter().enumerate() {
+        check_name(at_tags.index(i), tag.as_str())?;
+        ensure(
+            !tags[..i].iter().any(|other| other.as_str() == tag.as_str()),
+            at_tags.index(i),
+            Rule::Repeated,
+        )?;
+    }
+    for (_, text) in facts.texts() {
+        ensure(!text.is_empty(), at.key(Field::Facts), Rule::Empty)?;
+    }
+    Ok(())
 }
 
 fn check_name(path: Path, name: &str) -> Result<(), Invalid> {
@@ -426,6 +447,11 @@ struct VmSource<'a> {
     volumes: Vec<VolumeSource<'a>>,
     #[serde(borrow)]
     services: Vec<ServiceSource<'a>>,
+    /// Facts for the atlas (D4); optional, so older files stay valid.
+    #[serde(borrow, default)]
+    tags: Vec<Text<'a>>,
+    #[serde(borrow, default)]
+    facts: Facts<'a>,
 }
 
 #[derive(Deserialize)]
@@ -479,6 +505,10 @@ struct ServiceSource<'a> {
     /// Services it calls through the ingress; optional, so older files stay valid.
     #[serde(borrow, default)]
     calls: Vec<CallSource<'a>>,
+    #[serde(borrow, default)]
+    tags: Vec<Text<'a>>,
+    #[serde(borrow, default)]
+    facts: Facts<'a>,
 }
 
 /// `"restart"` or `{ "signal": … }`.
@@ -705,6 +735,7 @@ impl<'a> VmSource<'a> {
             )?;
         }
 
+        check_layer(at, &self.tags, &self.facts)?;
         let services = at.key(Field::Services);
         check_count(services, self.services.len(), 1, MAX_SERVICES)?;
         let mut numbers = HashSet::new();
@@ -734,6 +765,8 @@ impl<'a> VmSource<'a> {
             kernel: self.kernel.0,
             initramfs: self.initramfs.0,
             cmdline: self.cmdline.0,
+            tags: self.tags.into_iter().map(|tag| tag.0).collect(),
+            facts: self.facts,
         });
         model
             .volumes
@@ -845,6 +878,7 @@ impl<'a> ServiceSource<'a> {
             )?;
         }
         self.check_calls(at)?;
+        check_layer(at, &self.tags, &self.facts)?;
         self.check_endpoints(at, &port_names)
     }
 
@@ -958,6 +992,8 @@ impl<'a> ServiceSource<'a> {
             reload,
             health,
             metrics,
+            tags: self.tags.into_iter().map(|tag| tag.0).collect(),
+            facts: self.facts,
         });
         Ok(())
     }

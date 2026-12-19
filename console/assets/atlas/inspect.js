@@ -2,7 +2,7 @@
 // where it comes from: `declared`, `directory`, `observed`, or
 // `new collector` (not collected yet; the plan task is named).
 
-import { teamOf } from "./graph.js";
+import { factsOf, ownerOf } from "./graph.js";
 
 const el = (tag, attrs = {}, ...children) => {
   const node = document.createElement(tag);
@@ -92,8 +92,7 @@ function overview(ctx, node) {
     node.load ? row("CPU time", `${Math.round(node.load.cpuMs / 1000)} s`, "observed") : null,
     node.load ? row("network", `${bytes(node.load.rx)} in · ${bytes(node.load.tx)} out`, "observed") : null,
     vms.length === 1 && vms[0].state === "running" && vms[0].load ? row("uptime", duration(vms[0].load.uptime_s), "observed") : null,
-    later("cost", "T27"),
-    later("data class", "T22"))];
+    later("cost", "T27"))];
   if (vms.length) {
     const declared = vms[0].facts.filter((f) => f.source === "declared");
     out.push(section(vms.length === 1 ? "Declared" : `Declared (first of ${vms.length})`,
@@ -108,7 +107,8 @@ function overview(ctx, node) {
           row("reload", service.reload, "declared · service"),
           service.health_endpoint ? row("health check", service.health_endpoint, "declared · service") : null,
           row("health", service.health_state || "not checked", "observed", service.health_state === "failing"),
-          later("auth", "T22")));
+          (service.facts ?? []).map((f) => row(f.name, f.value, `declared · ${f.source}`, f.name === "auth" && ["none", "password", "public"].includes(f.value))),
+          service.tags?.length ? row("tags", service.tags.join(", "), "declared") : null));
       }
     }
     if (vms.length > 20) services.push(el("p", { class: "ai-hint" }, `${vms.length - 20} more VMs; switch to VM level to see each.`));
@@ -153,13 +153,19 @@ function hardware(ctx, node) {
 
 function owner(ctx, node) {
   const { atlas } = ctx;
-  const projects = [...new Set(node.units.map((u) => u.project).filter(Boolean))];
-  if (!projects.length) return el("p", { class: "ai-hint" }, "Platform part: owned by the platform team.");
-  return projects.map((project) => {
-    const team = atlas.directory.teams.find((t) => t.name === teamOf(atlas, project));
-    if (!team) return section(project, row("team", "none in the directory", "directory", true), later("open incident", "T28"));
+  const units = node.units.filter((u) => u.project);
+  if (!units.length) return el("p", { class: "ai-hint" }, "Platform part: owned by the platform team.");
+  // One section per owning team: the owner fact, else the project's team.
+  const owners = [...new Set(units.map((u) => ownerOf(atlas, u)))];
+  return owners.map((owner) => {
+    const declared = units.filter((u) => ownerOf(atlas, u) === owner).flatMap(factsOf).find((f) => f.name === "owner");
+    const source = declared ? row("owner", declared.value, `declared · ${declared.source}`)
+      : row("owner", "none declared: the project's team", "directory");
+    const team = atlas.directory.teams.find((t) => t.name === owner);
+    if (!team) return section(owner, source, row("team", "none in the directory", "directory", true), later("open incident", "T28"));
     const name = (id) => atlas.directory.users.find((u) => u.id === id)?.name ?? id;
-    return section(project,
+    return section(owner,
+      source,
       row("team", team.name, "directory"),
       row("on call now", team.on_call_now.map(name).join(", ") || "nobody", "directory", !team.on_call_now.length),
       row("members", team.everyone.map(name).join(", "), "directory"),
@@ -192,7 +198,10 @@ function link(ctx, edge) {
       edge.observed ? row("average", `${Math.round(edge.latencyAvg)} ms`, "observed") : row("average", "no data yet", "observed"),
       edge.observed ? row("max", `${edge.latencyMax} ms`, "observed") : null,
       later("p50 / p95 / p99", "T23")),
-    section("Security", later("auth", "T22"), later("encryption", "T22"), later("data carried", "T22")),
+    section("Security",
+      row("auth", edge.auth?.size ? [...edge.auth].join(", ") : "not declared", "declared",
+        [...(edge.auth ?? [])].some((a) => ["none", "password", "public"].includes(a))),
+      row("data at the target", edge.data?.size ? [...edge.data].join(", ") : "none declared", "declared")),
     section(`Route (${edge.links.length} flow${edge.links.length === 1 ? "" : "s"})`, flows,
       edge.links.length > 30 ? el("p", { class: "ai-hint" }, `${edge.links.length - 30} more flows.`) : null),
     commands(),

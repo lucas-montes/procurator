@@ -166,10 +166,10 @@ Dangerous commands ask for confirmation. Command auth is an open decision.
 | Labels on metrics, events and logs: identity (project, env, VM, service) + store paths; generation and revision resolved by the control plane | joining observations to nodes | worker + control plane label index | new | T08, T14 |
 | Directory: users, groups, memberships, on-call, contacts, runbooks | Owners, Incident, on-call, login, view sharing | platform config (Nix) → control plane, `Master.getDirectory` | have | T17 |
 | Declared calls | declared links | `calls` edges in the `Model`, served through the ingress | new | T21 |
-| Service facts: owner group, port protocol and auth, data classes, externals, zone, tags, **with provenance** | Owners, Auth, Data flow, Attack paths, zones, inspector | layered: cluster settings (defaults, tag definitions) → tags → VM → service, resolved in the `deployment` crate's `Cluster` | new | T22 |
+| Service facts: owner group, protocol and auth (per service, not per port), data classes, externals, zone, tags, **with provenance** | Owners, Auth, Data flow, Attack paths, zones, inspector | layered: cluster settings (defaults, tag definitions) → tags → VM → service, resolved by the `deployment` crate's `Settings::resolve` | have | T22 |
 | Generation history per scope (Nix profiles), `diff` between generations, `Plan` previews | Change overlay, rollback | control plane | new | T08 |
 | Topology read (placement, missing/orphan VMs, inventory: machine subnet, VM tap/MAC/IP/bridge) | the whole map | `Master.getTopology` | have | T18 |
-| Effective facts with provenance in the topology | inspector | `Master.getTopology` | new | T22 |
+| Effective facts with provenance in the topology | inspector, `owner:` `auth:` `data:` `tag:` queries, Owner and Zone grouping, link Security | `Master.getTopology` (`ServiceNode.facts`, `tags`) | have | T22 |
 | VM state, health status, time in state | Health, Incident | worker heartbeat (state) and `metrics(since)` (health, from the worker's prober), pulled by the control plane | have | T14 |
 | VM CPU, memory, net/disk counters; service CPU, memory, restarts | Load, inspector | worker `metrics(since)`, pulled by the control plane; `getVmSeries`; systemd accounting (history: `services` table, no read call yet) | have | T14 |
 | North-south req/s, status codes by Host | Traffic, Errors on ingress links | worker ingress, `getRequestSeries` | have | — |

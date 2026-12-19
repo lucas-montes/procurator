@@ -11,6 +11,13 @@ let
   people = config.services.procurator.directory;
   json = pkgs.formats.json { };
   directoryFile = json.generate "procurator-directory.json" people;
+  # Cluster facts (decision D4): defaults for every service and the tags
+  # deployment files may list; tags become a list for the control plane.
+  clusterFacts = config.services.procurator.facts;
+  factsFile = json.generate "procurator-facts.json" {
+    defaults = clusterFacts.defaults;
+    tags = lib.mapAttrsToList (name: facts: { inherit name facts; }) clusterFacts.tags;
+  };
   toml = pkgs.formats.toml { };
   configFile = toml.generate "procurator-control-plane.toml" cfg.settings;
   configPath = "/etc/procurator/control-plane.toml";
@@ -37,6 +44,31 @@ let
   cache = lib.attrByPath [ "deployments" "cache" ] null cfg.settings;
 in
 {
+  options.services.procurator.facts = {
+    defaults = lib.mkOption {
+      type = json.type;
+      default = { };
+      example = { zone = "eu-west"; auth = "jwt"; };
+      description = ''
+        Facts every service has unless a tag, its VM or itself sets them:
+        `owner` (a directory group id), `zone`, `protocol`, `auth`, `data`
+        (a list of classes), `external` (a list of `{ name, host, port }`).
+      '';
+    };
+    tags = lib.mkOption {
+      type = lib.types.attrsOf json.type;
+      default = { };
+      example = {
+        internal-api = { protocol = "http"; auth = "jwt"; };
+        pii = { data = [ "pii" ]; };
+      };
+      description = ''
+        Named bundles of facts a deployment file lists on a VM or service
+        (`tags`). A file listing an undefined tag is refused at publish.
+      '';
+    };
+  };
+
   options.services.procurator.directory = lib.mkOption {
     type = lib.types.nullOr json.type;
     default = null;
@@ -76,7 +108,8 @@ in
   config = lib.mkIf cfg.enable {
     services.procurator.control-plane.settings =
       lib.mapAttrsRecursive (_: lib.mkDefault) defaults
-      // lib.optionalAttrs (people != null) { directory = lib.mkDefault "${directoryFile}"; };
+      // lib.optionalAttrs (people != null) { directory = lib.mkDefault "${directoryFile}"; }
+      // { facts = lib.mkDefault "${factsFile}"; };
 
     # The config lives at a fixed path, so the unit below does not change when
     # the config does. A config change reloads (SIGHUP) instead of restarting.
@@ -101,8 +134,8 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network.target" ];
       reloadTriggers = [ configFile ];
-      # Why a restart: the directory is read once, at start.
-      restartTriggers = lib.optional (people != null) directoryFile;
+      # Why a restart: the directory and the facts are read once, at start.
+      restartTriggers = lib.optional (people != null) directoryFile ++ [ factsFile ];
       # nix-store and nix-env: publishing realises files and sets profiles.
       path = [ config.nix.package ];
 

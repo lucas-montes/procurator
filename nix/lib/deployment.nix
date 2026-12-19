@@ -14,6 +14,8 @@
 #       memoryMiB = 512;
 #       volumes = [ { serial = "data"; sizeMiB = 1024; mount = "/var/lib/web"; } ];
 #       services = [ (procurator.lib.${system}.service { … }) ];
+#       tags = [ "pii" ];              # optional: facts for people and the atlas
+#       facts = { zone = "eu-west"; };
 #     };
 #   }
 #
@@ -61,7 +63,9 @@
       cmdline = baseImage.cmdline;
       volumes = vm.volumes or [];
       services = map serviceEntry vm.services;
-    };
+    }
+    // lib.optionalAttrs ((vm.tags or []) != []) {inherit (vm) tags;}
+    // lib.optionalAttrs ((vm.facts or {}) != {}) {inherit (vm) facts;};
 
   file = {
     version = 3;

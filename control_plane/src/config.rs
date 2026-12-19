@@ -15,6 +15,7 @@ use std::{
 use serde::Deserialize;
 
 use super::deployments::DeploymentsConfig;
+use super::facts::{FactRules, FactRulesError};
 use super::metrics::MetricsConfig;
 use super::people::{Directory, DirectoryError};
 use super::registry::{DeclaredWorker, RegistryError, WorkerId};
@@ -76,6 +77,9 @@ pub struct Config {
     /// The directory file (`src/people/`, JSON from the Nix module); none:
     /// an empty directory.
     directory: Option<std::path::PathBuf>,
+    /// The cluster's fact settings (`src/facts.rs`, JSON from the Nix
+    /// module): defaults and tag definitions; none: neither.
+    facts: Option<std::path::PathBuf>,
 }
 
 impl Config {
@@ -121,6 +125,23 @@ impl Config {
         self.directory
             .as_deref()
             .map_or_else(|| Ok(Directory::default()), Directory::load)
+    }
+
+    /// The fact settings the config names, checked; owners must name a
+    /// group of `directory` when the config names a directory.
+    ///
+    /// # Errors
+    ///
+    /// When the settings file is unreadable or invalid.
+    pub fn load_facts(&self, directory: &Directory) -> Result<FactRules, FactRulesError> {
+        let groups = self.directory.as_ref().map(|_| {
+            directory
+                .groups()
+                .iter()
+                .map(|group| String::from(group.id()))
+                .collect()
+        });
+        FactRules::load(self.facts.as_deref(), groups)
     }
 }
 

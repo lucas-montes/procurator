@@ -9,6 +9,7 @@ pub mod deployments;
 mod directory;
 mod dto;
 mod embedded;
+pub mod facts;
 pub mod logging;
 pub mod metrics;
 mod msglog;
@@ -30,14 +31,16 @@ pub async fn main<T: capnp::traits::Owned + 'static>(
     peers_addr: Vec<SocketAddr>,
     declared: Vec<DeclaredWorker>,
     directory: people::Directory,
+    facts: facts::FactRules,
 ) {
     let (addr, intervals) = (config.addr(), config.intervals());
     let (metrics, deployments) = (config.metrics(), config.deployments());
     let (tx, rx) = channel(100);
     let reload_task = task::spawn(reload::watch(config_path, tx.clone(), addr));
 
-    let mut node =
-        Node::new(rx, peers_addr, declared).with_state_log_interval(intervals.state_log());
+    let mut node = Node::new(rx, peers_addr, declared)
+        .with_state_log_interval(intervals.state_log())
+        .with_facts(facts);
     let store = match metrics {
         Some(metrics) => match metrics::Store::open(metrics).await {
             Ok(store) => Some(store),

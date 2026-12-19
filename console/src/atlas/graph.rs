@@ -16,7 +16,7 @@ use commands::{common_capnp, master_capnp};
 
 use super::model::{
     Atlas, Directory, Drift, Fact, Group, History, Hop, Link, Live, Load, Node, Observed, Port,
-    ServiceCard, Team, User,
+    ServiceCard, ServiceFact, Team, User,
 };
 
 /// What one refresh read from the control plane.
@@ -612,6 +612,18 @@ fn service_cards(
         for port in service.get_ports()? {
             ports.push(Port::new(text(port.get_name()?)?, port.get_number()));
         }
+        let mut facts = Vec::new();
+        for fact in service.get_facts()? {
+            facts.push(ServiceFact::new(
+                text(fact.get_name()?)?,
+                text(fact.get_value()?)?,
+                text(fact.get_source()?)?,
+            ));
+        }
+        let mut tags = Vec::new();
+        for tag in service.get_tags()? {
+            tags.push(text(tag?)?);
+        }
         cards.push(ServiceCard::new(
             (
                 text(service.get_name()?)?,
@@ -624,6 +636,7 @@ fn service_cards(
                 endpoint(service.get_metrics()?)?,
             ),
             text(service.get_health_state()?)?,
+            (facts, tags),
         ));
     }
     Ok(cards)

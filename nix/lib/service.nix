@@ -12,6 +12,8 @@
 #     ports = { http = 8000; };
 #     routes = [ "http" ];                    # ports reachable from outside
 #     calls = [ { service = "api.prod.shop"; port = "http"; } ];
+#     tags = [ "internal-api" ];               # bundles the cluster defines
+#     facts = { owner = "payments"; data = [ "pii" ]; };
 #     health = { port = "http"; path = "/health"; };
 #     metrics = { port = "http"; path = "/metrics"; };
 #   };
@@ -25,6 +27,10 @@
 # ingress (by route host, any project), and the port of each. When the
 # service has settings, their hosts are also written into its config file
 # as `calls` (a list), so the app needs no copy of them.
+#
+# `tags` and `facts` (owner, zone, protocol, auth, data, external) are for
+# people and the atlas only; the cluster's defaults and tags fill what a
+# service and its VM leave out (context/specs/deployment-schema.md).
 {pkgs}: {
   name,
   package,
@@ -35,6 +41,8 @@
   ports ? {},
   routes ? [],
   calls ? [],
+  tags ? [],
+  facts ? {},
   health ? null,
   metrics ? null,
 }: let
@@ -74,6 +82,8 @@ in
       routes = map (port: {inherit port;}) routes;
       calls = map (call: {inherit (call) service port;}) calls;
     }
+    // lib.optionalAttrs (tags != []) {inherit tags;}
+    // lib.optionalAttrs (facts != {}) {inherit facts;}
     // lib.optionalAttrs (config != null) {config = "${config}";}
     // endpoint "health" health
     // endpoint "metrics" metrics

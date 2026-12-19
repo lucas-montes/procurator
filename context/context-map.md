@@ -65,6 +65,7 @@ Quick navigation for AI sessions working on Procurator.
   - **API:**
     - `Model::parse(&json)` (strings borrowed from the input) → `Model`; `Model::diff(&new)` → `Changes`;
     - `Cluster::new(&models, &workers)` (`Worker` + `Ceiling`); `Cluster::plan(&Applied, &Status)` → `Plan`;
+    - `Settings::parse(&json)` (cluster fact defaults and tags) → `Settings::resolve(&model, is_group)` → `ServiceFacts` (`Fact`: name, `Value`, `Source` layer), error `FactsError` (`model/facts.rs`);
     - errors `ParseError` (`Invalid` = `Path` + `Rule`, allocation-free), `ClusterError`, `LedgerError`;
     - IDs `ScopeId`, `VmId`, `ServiceId`;
     - `Plan::steps()` → `Step` (`worker()`, `encode(Command builder)`); `Worker::read(Registration)`, `Status::read(Heartbeat)`, errors `ReportError`.
@@ -90,6 +91,7 @@ Quick navigation for AI sessions working on Procurator.
 - `control_plane/src/deployments/` - publish by store path: `book.rs` (`Deployments`: publish, rollback, retention, reads), `profiles.rs` (a Nix profile per scope), `nix.rs` (realise, roots), `cache_roots.rs` (cache GC roots), `labels.rs` (store path → generation), `config.rs` (`[deployments]`)
 - `control_plane/src/directory.rs` - `Sessions`: each registered worker's `Worker` capability, kept per connection (schema 3); `worker/src/session.rs` - the worker's `register` and `heartbeat` calls
 - `control_plane/src/topology.rs` - `getTopology`: builds the `Topology` message from the node's scopes, registrations, heartbeat reports, inventories and drift
+- `control_plane/src/facts.rs` - `FactRules`: the cluster's fact settings (`[facts]` file from `services.procurator.facts`) and the directory's group ids; checks published files, resolves facts into the topology.
 - `control_plane/src/people/` - the directory (`specs/directory.md`): `directory.rs` (load, validate, nested members, on-call at a time), `wire.rs` (`getDirectory` encoding), `error.rs`
 
 ### Design system (`ui/`)

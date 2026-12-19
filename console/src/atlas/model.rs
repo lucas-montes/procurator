@@ -219,6 +219,31 @@ pub struct ServiceCard {
     /// The worker's last result (`passing`, `retrying`, `failing`); empty:
     /// not reported.
     health_state: String,
+    /// Effective facts (D4) with the layer each came from.
+    facts: Vec<ServiceFact>,
+    /// The VM's tags, then the service's.
+    tags: Vec<String>,
+}
+
+/// One effective fact of a service: `owner`, `zone`, `protocol`, `auth`,
+/// `data`, `external`; `source` is `cluster default`, `tag <name>`, `VM`
+/// or `service`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ServiceFact {
+    name: String,
+    value: String,
+    source: String,
+}
+
+impl ServiceFact {
+    #[must_use]
+    pub fn new(name: String, value: String, source: String) -> Self {
+        Self {
+            name,
+            value,
+            source,
+        }
+    }
 }
 
 impl ServiceCard {
@@ -228,6 +253,7 @@ impl ServiceCard {
         ports: Vec<Port>,
         (health_endpoint, metrics_endpoint): (Option<String>, Option<String>),
         health_state: String,
+        (facts, tags): (Vec<ServiceFact>, Vec<String>),
     ) -> Self {
         Self {
             name,
@@ -237,6 +263,8 @@ impl ServiceCard {
             health_endpoint,
             metrics_endpoint,
             health_state,
+            facts,
+            tags,
         }
     }
 }

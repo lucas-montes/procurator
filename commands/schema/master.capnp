@@ -172,6 +172,19 @@ struct ServiceNode {
   healthState @7 :Text;      # the worker's last result; empty: not reported
   # Declared calls: host `<service>.<environment>.<project>` and port name.
   calls @8 :List(RouteNode);
+  # Effective facts (D4), each with the layer it came from.
+  facts @9 :List(FactNode);
+  # The VM's tags, then the service's.
+  tags @10 :List(Text);
+}
+
+# One effective fact: `owner`, `zone`, `protocol`, `auth`, `data` (classes,
+# comma-separated) or `external` (`<name> <host>:<port>`, comma-separated);
+# `source` is `cluster default`, `tag <name>`, `VM` or `service`.
+struct FactNode {
+  name @0 :Text;
+  value @1 :Text;
+  source @2 :Text;
 }
 
 struct PortNode {

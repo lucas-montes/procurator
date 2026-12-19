@@ -24,6 +24,10 @@ async fn main() {
         tracing::error!(%err, "Invalid directory");
         std::process::exit(1);
     });
+    let facts = config.load_facts(&directory).unwrap_or_else(|err| {
+        tracing::error!(%err, "Invalid fact settings");
+        std::process::exit(1);
+    });
     tracing::info!(
         hostname = %config.hostname(),
         addr = %config.addr(),
@@ -40,6 +44,7 @@ async fn main() {
         Vec::new(),
         declared,
         directory,
+        facts,
     )
     .await;
 }
