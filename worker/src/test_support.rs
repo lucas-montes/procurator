@@ -122,14 +122,6 @@ impl Handle for FakeHandle {
     async fn resume(&self) -> Result<(), HandleError> {
         Ok(())
     }
-
-    async fn snapshot(&self, _destination: PathBuf) -> Result<(), HandleError> {
-        Ok(())
-    }
-
-    async fn backup_disk(&self, _destination: PathBuf) -> Result<(), HandleError> {
-        Ok(())
-    }
 }
 
 /// Fake factory: infallible creation, [`Handle`]s never touch a hypervisor.

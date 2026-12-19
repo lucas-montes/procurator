@@ -228,7 +228,6 @@ impl VmFactory for Factory {
             client,
             child,
             vm_dir.vm_dir,
-            artifacts.root_disk,
             tap,
             vm_id.clone(),
             self.ip_allocator.clone(),
@@ -456,8 +455,6 @@ impl ArtifactsResolver for LocalArtifactResolver {
 struct Artifacts {
     /// One path per disk of the spec, in order, as cloud-hypervisor opens it.
     disk_paths: Vec<String>,
-    /// The per-VM copy of the root disk (format 1), for backups.
-    root_disk: Option<PathBuf>,
     serial_log: PathBuf,
 }
 
@@ -537,7 +534,6 @@ async fn prepare_artifacts<A: ArtifactsResolver>(
     A::verify(Path::new(spec.initramfs())).await?;
 
     let mut disk_paths = Vec::with_capacity(spec.disks().len());
-    let mut root_disk = None;
     for disk in spec.disks() {
         let path = match disk.role() {
             DiskRole::Root => {
@@ -545,7 +541,6 @@ async fn prepare_artifacts<A: ArtifactsResolver>(
                 A::verify(source).await?;
                 let copy = vm_dir.join("root.img");
                 A::fetch(source, &copy).await?;
-                root_disk = Some(copy.clone());
                 copy
             }
             DiskRole::Store => {
@@ -581,7 +576,6 @@ async fn prepare_artifacts<A: ArtifactsResolver>(
 
     Ok(Artifacts {
         disk_paths,
-        root_disk,
         serial_log,
     })
 }
@@ -855,8 +849,7 @@ mod tests {
                 .unwrap();
 
         // Writable disk is a copy inside vm_dir.
-        let copy = result.root_disk.as_ref().expect("a root disk copy");
-        assert_eq!(copy, &vm_dir.join("root.img"));
+        let copy = vm_dir.join("root.img");
         assert_eq!(result.disk_paths, [copy.to_str().unwrap()]);
         assert!(copy.exists());
         assert_eq!(std::fs::read(copy).unwrap(), b"fake-root-disk");
@@ -923,7 +916,6 @@ mod tests {
             [store.to_str().unwrap(), volume.to_str().unwrap()],
             "the store image is used in place, the volume lives under the VM key"
         );
-        assert!(first.root_disk.is_none());
         assert!(!vm_dir.join("root.img").exists(), "nothing is copied");
         assert_eq!(std::fs::metadata(&volume).unwrap().len(), 4 * 1024 * 1024);
 

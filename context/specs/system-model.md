@@ -108,7 +108,7 @@ plane, and `services.procurator.monolith` exists. For a manual run:
 | Networking | One tap from the worker; the address comes from `procurator.ip/gw/pfx` on the cmdline (`nix/lib/vm/base.nix`). | `interfaces` (tap, macvtap, bridge, user), MAC, vhost, offload; the address is the guest's job (networkd). |
 | Guest channels | None. | vsock (`vsock.cid`, SSH over vsock), `credentialFiles` (systemd credentials, for secrets), shares (virtiofs/9p). |
 | Hypervisors | cloud-hypervisor. | qemu, cloud-hypervisor, firecracker, crosvm, kvmtool, stratovirt, alioth, vfkit. |
-| Running VMs | Our worker: CH API socket, IP pool, tap, serial log, snapshots, pull from the control plane. | A generated runner shell script per VM and a host module (`microvm.vms`, systemd units). No scheduler, no multi-host orchestration. |
+| Running VMs | Our worker: CH API socket, IP pool, tap, serial log, pull from the control plane. | A generated runner shell script per VM and a host module (`microvm.vms`, systemd units). No scheduler, no multi-host orchestration. |
 | Maintenance | Ours, small. | Community-maintained, tuned for fast boot; an external flake input. |
 
 Decision (2026-11-25): `mkVm` stays the VM layer. No microvm.nix input and

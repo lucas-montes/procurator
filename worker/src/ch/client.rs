@@ -9,7 +9,7 @@ use hyper::{Method, Request, Uri};
 use hyper_util::client::legacy::Client as HyperClient;
 use hyperlocal::{UnixClientExt, UnixConnector, Uri as UnixUri};
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
 use tracing::{debug, info};
 
 use super::{dtos::VmConfigRef, errors::Error};
@@ -23,12 +23,6 @@ pub struct Client {
     http: HyperClient<UnixConnector, Full<Bytes>>,
     /// VM this process runs, named in message lines as `vmm:<id>`.
     vm_id: String,
-}
-
-// Request structure used to serialize snapshot requests to the CH API.
-#[derive(Serialize)]
-struct SnapshotRequest<'a> {
-    destination_url: &'a str,
 }
 
 impl Client {
@@ -116,24 +110,6 @@ impl Client {
     /// `tx_bytes`, block `read_bytes` / `write_bytes`, keyed by device id.
     pub async fn counters(&self) -> Result<serde_json::Value, Error> {
         self.call(Method::GET, "vm.counters", Bytes::new()).await
-    }
-
-    /// Take a CH snapshot (memory + device state) into `destination_url`.
-    ///
-    /// The URL must be a `file://` URL pointing to an existing directory; CH will write
-    /// `config.json`, `memory-ranges` and `state.json` inside it.
-    /// The VM **must be paused** before calling this.
-    pub async fn snapshot(&self, destination_url: &str) -> Result<(), Error> {
-        let req = SnapshotRequest { destination_url };
-        let body = serde_json::to_string(&req)?;
-        debug!(%destination_url, "vm.snapshot request");
-
-        let resp: serde_json::Value = self
-            .call(Method::PUT, "vm.snapshot", Bytes::from(body))
-            .await?;
-
-        info!(?resp, "vm.snapshot succeeded");
-        Ok(())
     }
 }
 

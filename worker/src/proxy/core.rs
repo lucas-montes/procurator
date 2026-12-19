@@ -629,20 +629,6 @@ mod tests {
         async fn resume(&self) -> Result<(), crate::vmm::HandleError> {
             Ok(())
         }
-
-        async fn snapshot(
-            &self,
-            _destination: std::path::PathBuf,
-        ) -> Result<(), crate::vmm::HandleError> {
-            Ok(())
-        }
-
-        async fn backup_disk(
-            &self,
-            _destination: std::path::PathBuf,
-        ) -> Result<(), crate::vmm::HandleError> {
-            Ok(())
-        }
     }
 
     #[derive(Debug)]

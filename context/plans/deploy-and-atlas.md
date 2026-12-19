@@ -537,7 +537,7 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
 ### T32: Commands
 - **Boundaries (after T31):**
   - **The catalogue per target, as in the spec:**
-    - existing worker RPCs: logs, pause, resume, delete or recreate, snapshot;
+    - existing worker RPCs: logs, pause, resume, delete or recreate; snapshot and disk backup were removed from the schema while nothing called them (2026-12-19), so this task adds them back as RPCs (the cloud-hypervisor `vm.snapshot` call and a paused copy of the disk);
     - control plane: roll back (T08's RPC); new: cordon, drain, pause all;
     - worker: restart a service (a `restartService` command); new: packet capture for N seconds on a tap (bounded size, downloadable), and throttle or block a flow (nftables rules on the tap, with expiry, coexisting with T21's generated rules);
     - "trace a request" uses `getTrace` (T23);

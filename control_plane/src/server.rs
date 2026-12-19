@@ -1477,22 +1477,6 @@ mod tests {
             capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
         }
 
-        fn snapshot_vm(
-            &mut self,
-            _: commands::worker_capnp::worker::SnapshotVmParams<capnp::any_pointer::Owned>,
-            _: commands::worker_capnp::worker::SnapshotVmResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
-        fn backup_disk(
-            &mut self,
-            _: commands::worker_capnp::worker::BackupDiskParams<capnp::any_pointer::Owned>,
-            _: commands::worker_capnp::worker::BackupDiskResults<capnp::any_pointer::Owned>,
-        ) -> capnp::capability::Promise<(), capnp::Error> {
-            capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
-        }
-
         fn execute(
             &mut self,
             _: commands::worker_capnp::worker::ExecuteParams<capnp::any_pointer::Owned>,
