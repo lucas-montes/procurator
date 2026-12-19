@@ -55,6 +55,8 @@
         inherit baseImage;
         # A deployment file's service entry (nix/lib/service.nix).
         service = import ./nix/lib/service.nix { inherit pkgs; };
+        # A deployment file (nix/lib/deployment.nix).
+        deployment = import ./nix/lib/deployment.nix { inherit pkgs baseImage; };
       };
 
       packages.${system} = packagesFor system // {

@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T10 done. Next: T11. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T11 done. Next: T12. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -263,7 +263,13 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - store paths keep their string context.
 - **Done:** the output resolves with `deployment`, and `nix path-info -r` of the file lists the base image, the package and the config.
 - **Verify:** build the example's file, then resolve it in a test fixture.
-- Status: todo
+- Status: done (2026-12-19), with its test fixture not written.
+  - **Built:** `nix/lib/deployment.nix` (`lib.<system>.deployment`). Placement is `worker = "<id>"` (static); `self` gives the revision; a service with more than one route is refused (its host is fixed by its name).
+  - **Evidence:**
+    - a sample file (one VM, a service with settings, a secret, a route and a health check) built from the repo's flake: hosts `web.dev.shop`, the base image's kernel, initrd and cmdline, and `revision` = `b640557…-dirty`;
+    - `nix path-info -r` of the file lists the kernel, initrd, NixOS system, the package and the config file;
+    - published to a scratch control plane with `pcr-test cp publish`: generation 1, the VM pending on `worker-1`. Publishing parses the file with `deployment` and checks it against the workers.
+  - **Not done:** the test fixture resolving a Nix-built file in `deployment`'s tests, which needs the user's go-ahead.
 
 ### T12: `service_runtime` crate
 - **Boundaries:** `trait ServiceRuntime` (async):
