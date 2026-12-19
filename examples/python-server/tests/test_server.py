@@ -5,12 +5,19 @@ from urllib.request import urlopen
 
 import pytest
 
-from hello.server import greeting, make_server
+from hello.server import Settings, greeting, make_server
 
 
 @pytest.fixture
-def base_url():
-    server = make_server("127.0.0.1", 0)
+def config(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"port": 0, "name": "tests"}))
+    return path
+
+
+@pytest.fixture
+def base_url(config):
+    server = make_server("127.0.0.1", 0, Settings(config))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     yield f"http://127.0.0.1:{server.server_address[1]}"
@@ -31,8 +38,7 @@ def test_health(base_url):
     assert get(f"{base_url}/health") == (200, {"status": "ok"})
 
 
-def test_root_greets(base_url, monkeypatch):
-    monkeypatch.setenv("HELLO_NAME", "tests")
+def test_root_greets(base_url):
     status, body = get(f"{base_url}/")
     assert status == 200
     assert body["message"] == "Hello, tests!"

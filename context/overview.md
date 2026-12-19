@@ -33,8 +33,8 @@
       to `deploy.url`).
   - The root `procurator` binary runs CI, repohub, cache and optionally the
     control plane in one process.
-  - **No Nix library currently produces a `procuratorDeployment`** (deleted
-    2026-12-04).
+  - `procurator.lib.<system>.service` and `.deployment` produce a
+    `procuratorDeployment` (schema 3); `examples/python-server` uses them.
   - **Open:** real access control (blocked on repohub credentials), VM
     isolation (`specs/ci-isolation.md`), the hook port and token, deploy
     ordering.

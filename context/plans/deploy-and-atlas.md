@@ -405,7 +405,10 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   11. Break the health path: the service turns failing, with an event.
   - **From T13, checked here:** restart the worker unit with the VM running: it is restored before the worker registers (`vm_restore_failed` absent), and its units show in the heartbeat; `virtiofsd --sandbox=namespace` works under the NixOS unit (else switch to `--sandbox=none`); the T09 checks (`applied` path and persisted ledger, `busy`, in-flight bound, refill of an emptied worker, move order).
 - **Verify:** the commands and outputs are recorded in the README's verified section, with the date.
-- Status: todo
+- Status: in progress (2026-12-19).
+  - **Built:** the app reads `--config` (port, name) and rereads it on SIGHUP, no env vars, and reports the `token` credential; `flake.nix` uses `lib.service` and `lib.deployment` (outputs `packages.default`, `apps.default`, top-level `procuratorDeployment`, as the CI reads it); `service.nix`, `vm.nix`, `services/hello.nix` and `vm-image` removed; README walks the devtools flow. `nix build .#procuratorDeployment` builds (pytest ran in the build); checked by hand: `/` greets, SIGHUP after a config change greets with the new name, the credential shows as set.
+  - **App tests:** the existing ones adapted to the config file; the reload test the boundary asks for was not written (rule: ask first). Proposed: write a config, start the server on it, change the name, call `Settings.reload` (or send SIGHUP to a subprocess), and check `/` greets with the new name.
+  - **Not done:** the manual run (steps 1–11 and the T13/T09 checks). It needs a cluster built from this tree: control plane, cache and a worker with TAP rights and virtiofsd. The host's installed services predate this tree's schema.
 
 ### T17: Directory (independent, any time)
 - **Boundaries:**
