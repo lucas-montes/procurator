@@ -137,21 +137,39 @@ pub async fn check<I: Index>(index: &I) {
 /// cache `one` holds `x.nar` claimed by `A` (accessed 100) and `B` (200).
 async fn check_lifecycle<I: Index>(index: &I) {
     // Staleness: ordered by last access, filtered by cutoff, limited.
-    assert_eq!(index.stale_narinfos("one", None, 10).await.unwrap(), [A, B]);
-    assert_eq!(index.stale_narinfos("one", None, 1).await.unwrap(), [A]);
     assert_eq!(
-        index.stale_narinfos("one", Some(150), 10).await.unwrap(),
+        index.stale_narinfos("one", None, &[], 10).await.unwrap(),
+        [A, B]
+    );
+    assert_eq!(
+        index.stale_narinfos("one", None, &[], 1).await.unwrap(),
         [A]
     );
     assert_eq!(
-        index.stale_narinfos("one", Some(50), 10).await.unwrap(),
+        index
+            .stale_narinfos("one", Some(150), &[], 10)
+            .await
+            .unwrap(),
+        [A]
+    );
+    assert_eq!(
+        index
+            .stale_narinfos("one", Some(50), &[], 10)
+            .await
+            .unwrap(),
         [] as [std::string::String; 0]
     );
     // Touch only moves entries older than the threshold.
     index.touch_narinfo("one", A, 300, 50).await.unwrap();
-    assert_eq!(index.stale_narinfos("one", None, 10).await.unwrap(), [A, B]);
+    assert_eq!(
+        index.stale_narinfos("one", None, &[], 10).await.unwrap(),
+        [A, B]
+    );
     index.touch_narinfo("one", A, 300, 150).await.unwrap();
-    assert_eq!(index.stale_narinfos("one", None, 10).await.unwrap(), [B, A]);
+    assert_eq!(
+        index.stale_narinfos("one", None, &[], 10).await.unwrap(),
+        [B, A]
+    );
 
     // Deleting one of two paths keeps the shared NAR; the last frees it.
     assert!(index.blob_referenced(&Digest::of(b"xx")).await.unwrap());

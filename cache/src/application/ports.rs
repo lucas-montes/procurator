@@ -291,11 +291,12 @@ pub trait Index: Send + Sync + 'static {
     fn usage(&self, cache: &str) -> impl Future<Output = Result<Usage, IndexError>> + Send;
 
     /// Store hashes least-recently accessed first, optionally only those
-    /// last accessed before a cutoff.
+    /// last accessed before a cutoff, never one in `keep` (sorted).
     fn stale_narinfos(
         &self,
         cache: &str,
         accessed_before: Option<i64>,
+        keep: &[String],
         limit: u32,
     ) -> impl Future<Output = Result<Vec<String>, IndexError>> + Send;
 
@@ -313,6 +314,24 @@ pub trait Index: Send + Sync + 'static {
         &self,
         created_before: i64,
     ) -> impl Future<Output = Result<u64, IndexError>> + Send;
+
+    /// Root `hash` in `cache` (a no-op when already rooted).
+    fn add_root(
+        &self,
+        cache: &str,
+        hash: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), IndexError>> + Send;
+
+    /// Unroot `hash` in `cache`; `false` when it was not rooted.
+    fn remove_root(
+        &self,
+        cache: &str,
+        hash: &str,
+    ) -> impl Future<Output = Result<bool, IndexError>> + Send;
+
+    /// The store hashes rooted in `cache`, sorted.
+    fn roots(&self, cache: &str) -> impl Future<Output = Result<Vec<String>, IndexError>> + Send;
 
     /// Whether any cache still links a blob.
     fn blob_referenced(

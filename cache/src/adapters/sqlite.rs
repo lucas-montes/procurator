@@ -13,7 +13,7 @@ use crate::domain::digest::Digest;
 use crate::domain::stats::StatsPoint;
 
 /// Tables and indexes, created on open.
-const SCHEMA: [&str; 8] = [
+const SCHEMA: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS tokens (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -59,6 +59,13 @@ const SCHEMA: [&str; 8] = [
         upload_bytes INTEGER NOT NULL,
         PRIMARY KEY (cache, resolution, bucket)
     )",
+    // GC roots: store hashes whose closures GC keeps.
+    "CREATE TABLE IF NOT EXISTS roots (
+        cache TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (cache, hash)
+    )",
 ];
 
 /// An index stored in one `SQLite` file.
@@ -75,6 +82,26 @@ fn unsigned(value: i64) -> u64 {
 /// Sizes beyond `i64::MAX` cannot occur; saturate rather than wrap.
 fn signed(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// `values` as a JSON array of strings, for `json_each`.
+fn json_array(values: &[String]) -> String {
+    let mut out = String::from("[");
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for c in value.chars() {
+            if matches!(c, '"' | '\\') {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
 }
 
 /// Read a stored digest column.
@@ -394,17 +421,21 @@ impl Index for SqliteIndex {
         &self,
         cache: &str,
         accessed_before: Option<i64>,
+        keep: &[String],
         limit: u32,
     ) -> impl Future<Output = Result<Vec<String>, IndexError>> + Send {
+        let keep = json_array(keep);
         async move {
             sqlx::query_scalar(
                 "SELECT hash FROM narinfos
                  WHERE cache = ?1 AND (?2 IS NULL OR last_access < ?2)
+                 AND hash NOT IN (SELECT value FROM json_each(?4))
                  ORDER BY last_access, hash LIMIT ?3",
             )
             .bind(cache)
             .bind(accessed_before)
             .bind(limit)
+            .bind(keep)
             .fetch_all(&self.pool)
             .await
             .map_err(IndexError::new)
@@ -461,6 +492,53 @@ impl Index for SqliteIndex {
             .await
             .map_err(IndexError::new)?;
             Ok(done.rows_affected())
+        }
+    }
+
+    fn add_root(
+        &self,
+        cache: &str,
+        hash: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), IndexError>> + Send {
+        async move {
+            sqlx::query(
+                "INSERT INTO roots (cache, hash, created_at) VALUES (?, ?, ?)
+                 ON CONFLICT (cache, hash) DO NOTHING",
+            )
+            .bind(cache)
+            .bind(hash)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(IndexError::new)?;
+            Ok(())
+        }
+    }
+
+    fn remove_root(
+        &self,
+        cache: &str,
+        hash: &str,
+    ) -> impl Future<Output = Result<bool, IndexError>> + Send {
+        async move {
+            let done = sqlx::query("DELETE FROM roots WHERE cache = ? AND hash = ?")
+                .bind(cache)
+                .bind(hash)
+                .execute(&self.pool)
+                .await
+                .map_err(IndexError::new)?;
+            Ok(done.rows_affected() > 0)
+        }
+    }
+
+    fn roots(&self, cache: &str) -> impl Future<Output = Result<Vec<String>, IndexError>> + Send {
+        async move {
+            sqlx::query_scalar("SELECT hash FROM roots WHERE cache = ? ORDER BY hash")
+                .bind(cache)
+                .fetch_all(&self.pool)
+                .await
+                .map_err(IndexError::new)
         }
     }
 

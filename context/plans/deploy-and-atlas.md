@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T06 done. Next: T07. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
+Status: T01–T07 done. Next: T08. T17 (directory) can run at any time. Deploying is down until T09 and T13: `getAssignment`, `pushData` and the worker pull loop were removed on 2026-12-19 (the user), ahead of T13.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -136,7 +136,10 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - **Context:** `context-map.md`'s cache entry.
 - **Done:** a rooted closure survives both expiry and quota eviction; unrooting it makes it collectable again; an unauthorised caller is refused.
 - **Verify:** `cargo test -p cache`, `cargo clippy -p cache`.
-- Status: todo
+- Status: done (2026-12-19).
+  - **Built:** a `roots` table per cache in both indexes; a `root` grant (`read` < `write` < `root`, one grant per cache as before); `PUT`/`DELETE /_api/v1/caches/<cache>/roots/<hash>` and `GET …/roots`; each GC pass walks every root's closure through the stored narinfos' `References` and `stale_narinfos` excludes it, so expiry and eviction both skip it, and eviction stops when only kept paths are left.
+  - **Checks:** `cargo test -p cache --all-features` (existing 49, SQLite contract included): pass. `cargo clippy --workspace --all-targets -D warnings`: clean. No new tests (the user's rule; proposals in the report).
+  - **Manual run** (release binary, GC every 2 s): `nix copy` of `gnused` (5-path closure) and one loose path; root `gnused`; restart at a 1 KiB quota: the loose path is evicted (404), all 5 closure paths stay (200), later passes evict nothing; unroot: the next pass evicts the 5 and frees 8.2 MB. Anonymous `PUT` 401, a `write` token 403, a bad hash 400, an unknown cache 404, a second unroot 404. Expiry was not run (retention is in days); it uses the same exclusion.
 
 ### T08: Control plane: publish by store path, generations, history
 - **Boundaries:**

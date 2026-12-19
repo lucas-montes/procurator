@@ -102,14 +102,14 @@ Read-only web UI built only from the services' own JSON logs (no RPC, no pushed 
 
 ### Cache (`cache/`)
 Embeddable artifact cache in a hexagonal layout: named public/private caches, token auth, Nix front-end only. Plain HTTP, no TLS.
-- `cache/src/domain/` - Pure rules: `cache.rs` (names, visibility, spec), `digest.rs` (SHA-256, nix32), `access.rs` (principals, grants, authorize), `nix/` (narinfo, NAR file names, signing)
-- `cache/src/application/` - `Service` with every use case (`nix.rs`, `tokens.rs`, `gc.rs`, `stats.rs`: hit/miss/upload counters flushed into retention tiers) and `ports.rs` (`BlobStore`, `Index`, `Clock`, `Entropy`); `maintenance.rs`: GC + stats loop
-- `cache/src/adapters/` - `http/` (axum router: Nix routes under `/<cache>/`, token API under `/_api/v1/tokens`), `fs.rs` (disk blobs), `sqlite.rs` (index), `memory.rs` (in-memory blobs and index), `system.rs` (clock, randomness)
+- `cache/src/domain/` - Pure rules: `cache.rs` (names, visibility, spec), `digest.rs` (SHA-256, nix32), `access.rs` (principals, grants, authorize; permissions `read` < `write` < `root`), `nix/` (narinfo with its reference hashes, NAR file names, signing)
+- `cache/src/application/` - `Service` with every use case (`nix.rs`, `tokens.rs`, `roots.rs` (GC roots), `gc.rs` (walks rooted closures, then expiry and eviction skip them), `stats.rs`: hit/miss/upload counters flushed into retention tiers) and `ports.rs` (`BlobStore`, `Index`, `Clock`, `Entropy`); `maintenance.rs`: GC + stats loop
+- `cache/src/adapters/` - `http/` (axum router: Nix routes under `/<cache>/`, token API under `/_api/v1/tokens`, GC roots under `/_api/v1/caches/<cache>/roots`), `fs.rs` (disk blobs), `sqlite.rs` (index; `roots` table), `memory.rs` (in-memory blobs and index), `system.rs` (clock, randomness)
 - `cache/src/config.rs`, `cache/src/main.rs` - TOML config and the composition root
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
 - **Plan:** `plans/platform-local.md` (the user, 2026-12-04): rebuild the platform's Nix. Control plane, cache and console on the host (`~/.dotfiles/services/procurator.nix`), worker-1 on the host (NixOS unit `procurator-worker`), worker-2 in QEMU with its own store (`nix run .#worker`); then deploy `examples/python-server` through the control plane with `pcr-test cp` and test workers directly with `pcr-test worker` (`devtools/`). Tool reference: [devtools/README.md](../devtools/README.md). No end-to-end scenario is kept there yet (see the plan). Decision: `decisions/cp-worker-separate.md`.
   - **The CI still deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), but the Nix that produced one (mkVm, mkSystem, format 1/2 releases) was deleted on 2026-12-04, and so were the plans that built it (system-model, ci-service, observability-ui, manual-flow-test and others). CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
-- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3, publish by store path, control-plane reconciler, dumb workers, python-server example), then the console atlas. T01–T06 done, next T07
+- **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3, publish by store path, control-plane reconciler, dumb workers, python-server example), then the console atlas. T01–T07 done, next T08
 - **Pending plan:** `plans/rust-log-env-var.md` (T01 done, T02 pending)
 - **Completed plan:** `plans/healthcheck.md` (T01–T05 done)
 - **Completed plan:** `plans/orchestrator-lifecycle.md` (T01–T04 done)

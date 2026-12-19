@@ -240,6 +240,16 @@ impl<'a> Narinfo<'a> {
         self.store_hash
     }
 
+    /// The hash parts of the `References` base names, in order. Why: GC
+    /// walks a rooted path's closure through them.
+    pub fn reference_hashes(&self) -> impl Iterator<Item = StoreHash<'a>> + use<'a> {
+        // Why: `parse` checked every reference is a `<hash>-<name>` base name.
+        self.references
+            .split_whitespace()
+            .filter_map(|reference| reference.split_once('-'))
+            .filter_map(|(hash, _)| StoreHash::parse(hash).ok())
+    }
+
     /// The NAR file `URL` points at.
     #[must_use]
     pub fn nar_file(&self) -> NarFile<'a> {

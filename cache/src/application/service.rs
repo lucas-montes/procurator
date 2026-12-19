@@ -4,6 +4,7 @@
 
 mod gc;
 mod nix;
+mod roots;
 mod stats;
 #[cfg(test)]
 mod tests;

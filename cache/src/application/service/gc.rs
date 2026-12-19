@@ -1,11 +1,13 @@
 //! Garbage collection: retention, eviction, and the orphan sweep.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 
 use super::Service;
 use crate::application::ServiceError;
 use crate::application::ports::{BlobStore, Clock, Entropy, Index};
 use crate::domain::cache::CacheSpec;
+use crate::domain::nix::Narinfo;
 
 /// Entries examined per index round trip.
 const BATCH: u32 = 256;
@@ -70,7 +72,8 @@ where
     I: Index,
     E: Clock + Entropy,
 {
-    /// Run one GC pass over every cache, then sweep unreferenced blobs.
+    /// Run one GC pass over every cache, keeping rooted closures, then sweep
+    /// unreferenced blobs.
     /// Why: it takes no caller — only the embedding program schedules it.
     ///
     /// # Errors
@@ -80,8 +83,9 @@ where
             let now = self.env.now();
             let mut report = GcReport::default();
             for spec in &self.caches {
-                report.expired += self.expire(spec, now).await?;
-                report.evicted += self.evict(spec).await?;
+                let kept = self.kept(spec.name().as_str(), spec.store_dir()).await?;
+                report.expired += self.expire(spec, &kept, now).await?;
+                report.evicted += self.evict(spec, &kept).await?;
             }
             report.unlinked_nars = self
                 .index
@@ -102,10 +106,46 @@ where
         }
     }
 
-    /// Drop paths not read within the cache's retention age.
+    /// Every store hash in a rooted closure of `cache`, sorted: what GC
+    /// keeps. Walked through the stored narinfos' `References`; a path not
+    /// held stops its branch.
+    fn kept(
+        &self,
+        cache: &str,
+        store_dir: &str,
+    ) -> impl Future<Output = Result<Vec<String>, ServiceError>> + Send {
+        async move {
+            let mut kept = BTreeSet::new();
+            let mut pending = self.index.roots(cache).await?;
+            while let Some(hash) = pending.pop() {
+                if kept.contains(&hash) {
+                    continue;
+                }
+                if let Some(body) = self.index.narinfo(cache, &hash).await? {
+                    match Narinfo::parse(&body, store_dir) {
+                        Ok(narinfo) => pending.extend(
+                            narinfo
+                                .reference_hashes()
+                                .filter(|reference| !kept.contains(reference.as_str()))
+                                .map(|reference| String::from(reference.as_str())),
+                        ),
+                        // Why: stored bodies passed `parse` on upload; one
+                        // that no longer does keeps only itself.
+                        Err(error) => {
+                            tracing::warn!(cache, hash, %error, "stored narinfo does not parse");
+                        }
+                    }
+                }
+                kept.insert(hash);
+            }
+            Ok(kept.into_iter().collect())
+        }
+    }
+    /// Drop paths not read within the cache's retention age, except `kept`.
     fn expire(
         &self,
         spec: &CacheSpec,
+        kept: &[String],
         now: i64,
     ) -> impl Future<Output = Result<u64, ServiceError>> + Send {
         async move {
@@ -117,7 +157,7 @@ where
             loop {
                 let stale = self
                     .index
-                    .stale_narinfos(cache, Some(now - retention), BATCH)
+                    .stale_narinfos(cache, Some(now - retention), kept, BATCH)
                     .await?;
                 if stale.is_empty() {
                     return Ok(removed);
@@ -130,8 +170,13 @@ where
         }
     }
 
-    /// Evict least-recently-read paths from a cache above its high-water mark.
-    fn evict(&self, spec: &CacheSpec) -> impl Future<Output = Result<u64, ServiceError>> + Send {
+    /// Evict least-recently-read paths, except `kept`, from a cache above its
+    /// high-water mark. A cache whose kept paths alone exceed it stays above.
+    fn evict(
+        &self,
+        spec: &CacheSpec,
+        kept: &[String],
+    ) -> impl Future<Output = Result<u64, ServiceError>> + Send {
         async move {
             let quota = spec.quota_bytes();
             let cache = spec.name().as_str();
@@ -142,7 +187,7 @@ where
             let target = percent_of(quota, LOW_WATER_PERCENT);
             let mut removed = 0;
             while used > target {
-                let oldest = self.index.stale_narinfos(cache, None, BATCH).await?;
+                let oldest = self.index.stale_narinfos(cache, None, kept, BATCH).await?;
                 if oldest.is_empty() {
                     break;
                 }

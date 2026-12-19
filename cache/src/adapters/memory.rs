@@ -136,6 +136,8 @@ struct Tables {
     narinfos: BTreeMap<(String, String), NarinfoRow>,
     /// (cache, resolution, bucket) to its counts.
     stats: BTreeMap<(String, i64, i64), StatsPoint>,
+    /// (cache, store hash) to when it was rooted.
+    roots: BTreeMap<(String, String), i64>,
 }
 
 impl Tables {
@@ -316,14 +318,19 @@ impl Index for MemoryIndex {
         &self,
         cache: &str,
         accessed_before: Option<i64>,
+        keep: &[String],
         limit: u32,
     ) -> impl Future<Output = Result<Vec<String>, IndexError>> + Send {
         let tables = lock(&self.tables);
         let mut rows: Vec<(i64, &str)> = tables
             .narinfos
             .iter()
-            .filter(|((c, _), row)| {
-                c == cache && accessed_before.is_none_or(|cutoff| row.last_access < cutoff)
+            .filter(|((c, hash), row)| {
+                c == cache
+                    && accessed_before.is_none_or(|cutoff| row.last_access < cutoff)
+                    && keep
+                        .binary_search_by(|kept| kept.as_str().cmp(hash.as_str()))
+                        .is_err()
             })
             .map(|((_, hash), row)| (row.last_access, hash.as_str()))
             .collect();
@@ -372,6 +379,38 @@ impl Index for MemoryIndex {
             tables.nars.remove(k);
         }
         ready(Ok(u64::try_from(doomed.len()).unwrap_or(u64::MAX)))
+    }
+
+    fn add_root(
+        &self,
+        cache: &str,
+        hash: &str,
+        now: i64,
+    ) -> impl Future<Output = Result<(), IndexError>> + Send {
+        lock(&self.tables)
+            .roots
+            .entry(key(cache, hash))
+            .or_insert(now);
+        ready(Ok(()))
+    }
+
+    fn remove_root(
+        &self,
+        cache: &str,
+        hash: &str,
+    ) -> impl Future<Output = Result<bool, IndexError>> + Send {
+        let removed = lock(&self.tables).roots.remove(&key(cache, hash)).is_some();
+        ready(Ok(removed))
+    }
+
+    fn roots(&self, cache: &str) -> impl Future<Output = Result<Vec<String>, IndexError>> + Send {
+        let hashes = lock(&self.tables)
+            .roots
+            .keys()
+            .filter(|(c, _)| c == cache)
+            .map(|(_, hash)| String::from(hash.as_str()))
+            .collect();
+        ready(Ok(hashes))
     }
 
     fn blob_referenced(

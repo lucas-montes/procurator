@@ -6,22 +6,26 @@ use std::fmt;
 use super::cache::{CacheName, Visibility};
 use super::digest::Digest;
 
-/// What a grant allows on one cache. `Write` includes `Read`.
+/// What a grant allows on one cache. `Root` includes `Write`, which
+/// includes `Read`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
     /// Fetch objects.
     Read,
     /// Fetch and upload objects.
     Write,
+    /// Fetch, upload, and keep closures from garbage collection (GC roots).
+    Root,
 }
 
 impl Permission {
-    /// Parse the wire form (`read` | `write`).
+    /// Parse the wire form (`read` | `write` | `root`).
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "read" => Some(Self::Read),
             "write" => Some(Self::Write),
+            "root" => Some(Self::Root),
             _ => None,
         }
     }
@@ -32,13 +36,16 @@ impl Permission {
         match self {
             Self::Read => "read",
             Self::Write => "write",
+            Self::Root => "root",
         }
     }
 
     fn allows(self, action: Action) -> bool {
         matches!(
             (self, action),
-            (Self::Write, _) | (Self::Read, Action::Read)
+            (Self::Root, _)
+                | (Self::Write, Action::Read | Action::Write)
+                | (Self::Read, Action::Read)
         )
     }
 }
@@ -50,6 +57,8 @@ pub enum Action {
     Read,
     /// Upload objects.
     Write,
+    /// Add, remove, or list GC roots.
+    Root,
 }
 
 /// One permission on one cache.

@@ -242,8 +242,9 @@ Check the service with `systemctl status procurator-cache` and
 
 - A request carries a token as `Authorization: Bearer <token>` or as the
   password of HTTP Basic auth (what a netrc entry sends).
-- A token has per-cache grants, `read` or `write` (`write` includes `read`),
-  or is an **admin**: full access to every cache plus the token API.
+- A token has per-cache grants, `read`, `write` or `root` (`root` includes
+  `write`, which includes `read`), or is an **admin**: full access to every
+  cache plus the token API.
 - No credentials on a private cache gets `401`; a valid token without the
   grant gets `403`; an unknown or revoked token always gets `401`.
 
@@ -254,6 +255,14 @@ Token API (admin only):
 | `POST /_api/v1/tokens` with `{"name", "admin"?, "grants"?: [{"cache","permission"}]}` | Mint a token; the secret is in the response once. |
 | `GET /_api/v1/tokens` | List tokens (never secrets). |
 | `DELETE /_api/v1/tokens/<id>` | Revoke immediately. |
+
+GC roots API (`root` on the cache, or admin):
+
+| Request | Effect |
+|---|---|
+| `PUT /_api/v1/caches/<cache>/roots/<hash>` | Root the store path with that 32-character hash part (`204`; again is a no-op). It need not be uploaded yet. |
+| `DELETE /_api/v1/caches/<cache>/roots/<hash>` | Unroot it (`204`, or `404` when it was not rooted). |
+| `GET /_api/v1/caches/<cache>/roots` | `{"roots": [hash, ...]}`, sorted. |
 
 Other endpoints: `GET /healthz` (liveness), `GET /readyz` (index reachable),
 `GET /metrics` (Prometheus text, admin only: bytes, quota, NAR and path counts
@@ -267,11 +276,14 @@ caches is stored once, but each cache only sees what was pushed to it.
 
 A cache at its quota rejects uploads with `507`. Each GC pass:
 
-1. removes paths not read within `retention_days`;
-2. if a cache is above 90% of its quota, evicts least-recently-read paths
-   until it is at 75%;
-3. removes NARs whose narinfo never arrived within the grace period;
-4. deletes blobs no cache references any more.
+1. walks every root's closure through the stored narinfos' `References`
+   (a path the cache does not hold ends its branch); those paths are kept by
+   the next two steps;
+2. removes paths not read within `retention_days`;
+3. if a cache is above 90% of its quota, evicts least-recently-read paths
+   until it is at 75%, or until only kept paths are left;
+4. removes NARs whose narinfo never arrived within the grace period;
+5. deletes blobs no cache references any more.
 
 ## Embedding
 
@@ -306,7 +318,7 @@ cargo test -p cache --test nix_e2e -- --ignored   # real `nix copy` push and pul
 
 Implemented: named public/private Nix caches, token auth with an admin API,
 server-side signing, hash-verified streaming uploads, deduplicated blob
-storage, quotas, retention and eviction GC, health/readiness/metrics, graceful
+storage, quotas, retention and eviction GC with GC roots, health/readiness/metrics, graceful
 shutdown, and a NixOS module ([../nix/modules/cache.nix](../nix/modules/cache.nix)).
 
 Not implemented:
@@ -319,7 +331,8 @@ Not implemented:
   not started.
 - **Token expiry, and rotating the bootstrap admin token without a restart.**
 - **Request idle timeouts.** A stalled upload holds its connection open.
-- **Closure-aware GC.** Eviction is per path; it can remove a dependency while
+- **Closure-aware GC for unrooted paths.** Rooted closures are kept whole;
+  any other path is evicted on its own, so GC can remove a dependency while
   keeping a path that needs it, which makes that path a cache miss.
 - **Multiple replicas.** One process owns the storage directory.
 
