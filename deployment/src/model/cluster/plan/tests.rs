@@ -10,7 +10,7 @@ const VM: &str = "hello.dev.python-server";
 const SERVICE: &str = "hello.dev.python-server/hello";
 
 /// Record every VM and service of `model` as applied on `worker`.
-fn apply<'m>(applied: &mut Applied<'m>, worker: &'m str, model: &'m Model<'m>) {
+pub fn apply<'m>(applied: &mut Applied<'m>, worker: &'m str, model: &'m Model<'m>) {
     for (ix, vm) in model.vms.iter().enumerate() {
         applied.vm(worker, model, &vm.id).unwrap();
         for (_, service) in model.services_of(VmIx(ix)) {
@@ -22,7 +22,7 @@ fn apply<'m>(applied: &mut Applied<'m>, worker: &'m str, model: &'m Model<'m>) {
 }
 
 /// Report every VM of `model` running on `worker`, every unit active.
-fn run<'m>(status: &mut Status<'m>, worker: &'m str, model: &'m Model<'m>) {
+pub fn run<'m>(status: &mut Status<'m>, worker: &'m str, model: &'m Model<'m>) {
     for (ix, vm) in model.vms.iter().enumerate() {
         let id = model.vm_id(vm);
         status.vm(worker, id, VmState::Running);

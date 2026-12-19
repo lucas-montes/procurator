@@ -24,6 +24,12 @@ pub struct Worker<'w> {
 }
 
 impl<'w> Worker<'w> {
+    /// The worker's id.
+    #[must_use]
+    pub fn id(&self) -> &'w str {
+        self.id
+    }
+
     /// Worker `id`, whose VMs can grow live up to `ceiling`.
     #[must_use]
     pub fn new(id: &'w str, ceiling: Ceiling) -> Self {

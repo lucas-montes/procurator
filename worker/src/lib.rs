@@ -10,6 +10,7 @@ mod msglog;
 mod proxy;
 mod pull;
 mod server;
+mod session;
 mod vmm;
 
 #[cfg(test)]
@@ -103,7 +104,7 @@ async fn run<F>(
     });
 
     let local_set = task::LocalSet::new();
-    let rpc_handle = local_set.spawn_local(server.serve(rpc_listen_addr));
+    let rpc_handle = local_set.spawn_local(server.clone().serve(rpc_listen_addr));
     let poll_handle = local_set.spawn_local(pull::run_poll_loop(
         poll_config.clone(),
         reconciler,
@@ -120,6 +121,7 @@ async fn run<F>(
         poll_config,
         reader_registry,
         applied,
+        server.clone(),
     ));
 
     select! {

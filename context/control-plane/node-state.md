@@ -40,14 +40,9 @@ Thin delegation from `Master` handlers to the node channel
 Content rejections answer through the `Result` union; only broken framing
 or a lost node channel becomes a `Promise` failure.
 
-## Worker capability directory (`directory.rs`, T04)
+## Worker capability directory (`directory.rs`)
 
-Swappable seam for `Worker` RPC clients: `WorkerDirectory` trait,
-`NoWorkerDirectory` (always unavailable — pull mode never dials workers),
-`Server::with_directory` injection for a future push transport. Deliberately
-non-generic and `Send`/`Sync`-free: the generated capability setter is fixed
-to `Client<any_pointer>` (erasure at this boundary is sound), and capability
-clients are thread-local like the `spawn_local` loop.
+`Sessions`: the capability each worker registered, per connection (see "Worker sessions and reports" below). Thread-local next to the RPC loop, since capability clients are not `Send`. The capability type is erased to `any_pointer`, as the generated `getWorker` setter requires.
 
 ## Event → reply
 
@@ -142,3 +137,14 @@ console and serial `Off`; the worker fills disk copy, serial, network).
 - **Assignments carry routes:** `getAssignment` copies each stored spec's `routes` (the worker's ingress, `../worker/ingress.md`) with its id and config.
 - **State line:** `cluster` carries `repo` and `run` of the deploying CI run (the console's VM origin).
 - **Wiring:** `embedded::start` and the standalone `main` both open the store, spawn the recorder and give the store to the server. NixOS: `services.procurator.control-plane.metrics.*`.
+
+## Worker sessions and reports (schema 3, plan `deploy-and-atlas.md` T06)
+
+Decision: `../decisions/deployment-pipeline.md` P2. Wire: `commands/schema/master.capnp` `register`, `heartbeat`.
+- **`register(registration, worker)`:** read with `deployment::Worker::read` (blank id refused). The node refuses workers outside the inventory (`NodeError::UnknownWorker`). On success, `Sessions` (`directory.rs`) keeps the capability for the connection it came on.
+  - A worker that registers again replaces its session.
+  - When a connection closes, `serve_on` drops the sessions it registered.
+  - `getWorker` answers with the session; a worker without one answers "not connected".
+- **`heartbeat(heartbeat)`:** read with `deployment::Status::read` (blank id or partial labels refused). The node keeps the message.
+- **Storage:** `NodeState.runtime` keeps each worker's last registration and heartbeat as serialized messages, read again by the reconciler (T09). Liveness and the cluster snapshot still come from `pushData` until T13.
+- **Not yet:** nothing calls commands on a session (T09).

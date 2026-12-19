@@ -32,4 +32,13 @@ interface Worker(BackendConfig) {
   # entries after `after` were already evicted.
   readLogs @8 (id :Text, after :UInt64, limit :UInt32)
       -> (entries :List(Common.LogEntry), next :UInt64, dropped :Bool);
+
+  # Schema 3 (context/specs/deployment-schema.md, "Worker commands"). The
+  # control plane calls these on the capability the worker registered.
+  # Runs one command; the reply is its result.
+  execute @9 (command :Common.Command(BackendConfig)) -> (result :Common.CommandResult);
+  # Each VM's network identity.
+  inventory @10 () -> (inventory :Common.Inventory);
+  # The samples taken after `since` (0: the oldest kept).
+  metrics @11 (since :UInt64) -> (batch :Common.MetricsBatch);
 }

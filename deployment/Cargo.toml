@@ -5,6 +5,8 @@ edition = "2024"
 description = "Procurator's deployment file (schema 3): parsing, the validated graph model, and the cluster of scopes"
 
 [dependencies]
+capnp.workspace = true
+commands.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

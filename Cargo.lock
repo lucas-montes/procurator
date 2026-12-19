@@ -648,6 +648,7 @@ dependencies = [
  "capnp",
  "capnp-rpc",
  "commands",
+ "deployment",
  "futures",
  "libc",
  "serde",
@@ -765,6 +766,8 @@ dependencies = [
 name = "deployment"
 version = "0.1.0"
 dependencies = [
+ "capnp",
+ "commands",
  "serde",
  "serde_json",
 ]

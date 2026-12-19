@@ -10,7 +10,7 @@ One plan, merged from the deployment schema 3 and console atlas plans (the user,
 - Specs: [../specs/deployment-schema.md](../specs/deployment-schema.md), [../specs/console-atlas.md](../specs/console-atlas.md).
 - Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md) (P1–P9), [../decisions/console-atlas.md](../decisions/console-atlas.md) (D1–D8).
 
-Status: T01–T05 done. Next: T06 (rescoped 2026-12-18 for P2: workers register a capability; the control plane calls commands on it). T17 (directory) can run at any time.
+Status: T01–T06 done. Next: T07. T17 (directory) can run at any time.
 
 ## Terms (agreed)
 | Term | Meaning | Kubernetes analogue |
@@ -113,7 +113,19 @@ Private fields, getters only where read, no `pub(crate)`, no clones or other cop
   - a worker that reconnects replaces its session;
   - the existing deploy tests still pass.
 - **Verify:** `cargo test` for `commands`, `deployment`, `control_plane`, `worker` and the root crate.
-- Status: todo
+- Status: done (2026-12-19).
+  - **Checks:** `cargo test` for `commands`, `deployment` (44), `control_plane` (39), `worker` (81) and the root crate (1): all pass. `cargo clippy --all-targets -D warnings` on the five crates: clean, run after `cargo fmt`. `cargo build --workspace --all-targets`: ok. `nix build .#deployment .#control_plane .#worker`: ok.
+  - **Round trips:** each command encoded from a real plan and read back (`plan/encode/tests.rs`); `register` and `heartbeat` decoded into `Worker` and `Status` and fed to `plan` (`plan/report/tests.rs`); the control plane keeps, replaces and drops a session by connection and calls `execute` on it (`server.rs` tests); a real worker server registers with a real control plane, which calls `inventory()`, `metrics(since)` and `execute` back (`worker/src/session.rs`).
+  - **Built differently from the boundaries:**
+    - the eight commands travel in one call, `execute(Command)`, a union, instead of eight methods: one encoder, one reply, and the existing `createVm`/`deleteVm` untouched;
+    - `updateService` also carries the service's ports (a meta change);
+    - commands name their VM by `Labels`;
+    - `DiskConfig` (`ch.capnp`) gained `mount` for volumes.
+  - **Transition state, for T09 and T13:**
+    - the worker sends `heartbeat` right after each `pushData`, with its VMs by id and without labels (they come from older specs), so `Status::read` skips them;
+    - the worker registers a hotplug ceiling of 0 (any resize is a replace) until T13 reads it from config;
+    - `inventory()` has only id and IP; `metrics(since)` is empty until T14;
+    - the node keeps each worker's last registration and heartbeat as message bytes (`NodeState.runtime`) for T09; liveness still comes from `pushData`.
 
 ### T07: Cache GC roots
 - **Boundaries:**

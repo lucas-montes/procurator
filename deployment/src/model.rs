@@ -175,13 +175,20 @@ pub enum Signal {
     Usr2,
 }
 
-impl fmt::Display for Signal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+impl Signal {
+    /// The name as the file and systemd spell it.
+    fn as_str(self) -> &'static str {
+        match self {
             Self::Hup => "SIGHUP",
             Self::Usr1 => "SIGUSR1",
             Self::Usr2 => "SIGUSR2",
-        })
+        }
+    }
+}
+
+impl fmt::Display for Signal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 

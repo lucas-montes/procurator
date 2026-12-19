@@ -329,6 +329,22 @@ pub enum NodeEvent {
         /// Requested worker id.
         worker_id: WorkerId,
     },
+    /// A worker registered (schema 3): its `Common.Registration`, already
+    /// read by `deployment::Worker::read`, as one serialized message.
+    Register {
+        /// Registering worker id.
+        worker_id: WorkerId,
+        /// The registration message.
+        registration: Vec<u8>,
+    },
+    /// A worker's runtime status (schema 3): its `Common.Heartbeat`, already
+    /// read by `deployment::Status::read`, as one serialized message.
+    Heartbeat {
+        /// Reporting worker id.
+        worker_id: WorkerId,
+        /// The heartbeat message.
+        heartbeat: Vec<u8>,
+    },
     /// A config reload replaces the declared worker inventory.
     Redeclare {
         /// The complete new inventory, already validated.
@@ -351,6 +367,8 @@ pub enum NodeReply {
     Worker(Option<WorkerStatusView>),
     /// The declared inventory was replaced.
     Declared,
+    /// A registration or heartbeat was kept.
+    Reported,
 }
 
 /// Node failures with operator-facing messages (mapped to Cap'n Proto
@@ -373,6 +391,8 @@ pub enum NodeError {
         /// The repo that owns the desired state.
         owner: String,
     },
+    /// A worker outside the declared inventory registered or reported.
+    UnknownWorker(WorkerId),
 }
 
 impl Display for NodeError {
@@ -388,6 +408,7 @@ impl Display for NodeError {
                 f,
                 "this control plane deploys {owner} only: one repo per control plane"
             ),
+            Self::UnknownWorker(id) => write!(f, "worker {id} is not in the inventory"),
         }
     }
 }

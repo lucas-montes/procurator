@@ -45,4 +45,13 @@ interface Master(BackendConfig) {
   getVmSeries @8 (workerId :Text, vmId :Text, since :Int64) -> (result :Common.Result(History.VmSeries, Text));
   # A VM's proxied requests from `since` to now.
   getRequestSeries @9 (workerId :Text, vmId :Text, since :Int64) -> (result :Common.Result(History.RequestSeries, Text));
+
+  # Schema 3 (context/specs/deployment-schema.md, "Worker commands"): a
+  # worker registers on every connect, handing over its capability, which
+  # the control plane keeps as the worker's session until the connection
+  # drops or it registers again.
+  register @10 (registration :Common.Registration, worker :WorkerModule.Worker(BackendConfig))
+      -> (result :Common.Result(Common.Empty, Text));
+  # What runs now. The reply is liveness for the worker.
+  heartbeat @11 (heartbeat :Common.Heartbeat) -> (result :Common.Result(Common.Empty, Text));
 }

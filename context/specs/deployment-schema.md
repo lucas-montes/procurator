@@ -2,7 +2,7 @@
 
 The `procuratorDeployment` flake output: a derivation whose output is one JSON file describing the whole desired state of a project in one environment. The CI and devtools `cp publish` both publish it by its store path. Parsing, validation, the IR, change detection, planning and the encoding of worker commands live in the `deployment` crate. Decisions: [../decisions/deployment-schema-v3.md](../decisions/deployment-schema-v3.md), [../decisions/deployment-pipeline.md](../decisions/deployment-pipeline.md). Plan: [../plans/deploy-and-atlas.md](../plans/deploy-and-atlas.md).
 
-Status: target design. Not built yet.
+Status: partly built. Parsing, the Model, `diff`, `plan`, the command encoder and the report decoders (`deployment`), the schema, and `register`/`heartbeat` with worker sessions on the control plane are built; publishing by store path, the reconciler and the worker executor are not.
 
 Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 
@@ -161,7 +161,7 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 - `heartbeat(workerId, status, inventoryVersion)`: every `heartbeat_interval` (5 s). The runtime status (VM running/failed; unit active/inactive/failed) and a counter that changes whenever the inventory does. Its reply is liveness both ways: a failed reply makes the worker reconnect and register again.
 
 **Control plane → worker (calls on the registered `Worker` capability, over the worker's connection):**
-- **Commands**, self-contained and idempotent, each carrying its target state: `createVm(VmSpec)`, `deleteVm(id)`, `resizeVm(id, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, routes, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`.
+- **Commands** through one call, `execute(Command)`, where `Command` is a union with one variant per command (one encoder, one reply). Each is self-contained and idempotent, carrying its target state, and names its VM by `Labels`: `createVm(VmSpec)`, `deleteVm(vm)`, `resizeVm(vm, cpus, memoryMiB)`; `startService(vm, Service)`, `restartService(vm, Service)`, `reloadService(vm, service, config, signal)`, `updateService(vm, service, ports, routes, health, metrics)`, `stopService(vm, service)`. The reply is the result: `applied`, `failed(error)` or `busy`. Encoded only by `deployment` (`Step::encode`).
 - `inventory()`: each VM's network identity (tap, MAC, IP, bridge), with room for the host's hardware. Pulled after `register` and whenever `inventoryVersion` changes.
 - `metrics(since)`: the samples taken after `since`: host, VM, unit accounting, app `/metrics`, health, request counters. Pulled every `metrics.pull_interval`. The worker samples every `metrics.collect_interval` and keeps a bounded buffer, so samples survive a disconnect; counters are cumulative.
 - **Operator calls** (`readLogs`, `pauseVm`, `resumeVm`, `snapshotVm`, and the commands): through the control plane on the registered capability (the console, `pcr-test cp`), or directly on the worker's own `Worker` RPC listener for testing a worker on its own (`pcr-test worker`). The listener has no auth, so it stays on trusted networks.
@@ -177,12 +177,13 @@ Workers compute nothing, and they only ever dial out ([../decisions/deployment-p
 
 ```capnp
 struct VmSpec(BackendConfig) {
-  spec @0 :BackendConfig;        # boot files, cpus, memory, volumes
+  spec @0 :BackendConfig;        # ch.VmConfig: boot files, cpus (max = boot; the worker raises it to its ceiling), memory, volumes (role "volume", serial, sizeMiB, mount)
   id @1 :Text;                   # cluster key <id>.<environment>.<project>
-  placement @2 :Placement;       # replaces targetWorker
+  targetWorker @2 :Text;         # older specs only; deleted with getAssignment (T13)
   routes @3 :List(Route);        # every service's routes, port resolved to its number
-  services @4 :List(Service);
-  labels @5 :Labels;             # identity, attached to every metric, event and log line
+  placement @4 :Placement;
+  services @5 :List(Service);
+  labels @6 :Labels;             # identity, attached to every metric, event and log line
 }
 
 enum PlacementStrategy { static @0; }

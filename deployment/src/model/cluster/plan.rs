@@ -12,6 +12,8 @@ use super::super::diff::{Class, Target, What, compare_service, compare_vm_own};
 use super::super::{Model, Reload, ServiceIx, Signal, VmId, VmIx};
 use super::Cluster;
 
+mod encode;
+pub mod report;
 #[cfg(test)]
 mod tests;
 
@@ -247,6 +249,14 @@ pub struct Plan<'m> {
     steps: Vec<Step<'m>>,
 }
 
+impl<'m> Plan<'m> {
+    /// The steps in order; each names its worker.
+    #[must_use]
+    pub fn steps(&self) -> &[Step<'m>] {
+        &self.steps
+    }
+}
+
 impl Plan<'_> {
     /// Whether the workers already match.
     #[must_use]
@@ -265,8 +275,9 @@ impl fmt::Display for Plan<'_> {
     }
 }
 
+/// One step: an action on a worker, with its reason.
 #[derive(Debug)]
-struct Step<'m> {
+pub struct Step<'m> {
     worker: &'m str,
     action: Action<'m>,
     reason: Reason,

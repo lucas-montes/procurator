@@ -58,6 +58,16 @@ struct NodeState {
     active: Option<ActiveState>,
     reports: HashMap<WorkerId, ObservedReport>,
     deployed: Option<Deployed>,
+    /// Schema 3: what each worker last registered and reported, as the
+    /// messages it sent, read again by the reconciler (T09).
+    runtime: HashMap<WorkerId, Runtime>,
+}
+
+/// One worker's last `register` and `heartbeat` messages (schema 3).
+#[derive(Debug, Default)]
+struct Runtime {
+    registration: Option<Vec<u8>>,
+    heartbeat: Option<Vec<u8>>,
 }
 
 impl NodeState {
@@ -76,6 +86,7 @@ impl NodeState {
             active: None,
             reports: HashMap::new(),
             deployed: None,
+            runtime: HashMap::new(),
         }
     }
 
@@ -230,6 +241,15 @@ impl NodeState {
     fn redeclare(&mut self, workers: Vec<DeclaredWorker>) {
         for id in self.registry.redeclare(workers) {
             tracing::warn!(worker = %id, "worker removed from the config; its assignments are kept");
+        }
+    }
+
+    /// Refuses workers outside the declared inventory.
+    fn known(&self, worker: &WorkerId) -> Result<(), NodeError> {
+        if self.registry.is_known(worker) {
+            Ok(())
+        } else {
+            Err(NodeError::UnknownWorker(worker.clone()))
         }
     }
 
@@ -493,6 +513,26 @@ impl Node {
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetWorker { worker_id } => {
                 Ok(NodeReply::Worker(self.state.worker_snapshot(&worker_id)))
+            }
+            NodeEvent::Register {
+                worker_id,
+                registration,
+            } => {
+                self.state.known(&worker_id)?;
+                self.state
+                    .runtime
+                    .entry(worker_id)
+                    .or_default()
+                    .registration = Some(registration);
+                Ok(NodeReply::Reported)
+            }
+            NodeEvent::Heartbeat {
+                worker_id,
+                heartbeat,
+            } => {
+                self.state.known(&worker_id)?;
+                self.state.runtime.entry(worker_id).or_default().heartbeat = Some(heartbeat);
+                Ok(NodeReply::Reported)
             }
             NodeEvent::Redeclare { workers } => {
                 self.state.redeclare(workers);

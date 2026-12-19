@@ -124,3 +124,14 @@ The NixOS module (`nix/modules/worker/default.nix`) puts `nix` on the unit's `pa
   - heartbeats: `RunningVm.health` (per service) and `RunningVm.requests` (proxy counters per path);
   - `Worker.readLogs(id, after, limit)` → entries with a seq, `next`, `dropped` (a seq from before a worker restart reads from the oldest kept).
 - **Proxy counters** (`guest/requests.rs`): the JWT proxy counts each forwarded request per VM and path (query dropped, 64 paths then `other`): requests, 4xx, 5xx/upstream failures, latency sum and max. App traffic does not pass through this proxy yet (no app ingress).
+
+## Registration and schema 3 calls (plan `deploy-and-atlas.md` T06)
+
+Decision: `../decisions/deployment-pipeline.md` P2. Code: `worker/src/session.rs`, `worker/src/server.rs`.
+- **Register:** each heartbeat connection starts with `register`, which hands over the worker's own `Worker` server as a capability, plus the host's capacity. The hotplug ceiling is 0 until T13 reads it from config. A refusal is logged and the heartbeats go on.
+- **Heartbeat:** after each `pushData`, the worker sends `heartbeat` with its VMs by id and state. They have no labels, since they come from older specs. `inventoryVersion` is an order-independent hash of the VMs' ids and IPs.
+- **Served on the capability:**
+  - `execute` answers `failed` until T13;
+  - `inventory()` lists each VM's id and IP (tap, MAC and bridge come with T13);
+  - `metrics(since)` answers an empty batch until T14.
+- **Deleted in T13:** the pull loop, `pushData` and `getAssignment`.

@@ -22,6 +22,11 @@ struct VmSpec(BackendConfig) {
   # request whose Host is `<host>.<ingress domain>` goes to `port` on the
   # VM, counted for `service`. Absent: no routes.
   routes @3 :List(Route);
+  # Schema 3 (context/specs/deployment-schema.md). Empty in older specs.
+  placement @4 :Placement;
+  services @5 :List(Service);
+  # Identity only: attached to every metric, event and log line.
+  labels @6 :Labels;
 }
 
 # One ingress route: the host before the worker's ingress domain
@@ -150,4 +155,186 @@ struct LogEntry {
   unit @2 :Text;                    # systemd unit, or the syslog identifier
   priority @3 :UInt8;               # 0 emerg .. 7 debug
   message @4 :Text;
+}
+
+# ---------------------------------------------------------------------------
+# Schema 3: the commands the control plane calls on a worker's registered
+# capability, and what workers report. Spec:
+# context/specs/deployment-schema.md, "Worker commands".
+
+enum PlacementStrategy {
+  static @0;
+}
+
+struct Placement {
+  strategy @0 :PlacementStrategy;
+  worker @1 :Text;
+}
+
+# A VM's identity; its cluster key is `<vm>.<environment>.<project>`.
+# No generation or commit: the control plane resolves those.
+struct Labels {
+  project @0 :Text;
+  environment @1 :Text;
+  vm @2 :Text;
+}
+
+# One service: a systemd unit `<name>.service` in the VM.
+struct Service {
+  name @0 :Text;
+  package @1 :Text;                 # store path
+  command @2 :List(Text);           # argv, with the ${config} token
+  config @3 :Text;                  # store path; empty: none
+  reloadSignal @4 :Text;            # SIGHUP, SIGUSR1, SIGUSR2; empty: restart
+  secrets @5 :List(Text);           # credential names, never values
+  ports @6 :List(Port);
+  health @7 :Endpoint;              # unset: none
+  metrics @8 :Endpoint;             # unset: none
+}
+
+struct Port {
+  name @0 :Text;
+  number @1 :UInt16;
+}
+
+# An HTTP endpoint on one of the service's ports, resolved to its number.
+struct Endpoint {
+  port @0 :UInt16;
+  path @1 :Text;
+}
+
+# One self-contained, idempotent command, carrying its target state.
+struct Command(BackendConfig) {
+  union {
+    createVm @0 :VmSpec(BackendConfig);
+    deleteVm @1 :Labels;
+    resizeVm @2 :Resize;
+    startService @3 :ServiceCommand;
+    restartService @4 :ServiceCommand;
+    reloadService @5 :ReloadCommand;
+    updateService @6 :UpdateCommand;
+    stopService @7 :ServiceRef;
+  }
+}
+
+struct Resize {
+  vm @0 :Labels;
+  cpus @1 :UInt32;
+  memoryMiB @2 :UInt64;
+}
+
+# Start or restart: the whole service, as it should run.
+struct ServiceCommand {
+  vm @0 :Labels;
+  service @1 :Service;
+}
+
+# Swap the config link to `config`, then send `signal`.
+struct ReloadCommand {
+  vm @0 :Labels;
+  service @1 :Text;
+  config @2 :Text;
+  signal @3 :Text;
+}
+
+# In place, no restart: the ingress and the prober follow.
+struct UpdateCommand {
+  vm @0 :Labels;
+  service @1 :Text;
+  ports @2 :List(Port);
+  routes @3 :List(Route);
+  health @4 :Endpoint;              # unset: none
+  metrics @5 :Endpoint;             # unset: none
+}
+
+struct ServiceRef {
+  vm @0 :Labels;
+  service @1 :Text;
+}
+
+struct CommandResult {
+  union {
+    applied @0 :Void;
+    failed @1 :Text;                # the error
+    busy @2 :Void;                  # retry later; nothing was done
+  }
+}
+
+# Sent by a worker on every connect, with its `Worker` capability.
+struct Registration {
+  workerId @0 :Text;
+  capacity @1 :Capacity;            # the host
+  ceiling @2 :Capacity;             # the most one VM can grow to live
+}
+
+struct Capacity {
+  cpus @0 :UInt32;
+  memoryMiB @1 :UInt64;
+}
+
+# What runs now, every heartbeat interval.
+struct Heartbeat {
+  workerId @0 :Text;
+  vms @1 :List(VmRuntime);
+  inventoryVersion @2 :UInt64;      # changes whenever `inventory()` would
+}
+
+enum VmState {
+  running @0;
+  failed @1;
+}
+
+enum UnitState {
+  active @0;                        # activating and reloading included
+  inactive @1;
+  failed @2;
+}
+
+struct VmRuntime {
+  id @0 :Text;                      # the worker's key for the VM
+  labels @1 :Labels;                # unset for VMs from older specs
+  state @2 :VmState;
+  units @3 :List(UnitRuntime);
+}
+
+struct UnitRuntime {
+  service @0 :Text;
+  state @1 :UnitState;
+}
+
+# Slow-changing facts, pulled by the control plane.
+struct Inventory {
+  version @0 :UInt64;
+  vms @1 :List(VmNetwork);
+}
+
+struct VmNetwork {
+  id @0 :Text;
+  labels @1 :Labels;
+  tap @2 :Text;
+  mac @3 :Text;
+  ip @4 :Text;
+  bridge @5 :Text;
+}
+
+# Samples taken after `since`, oldest first, pulled by the control plane.
+struct MetricsBatch {
+  samples @0 :List(MetricsSample);
+  next @1 :UInt64;                  # the `since` to pass next time
+  dropped @2 :Bool;                 # samples after `since` were evicted
+}
+
+struct MetricsSample {
+  seq @0 :UInt64;
+  at @1 :Int64;                     # Unix seconds
+  host @2 :WorkerMetrics;
+  vms @3 :List(VmSample);
+}
+
+struct VmSample {
+  id @0 :Text;
+  labels @1 :Labels;
+  metrics @2 :VmMetrics;
+  health @3 :List(ServiceHealth);
+  requests @4 :List(EndpointStats);
 }

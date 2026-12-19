@@ -27,6 +27,7 @@ serde_json = "1.0"
 chrono = "0.4"
 
 commands = { path = "commands" }
+deployment = { path = "deployment" }
 repo_outils = { path = "repo_outils" }
 autonix = { path = "autonix" }
 control_plane = { path = "control_plane" }

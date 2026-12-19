@@ -64,6 +64,8 @@ struct DiskConfig {
 	readonly @3 :Bool;
 	serial @4 :Text;
 	sizeMiB @5 :UInt64;
+	# Schema 3 volumes: where the guest mounts the disk.
+	mount @6 :Text;
 }
 
 # Only tap is used; CH fills in defaults for ip/mask/mac.

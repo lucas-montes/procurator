@@ -449,6 +449,60 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         })
     }
 
+    /// Schema 3 commands run from T13; until then each answers failed.
+    fn execute(
+        &mut self,
+        _: commands::worker_capnp::worker::ExecuteParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::ExecuteResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        logged("execute", self.peer, async move {
+            response
+                .get()
+                .init_result()
+                .set_failed("not implemented: commands run from T13");
+            Ok(())
+        })
+    }
+
+    /// Each VM by id and IP; tap, MAC and bridge come with T13.
+    fn inventory(
+        &mut self,
+        _: commands::worker_capnp::worker::InventoryParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::InventoryResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        let state = self.state.clone();
+        logged("inventory", self.peer, async move {
+            let data = state.get().await;
+            let mut inventory = response.get().init_inventory();
+            inventory.set_version(super::session::inventory_version(
+                data.iter().map(|(id, handle)| (id.as_str(), handle.ip())),
+            ));
+            let count = u32::try_from(data.len()).unwrap_or(u32::MAX);
+            let mut vms = inventory.init_vms(count);
+            for (index, (id, handle)) in (0..).zip(data.iter()) {
+                let mut vm = vms.reborrow().get(index);
+                vm.set_id(id.as_str());
+                vm.set_ip(handle.ip());
+            }
+            Ok(())
+        })
+    }
+
+    /// Samples come with T14; until then the batch is empty.
+    fn metrics(
+        &mut self,
+        request: commands::worker_capnp::worker::MetricsParams<F::BackendConfig>,
+        mut response: commands::worker_capnp::worker::MetricsResults<F::BackendConfig>,
+    ) -> capnp::capability::Promise<(), capnp::Error> {
+        logged("metrics", self.peer, async move {
+            let since = request.get()?.get_since();
+            let mut batch = response.get().init_batch();
+            batch.set_next(since);
+            batch.init_samples(0);
+            Ok(())
+        })
+    }
+
     fn read_logs(
         &mut self,
         request: commands::worker_capnp::worker::ReadLogsParams<F::BackendConfig>,

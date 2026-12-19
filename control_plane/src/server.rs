@@ -10,10 +10,11 @@
 //! and every VM a worker should run or reports. The history calls
 //! (`getGenerations`, `getEvents`, `getWorkerSeries`, `getVmSeries`) read the
 //! metrics store directly, not through the node, and answer err when there
-//! is none. `getWorker` resolves through [`WorkerDirectory`], unavailable in
-//! pull-mode v1.
+//! is none. `register` keeps a worker's `Worker` capability as its session
+//! (`directory`) for as long as its connection lives; `getWorker` answers
+//! with it. `heartbeat` keeps the worker's runtime status in the node.
 
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, rc::Rc};
 
 use capnp::message::ReaderOptions;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
@@ -22,7 +23,7 @@ use tracing::{debug, info, instrument};
 
 use crate::metrics::{EndpointSample, HealthSample, HostSample, Store, VmSample};
 use crate::{
-    directory::{NoWorkerDirectory, WorkerDirectory},
+    directory::{Connection, Sessions},
     dto::{
         ClusterSnapshot, NodeEvent, NodeMessenger, NodeReply, ObservedReport, RequestError,
         WorkerStatusView,
@@ -34,12 +35,15 @@ use crate::{
 
 pub struct Server<T> {
     messenger: NodeMessenger,
-    directory: Arc<dyn WorkerDirectory>,
+    /// The workers' registered capabilities, shared by every connection.
+    directory: Rc<Sessions>,
     /// The metrics module's history; none when the config keeps none.
     history: Option<Store>,
     /// Remote address of the connection this bootstrap capability serves,
     /// used as `client:<addr>` in message lines.
     peer: Option<SocketAddr>,
+    /// The connection this bootstrap capability serves.
+    connection: Option<Connection>,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -49,9 +53,10 @@ impl<T> Clone for Server<T> {
     fn clone(&self) -> Self {
         Self {
             messenger: self.messenger.clone(),
-            directory: Arc::clone(&self.directory),
+            directory: Rc::clone(&self.directory),
             history: self.history.clone(),
             peer: self.peer,
+            connection: self.connection,
             _phantom: std::marker::PhantomData,
         }
     }
@@ -61,9 +66,10 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
     pub fn new(messenger: impl Into<NodeMessenger>) -> Self {
         Server {
             messenger: messenger.into(),
-            directory: Arc::new(NoWorkerDirectory),
+            directory: Rc::new(Sessions::default()),
             history: None,
             peer: None,
+            connection: None,
             _phantom: std::marker::PhantomData,
         }
     }
@@ -77,15 +83,6 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
 
     fn caller(&self) -> Endpoint {
         Endpoint::Client(self.peer)
-    }
-
-    /// Serves `getWorker` lookups from `directory` (e.g. a push transport's
-    /// live clients); pull-mode default is [`NoWorkerDirectory`].
-    // Swappable seam: exercised by tests; a push transport injects clients.
-    #[allow(dead_code)]
-    fn with_directory(mut self, directory: Arc<dyn WorkerDirectory>) -> Self {
-        self.directory = directory;
-        self
     }
 
     #[instrument(skip(self))]
@@ -102,12 +99,14 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
         self,
         listener: tokio::net::TcpListener,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        loop {
+        for number in 0_u64.. {
             let (stream, peer_addr) = listener.accept().await?;
             // One bootstrap capability per connection so handlers know
-            // which peer they serve.
+            // which peer and connection they serve.
+            let id = Connection::new(number);
             let mut connection = self.clone();
             connection.peer = Some(peer_addr);
+            connection.connection = Some(id);
             let client: commands::master_capnp::master::Client<T> =
                 capnp_rpc::new_client(connection);
             debug!(peer_addr = %peer_addr, "New connection");
@@ -122,9 +121,16 @@ impl<T: capnp::traits::Owned + 'static> Server<T> {
             );
 
             let rpc_system = RpcSystem::new(Box::new(network), Some(client.client));
-
-            tokio::task::spawn_local(rpc_system);
+            let sessions = Rc::clone(&self.directory);
+            tokio::task::spawn_local(async move {
+                if let Err(error) = rpc_system.await {
+                    debug!(peer_addr = %peer_addr, %error, "Connection closed");
+                }
+                // Why: a worker's session lives as long as its connection.
+                sessions.disconnect(id);
+            });
         }
+        Ok(())
     }
 }
 
@@ -363,6 +369,46 @@ fn serialize_spec<T: capnp::traits::Owned>(
     let mut bytes = Vec::new();
     capnp::serialize::write_message(&mut bytes, &message)?;
     Ok(bytes)
+}
+
+/// Serializes one borrowed struct into owned bytes for Node retention.
+fn serialize<O: capnp::traits::Owned>(
+    value: impl capnp::traits::SetterInput<O>,
+) -> Result<Vec<u8>, capnp::Error> {
+    let mut message = capnp::message::Builder::new_default();
+    message.set_root::<O>(value)?;
+    let mut bytes = Vec::new();
+    capnp::serialize::write_message(&mut bytes, &message)?;
+    Ok(bytes)
+}
+
+/// Hands a worker's report to the node and writes its answer into
+/// `result`. Whether the node kept it.
+async fn reported(
+    messenger: NodeMessenger,
+    event: NodeEvent,
+    mut result: commands::common_capnp::result::Builder<
+        '_,
+        commands::common_capnp::empty::Owned,
+        capnp::text::Owned,
+    >,
+    msg: &mut Msg,
+) -> Result<bool, capnp::Error> {
+    match messenger.request(event).await.map_err(transport_error)? {
+        Ok(NodeReply::Reported) => {
+            result.init_ok();
+            msg.ok();
+            Ok(true)
+        }
+        Err(error) => {
+            result.set_err(error.to_string().as_str())?;
+            msg.rejected(&error);
+            Ok(false)
+        }
+        Ok(unexpected) => Err(capnp::Error::failed(format!(
+            "node returned unexpected reply for a report: {unexpected:?}"
+        ))),
+    }
 }
 
 impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T> for Server<T> {
@@ -731,6 +777,84 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
+    fn register(
+        &mut self,
+        params: commands::master_capnp::master::RegisterParams<T>,
+        mut results: commands::master_capnp::master::RegisterResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let sessions = Rc::clone(&self.directory);
+        let connection = self.connection;
+        let mut msg = Msg::start("register", "register", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let params = params.get()?;
+            let registration = params.get_registration()?;
+            let worker_id = match deployment::Worker::read(registration)
+                .map_err(|error| error.to_string())
+                .and_then(|worker| WorkerId::new(worker.id()).map_err(|error| error.to_string()))
+            {
+                Ok(id) => id,
+                Err(error) => {
+                    results.get().get_result()?.set_err(error.as_str())?;
+                    msg.rejected(&error);
+                    return Ok(());
+                }
+            };
+            msg.set_caller_worker(worker_id.as_str());
+            let Some(connection) = connection else {
+                return Err(capnp::Error::failed(String::from(
+                    "register outside a served connection",
+                )));
+            };
+            let event = NodeEvent::Register {
+                worker_id: worker_id.clone(),
+                registration: serialize::<commands::common_capnp::registration::Owned>(
+                    registration,
+                )?,
+            };
+            if reported(messenger, event, results.get().get_result()?, &mut msg).await? {
+                // Why: capabilities are untyped on the wire; see `directory`.
+                let client =
+                    capnp::capability::FromClientHook::new(params.get_worker()?.client.hook);
+                sessions.register(worker_id, connection, client);
+            }
+            Ok(())
+        })
+    }
+
+    fn heartbeat(
+        &mut self,
+        params: commands::master_capnp::master::HeartbeatParams<T>,
+        mut results: commands::master_capnp::master::HeartbeatResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let mut msg = Msg::start("heartbeat", "heartbeat", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let heartbeat = params.get()?.get_heartbeat()?;
+            let mut status = deployment::Status::new();
+            let worker_id = match status
+                .read(heartbeat)
+                .map_err(|error| error.to_string())
+                .and_then(|worker| WorkerId::new(worker).map_err(|error| error.to_string()))
+            {
+                Ok(id) => id,
+                Err(error) => {
+                    results.get().get_result()?.set_err(error.as_str())?;
+                    msg.rejected(&error);
+                    return Ok(());
+                }
+            };
+            msg.set_caller_worker(worker_id.as_str());
+            msg.set_count(heartbeat.get_vms()?.len() as usize);
+            let event = NodeEvent::Heartbeat {
+                worker_id,
+                heartbeat: serialize::<commands::common_capnp::heartbeat::Owned>(heartbeat)?,
+            };
+            reported(messenger, event, results.get().get_result()?, &mut msg).await?;
+            Ok(())
+        })
+    }
+
     fn get_generations(
         &mut self,
         params: commands::master_capnp::master::GetGenerationsParams<T>,
@@ -874,8 +998,6 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use capnp::message::ReaderOptions;
     use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
     use futures::AsyncReadExt;
@@ -884,7 +1006,6 @@ mod tests {
 
     use super::Server;
     use crate::{
-        directory::{DirectoryError, NoWorkerDirectory, WorkerDirectory},
         dto::NodeMessenger,
         node::Node,
         registry::{DeclaredWorker, WorkerId},
@@ -898,10 +1019,7 @@ mod tests {
 
     /// Binds an ephemeral loopback port, serves one `Master` on it, and
     /// returns the address. Runs inside the caller's `LocalSet`.
-    async fn spawn_master_server<T>(
-        declared_workers: Vec<DeclaredWorker>,
-        directory: Arc<dyn WorkerDirectory>,
-    ) -> std::net::SocketAddr
+    async fn spawn_master_server<T>(declared_workers: Vec<DeclaredWorker>) -> std::net::SocketAddr
     where
         T: capnp::traits::Owned + 'static,
     {
@@ -914,7 +1032,7 @@ mod tests {
         let (tx, rx) = channel(16);
         let node = Node::new(rx, Vec::new(), declared_workers);
         let _node_task = tokio::spawn(node.run());
-        let server = Server::<T>::new(NodeMessenger::from(tx)).with_directory(directory);
+        let server = Server::<T>::new(NodeMessenger::from(tx));
         let _serve_task = tokio::task::spawn_local(server.serve(addr));
         // Yield once so the listener binds before the client dials.
         tokio::task::yield_now().await;
@@ -1127,10 +1245,10 @@ mod tests {
     async fn master_roundtrip_serves_node_state() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let addr = spawn_master_server::<commands::ch_capnp::vm_config::Owned>(
-                    vec![declared("w1"), declared("w2")],
-                    Arc::new(NoWorkerDirectory),
-                )
+                let addr = spawn_master_server::<commands::ch_capnp::vm_config::Owned>(vec![
+                    declared("w1"),
+                    declared("w2"),
+                ])
                 .await;
                 let client: master::Client<vm_config::Owned> = connect_master(addr).await;
 
@@ -1293,15 +1411,15 @@ mod tests {
                     Ok(_) => panic!("ghost worker must fail"),
                 }
 
-                // Declared worker, pull-mode directory: clear unavailability.
+                // Declared worker that never registered: clear unavailability.
                 let mut request = client.get_worker_request();
                 request.get().set_worker_id("w1");
                 match request.send().promise.await {
                     Err(err) => assert!(
-                        format!("{err}").contains("pull-only"),
+                        format!("{err}").contains("not connected"),
                         "unexpected error: {err}"
                     ),
-                    Ok(_) => panic!("w1 must fail with the pull-mode directory"),
+                    Ok(_) => panic!("w1 never registered"),
                 }
             })
             .await;
@@ -1374,49 +1492,181 @@ mod tests {
         ) -> capnp::capability::Promise<(), capnp::Error> {
             capnp::capability::Promise::err(capnp::Error::failed("stub".to_string()))
         }
-    }
 
-    #[derive(Clone)]
-    struct StubDirectory {
-        client: worker::Client<capnp::any_pointer::Owned>,
-    }
-
-    impl WorkerDirectory for StubDirectory {
-        fn lookup(
-            &self,
-            _worker_id: &WorkerId,
-        ) -> Result<worker::Client<capnp::any_pointer::Owned>, DirectoryError> {
-            Ok(self.client.clone())
+        fn execute(
+            &mut self,
+            _: commands::worker_capnp::worker::ExecuteParams<capnp::any_pointer::Owned>,
+            mut results: commands::worker_capnp::worker::ExecuteResults<capnp::any_pointer::Owned>,
+        ) -> capnp::capability::Promise<(), capnp::Error> {
+            results.get().init_result().set_applied(());
+            capnp::capability::Promise::ok(())
         }
     }
 
+    /// Dials `addr` as a worker does; aborting the handle closes the
+    /// connection.
+    async fn connect_worker(
+        addr: std::net::SocketAddr,
+    ) -> (
+        master::Client<capnp::any_pointer::Owned>,
+        tokio::task::JoinHandle<Result<(), capnp::Error>>,
+    ) {
+        let stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+        let (reader, writer) = TokioAsyncReadCompatExt::compat(stream).split();
+        let network = twoparty::VatNetwork::new(
+            futures::io::BufReader::new(reader),
+            futures::io::BufWriter::new(writer),
+            rpc_twoparty_capnp::Side::Client,
+            ReaderOptions::default(),
+        );
+        let mut rpc_system = RpcSystem::new(Box::new(network), None);
+        let client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
+        (client, tokio::task::spawn_local(rpc_system))
+    }
+
+    /// Registers `id` with a stub capability; the answer as `Ok` or the text.
+    async fn register(
+        client: &master::Client<capnp::any_pointer::Owned>,
+        id: &str,
+    ) -> Result<(), String> {
+        let mut request = client.register_request();
+        let mut registration = request.get().init_registration();
+        registration.set_worker_id(id);
+        let mut ceiling = registration.init_ceiling();
+        ceiling.set_cpus(4);
+        ceiling.set_memory_mi_b(4096);
+        let stub: worker::Client<capnp::any_pointer::Owned> =
+            capnp_rpc::new_client(StubWorkerServer);
+        request.get().set_worker(stub);
+        let response = request.send().promise.await.map_err(rpc_text)?;
+        decode_empty(
+            response
+                .get()
+                .map_err(rpc_text)?
+                .get_result()
+                .map_err(rpc_text)?,
+        )
+    }
+
+    /// Runs one command on `id` through the control plane's `getWorker`.
+    async fn execute_on(
+        client: &master::Client<capnp::any_pointer::Owned>,
+        id: &str,
+    ) -> Result<(), String> {
+        let mut request = client.get_worker_request();
+        request.get().set_worker_id(id);
+        let response = request.send().promise.await.map_err(rpc_text)?;
+        let worker = response
+            .get()
+            .map_err(rpc_text)?
+            .get_worker()
+            .map_err(rpc_text)?;
+        let mut request = worker.execute_request();
+        request.get().init_command().init_delete_vm();
+        let response = request.send().promise.await.map_err(rpc_text)?;
+        match response
+            .get()
+            .map_err(rpc_text)?
+            .get_result()
+            .map_err(rpc_text)?
+            .which()
+            .map_err(rpc_text)?
+        {
+            commands::common_capnp::command_result::Which::Applied(()) => Ok(()),
+            _ => Err(String::from("not applied")),
+        }
+    }
+
+    /// Waits until `id` has no session (its connection closed).
+    async fn until_gone(client: &master::Client<capnp::any_pointer::Owned>, id: &str) {
+        for _ in 0..100 {
+            if execute_on(client, id).await.is_err() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{id} kept its session");
+    }
+
     #[tokio::test(flavor = "current_thread")]
-    // Capability clients are thread-local by construction; the `Arc` never
-    // leaves this single-threaded test.
-    #[allow(clippy::arc_with_non_send_sync)]
-    async fn get_worker_returns_injected_capability() {
+    async fn a_registered_worker_is_called_back_over_its_own_connection() {
         tokio::task::LocalSet::new()
             .run_until(async {
-                let stub: worker::Client<capnp::any_pointer::Owned> =
-                    capnp_rpc::new_client(StubWorkerServer);
-                let addr = spawn_master_server::<capnp::any_pointer::Owned>(
-                    vec![declared("w1")],
-                    Arc::new(StubDirectory { client: stub }),
-                )
-                .await;
-                let client: master::Client<capnp::any_pointer::Owned> = connect_master(addr).await;
+                let addr =
+                    spawn_master_server::<capnp::any_pointer::Owned>(vec![declared("w1")]).await;
+                let operator = connect_master::<capnp::any_pointer::Owned>(addr).await;
+                let (first, first_connection) = connect_worker(addr).await;
+                register(&first, "w1").await.expect("w1 registers");
+                execute_on(&operator, "w1").await.expect("w1 is reachable");
 
-                let mut request = client.get_worker_request();
-                request.get().set_worker_id("w1");
-                let response = request.send().promise.await.expect("capability rpc");
-                let worker = response
-                    .get()
-                    .map_err(rpc_text)
-                    .expect("capability response")
-                    .get_worker()
-                    .map_err(rpc_text)
-                    .expect("capability body");
-                drop(worker);
+                // Registering again from a new connection replaces the
+                // session: closing the old one keeps the worker reachable.
+                let (second, second_connection) = connect_worker(addr).await;
+                register(&second, "w1").await.expect("w1 registers again");
+                first_connection.abort();
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                execute_on(&operator, "w1")
+                    .await
+                    .expect("the new session stays");
+
+                // Closing the live connection ends the session.
+                second_connection.abort();
+                until_gone(&operator, "w1").await;
+
+                // Outside the inventory, or nameless: refused.
+                let (other, _other_connection) = connect_worker(addr).await;
+                let refused = register(&other, "ghost").await.expect_err("ghost");
+                assert!(refused.contains("not in the inventory"), "{refused}");
+                let refused = register(&other, " ").await.expect_err("blank");
+                assert!(refused.contains("empty"), "{refused}");
+            })
+            .await;
+    }
+
+    /// Sends a heartbeat from `id` with one VM labelled with `project` only
+    /// when `partial`.
+    async fn heartbeat(
+        client: &master::Client<capnp::any_pointer::Owned>,
+        id: &str,
+        partial: bool,
+    ) -> Result<(), String> {
+        let mut request = client.heartbeat_request();
+        let mut beat = request.get().init_heartbeat();
+        beat.set_worker_id(id);
+        beat.set_inventory_version(1);
+        let mut vm = beat.init_vms(1).get(0);
+        vm.set_id("hello.dev.python-server");
+        let mut labels = vm.reborrow().init_labels();
+        labels.set_project("python-server");
+        if !partial {
+            labels.set_environment("dev");
+            labels.set_vm("hello");
+        }
+        vm.set_state(commands::common_capnp::VmState::Running);
+        let response = request.send().promise.await.map_err(rpc_text)?;
+        decode_empty(
+            response
+                .get()
+                .map_err(rpc_text)?
+                .get_result()
+                .map_err(rpc_text)?,
+        )
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn heartbeats_are_kept_for_declared_workers() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let addr =
+                    spawn_master_server::<capnp::any_pointer::Owned>(vec![declared("w1")]).await;
+                let (client, _connection) = connect_worker(addr).await;
+                heartbeat(&client, "w1", false).await.expect("w1 reports");
+                let refused = heartbeat(&client, "ghost", false).await.expect_err("ghost");
+                assert!(refused.contains("not in the inventory"), "{refused}");
+                let refused = heartbeat(&client, "w1", true)
+                    .await
+                    .expect_err("partial labels");
+                assert!(refused.contains("partial labels"), "{refused}");
             })
             .await;
     }

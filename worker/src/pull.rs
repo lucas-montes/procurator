@@ -195,6 +195,11 @@ impl<T: capnp::traits::Owned + 'static> RpcPullClient<T> {
         tokio::task::spawn_local(rpc_system);
         Ok(Self { client })
     }
+
+    /// The control plane, for the schema 3 calls (`session`).
+    pub fn master(&self) -> &commands::master_capnp::master::Client<T> {
+        &self.client
+    }
 }
 
 impl<T: capnp::traits::Owned + 'static + Unpin> PullClient for RpcPullClient<T> {
@@ -333,7 +338,11 @@ impl<T: capnp::traits::Owned + 'static + Unpin> PushClient for RpcPullClient<T> 
         let not_in_schema =
             |_| PushError::Transport("pushData: response not in schema".to_string());
         match result.which().map_err(not_in_schema)? {
-            commands::common_capnp::result::Which::Ok(_) => Ok(()),
+            // Why both: `pushData` feeds the generation path until T13, and
+            // `heartbeat` the schema 3 runtime status.
+            commands::common_capnp::result::Which::Ok(_) => {
+                super::session::heartbeat(&self.client, report).await
+            }
             commands::common_capnp::result::Which::Err(text) => {
                 let message = text
                     .map_err(transport)?
