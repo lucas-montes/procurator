@@ -173,7 +173,7 @@ impl Tap<Initialized> {
             .write(true)
             .open("/dev/net/tun")
             .inspect_err(|err|
-            tracing::error!(%err, "Unale to open the /dev/net/tun file, which is needed to create TAP interfaces")
+            tracing::error!(%err, "Unable to open the /dev/net/tun file, which is needed to create TAP interfaces")
             )
             .map_err(Error::TunFileUnavailable)?;
 
