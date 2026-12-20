@@ -63,7 +63,7 @@ function empty(ctx) {
     el("p", { class: "ai-hint" }, "Click a card, a link or a group to inspect it. Drag to move, wheel to zoom."),
     section("Live",
       atlas.live.length ? atlas.live.map((l) => row(`${l.project}/${l.environment}`, `generation ${l.generation} · ${l.revision}`, "declared")) : el("p", { class: "ai-hint" }, "Nothing published yet."),
-      row("convergence", atlas.convergence === 0 ? "converged" : `${atlas.convergence} steps to go`, "observed", atlas.convergence > 0)),
+      row("convergence", `${atlas.convergence} % of workers match what is published`, "observed", atlas.convergence < 100)),
     section("Drift",
       atlas.drift.length ? atlas.drift.map((d) => row(`${d.vm}`, `${d.kind} on ${d.worker}`, "observed", true)) : el("p", { class: "ai-hint" }, "No drift.")),
   ];

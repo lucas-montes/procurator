@@ -97,10 +97,11 @@ Log convention:
   of its VMs, also its declared data classes and worst p95. Open incidents
   (`getIncidents`) become `incident` facts on VM cards, listed in the
   owner panel.
-- `assets/app.js`: client routing, the message map (`/messages`: SVG with
-  pulses per message kind), machine/unit/VM/sources pages, client-side
-  filtering. It hands the stream's `atlas` events to the atlas page and
-  switches the page to the dark theme and full width while the atlas shows.
+- `assets/app.js`: the shell around the atlas, the only page (every path
+  shows it; no navbar). It mounts the atlas, hands it the stream's `atlas`
+  events, and holds the connection state and the login form. The log
+  model (`/api/model`, the stream's `state`, `message` and `log` events)
+  is still built server-side but no page reads it.
 - `assets/atlas/`: the atlas page at `/`, ES modules loaded by
   `index.html` (`main.js` mounts into the shell through
   `window.procuratorAtlas`).
@@ -231,7 +232,7 @@ Log convention:
   result); UPDATE and DELETE raise through triggers. Every attempt is logged:
   allowed, denied (`denied: not logged in`, user `anonymous`; `not in a
   command group`; `not in the directory`) or failed. `GET /api/audit?limit=`
-  (logged-in users) and the Audit page (`/audit`, shown once logged in).
+  (logged-in users; no page shows it).
 - **UI:** the app bar holds the login form or the user's name and Log out.
   `window.procuratorMe` (`{login, user, groups, commands}`) and the
   `procurator-me` event let the atlas inspector show commands only to a
@@ -282,8 +283,3 @@ Log convention:
   draws them on the machine's VMM anchor, the VM page doesn't list them.
 - No auth/TLS on the console (loopback by default) or on journal-gatewayd.
 
-## Overview, placement, VM origin (2026-12-01)
-- **Needs attention** (overview): machines silent or never seen, and every VM not `running` (`missing`, `failed`, `orphan`…), longest first, with time in state.
-- **Placement** (`/placement`, replaces Units): per machine, whether it is up to date (every desired VM running, nothing else) and each VM with state, time in state, desired, IP, CPU, memory.
-- **VM page:** "For" (time in state) and "Deployed by": its scope's current generation and revision, from the `deployment` state lines.
-- **Model:** the `cluster` state line carries `repo` and `run` (`../specs/log-events.md`); each VM keeps when its status changed, each desired key when it became desired (`state_age_s` in the snapshot).

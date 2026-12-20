@@ -5,11 +5,9 @@
 A small web server and UI that shows the cluster live:
 
 - **Atlas** (`/`): the cluster map. Projects, apps, VMs or service ports as cards, grouped by project, machine, network, owner or zone, with the routes between them; pan, zoom, drag, collapse groups, select a card, link or group to inspect it, and query it (`upstream:web`, `path:internet>web`, `status:failed`, `undeclared`, …).
-- **Messages** (`/messages`): machines with their VMs, and the messages between services as they happen. Heartbeats, publishes, RPCs and Cloud Hypervisor calls animate along the edges, and failures show in red.
-- **Machine, unit and VM pages:** status, live metrics, logs and messages.
-- **Sources page:** the health of every log source.
+The atlas is the only page: every path shows it, with no navbar.
 
-The log pages are built **only by reading the logs each service already writes**: services don't send anything anywhere for them. The atlas data (`/api/atlas`) is read from the control plane's `Master` RPC. The console performs no actions.
+The log model (`/api/model`) is built **only by reading the logs each service already writes**; no page reads it now. The atlas data (`/api/atlas`) is read from the control plane's `Master` RPC. The console performs no actions.
 
 ## How
 
@@ -101,8 +99,7 @@ services.procurator.console = {
 
 | Route | Content |
 |---|---|
-| `/` | The atlas: the cluster map (`assets/atlas/`, dark theme) |
-| `/messages`, `/machines[/<id>]`, `/placement`, `/units[/<unit>]`, `/vms/<worker>/<key>`, `/sources` | The log pages (one HTML shell, routed in `assets/app.js`) |
+| `/` (and any other path) | The atlas: the cluster map (`assets/atlas/`, dark theme) |
 | `/assets/atlas/<file>` | The atlas page's ES modules and stylesheet |
 | `GET /api/model` | Current snapshot (JSON) |
 | `GET /api/atlas` | The map's snapshot (JSON): scopes, cards, links with hops and ingress counters, groups, drift, directory, history (`src/atlas/model.rs`) |
@@ -112,7 +109,6 @@ services.procurator.console = {
 | `GET /api/audit?limit=` | The audit log, newest first (logged in) |
 | `POST /api/commands/<name>` | A command `{target, parameters}` (catalogue: `src/operate/catalogue.rs`, `context/specs/console-atlas.md` "Commands by target"): runs through the control plane; audited whether allowed, denied, refused or failed |
 | `GET /api/views`, `POST /api/views`, `DELETE /api/views/<id>` | Shared views (config) and the user's; save `{name, share: me|team|everyone, settings}`; delete one's own |
-| `/audit` | The audit log page |
 
 There is one stream per page because browsers allow only six HTTP/1.1 connections per host.
 

@@ -1,65 +1,6 @@
-/* Console-only rules. Tokens and shared components (app bar, panel, grid,
- * stats, tables, pills, chip buttons) come from /assets/ui.css, the
- * design system in ui/css/. */
-
-h1 { margin: 4px 0; }
-.panel > h2, .panel h2 { margin: 0 0 10px; }
-
-/* Map */
-.map-layout { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 16px; align-items: start; }
-@media (max-width: 960px) { .map-layout { grid-template-columns: 1fr; } }
-.map-panel { padding: 8px; }
-.map-tools { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; padding: 4px 8px 8px; font-size: 12px; color: var(--muted); }
-.map-tools label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
-.legend { display: flex; flex-wrap: wrap; gap: 10px; }
-.legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; background: var(--c); }
-svg.map { width: 100%; height: auto; display: block; }
-svg.map text { fill: var(--ink); font-size: 12px; }
-svg.map .muted { fill: var(--muted); font-size: 11px; }
-svg.map .edge { stroke: var(--line); stroke-width: 2; transition: stroke 0.4s; }
-svg.map .edge.flash { stroke: var(--accent); }
-svg.map .edge.bad { stroke: var(--bad); }
-svg.map .edge-label { fill: var(--muted); font-size: 10.5px; font-family: var(--font-data); }
-svg.map .node { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
-svg.map .node.cp { stroke: var(--accent); stroke-width: 2; }
-svg.map .node.down { stroke: var(--bad); stroke-dasharray: 5 4; }
-svg.map .clickable { cursor: pointer; }
-svg.map .clickable:hover .node { stroke: var(--accent); }
-svg.map .chip { stroke-width: 1; }
-svg.map .chip.running { fill: color-mix(in srgb, var(--ok) 14%, var(--panel)); stroke: var(--ok); }
-svg.map .chip.failed { fill: color-mix(in srgb, var(--bad) 14%, var(--panel)); stroke: var(--bad); }
-svg.map .chip.missing, svg.map .chip.orphan { fill: color-mix(in srgb, var(--warn) 14%, var(--panel)); stroke: var(--warn); stroke-dasharray: 3 2; }
-svg.map .chip-text { font-size: 11px; font-family: var(--font-data); }
-svg.map .vmm { fill: var(--panel); stroke: var(--k-vmm); stroke-width: 1.5; }
-svg.map .pulse { stroke: none; }
-.k-publish { --c: var(--k-publish); fill: var(--k-publish); }
-.k-register { --c: var(--k-register); fill: var(--k-register); }
-.k-heartbeat { --c: var(--k-heartbeat); fill: var(--k-heartbeat); }
-.k-status { --c: var(--k-status); fill: var(--k-status); }
-.k-rpc { --c: var(--k-rpc); fill: var(--k-rpc); }
-.k-vmm { --c: var(--k-vmm); fill: var(--k-vmm); }
-.k-bad { --c: var(--bad); fill: var(--bad); }
-
-/* Message / log lists */
-.feed { max-height: 70vh; overflow-y: auto; font-family: var(--font-data); font-size: 12px; }
-.feed .row { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 4px 2px; border-bottom: 1px solid var(--line); }
-.feed .time { color: var(--muted); }
-.feed .what { overflow-wrap: anywhere; }
-.feed .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--c); }
-.feed .err { color: var(--bad); }
-.feed .lvl-WARN { color: var(--warn); }
-.feed .lvl-ERROR { color: var(--bad); }
-.feed .lvl-DEBUG, .feed .lvl-TRACE { color: var(--muted); }
-.feed-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; align-items: center; }
-.spark { display: block; width: 100%; height: 44px; }
-.spark polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; }
-.spark-row { margin-bottom: 10px; }
-.spark-row .label { font-size: 12px; color: var(--muted); display: flex; justify-content: space-between; }
-pre.unparsed { background: var(--bg); padding: 8px; border-radius: 6px; overflow-x: auto; font-size: 12px; margin: 6px 0 0; }
-
-@media (prefers-reduced-motion: reduce) {
-  svg.map .edge { transition: none; }
-}
+/* Console-only rules. Tokens and shared components (app bar, pills, chip
+ * buttons) come from /assets/ui.css, the design system in ui/css/; the
+ * atlas has its own sheet (/assets/atlas/atlas.css). */
 
 /* Login and account. */
 .account { display: inline-flex; gap: 8px; align-items: center; margin-right: 12px; font-size: var(--text-sm); }
@@ -67,5 +8,3 @@ pre.unparsed { background: var(--bg); padding: 8px; border-radius: 6px; overflow
 .login { display: inline-flex; gap: 6px; align-items: center; }
 .login input { font: inherit; font-size: var(--text-sm); width: 180px; padding: 4px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--ink); }
 .login-error { color: var(--bad); font-size: var(--text-xs); }
-td.bad { color: var(--bad); }
-td.mono { font-family: var(--font-data); font-size: 12px; }

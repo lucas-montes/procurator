@@ -524,7 +524,7 @@ function renderTop() {
     ? [el("span", { class: "pill", title: scopes.map((l) => `${l.project}/${l.environment} g${l.generation}`).join("\n") }, `${scopes.length} scopes live`)]
     : scopes.map(pill);
   live.replaceChildren(...shown,
-    ...(atlas && atlas.convergence > 0 ? [el("span", { class: "pill pending" }, `${atlas.convergence} steps to go`)] : []));
+    ...(atlas && atlas.convergence < 100 ? [el("span", { class: "pill pending", title: "Workers whose running VMs match what is published" }, `${atlas.convergence} % converged`)] : []));
 }
 
 function shell() {
