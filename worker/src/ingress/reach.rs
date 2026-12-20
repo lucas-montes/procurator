@@ -71,13 +71,14 @@ impl CallTarget {
     }
 }
 
-/// Why a call from a VM was refused.
+/// Why a call from a VM was not served here.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// The calling VM did not declare this host.
     Undeclared,
-    /// Declared, but the called service does not run on this worker.
-    Elsewhere,
+    /// Declared, but the called service does not run on this worker: the
+    /// called route host and port name, to forward it.
+    Elsewhere { host: String, port: String },
 }
 
 /// The table, shared by the executor (writer) and the ingress (reader).
@@ -136,24 +137,39 @@ impl Reach {
             }
         }
         let (target, port) = call.ok_or(Refusal::Undeclared)?;
-        let mut parts = target.splitn(2, '.');
-        let (Some(service), Some(scope)) = (parts.next(), parts.next()) else {
-            return Err(Refusal::Elsewhere);
-        };
-        vms.iter()
-            .filter(|(vm, _)| {
-                vm.strip_suffix(scope)
-                    .is_some_and(|rest| rest.ends_with('.'))
-            })
-            .find_map(|(vm, services)| {
-                let found = services.iter().find(|s| s.name == service)?;
-                let number = found.ports.iter().find(|(name, _)| name == port)?.1;
-                Some(CallTarget {
-                    vm: vm.clone(),
-                    service: found.name.clone(),
-                    port: number,
-                })
-            })
-            .ok_or(Refusal::Elsewhere)
+        local(&vms, target, port).ok_or_else(|| Refusal::Elsewhere {
+            host: target.clone(),
+            port: port.clone(),
+        })
     }
+
+    /// The service of this worker with route host `host`, on its port named
+    /// `port`: a call another worker forwarded.
+    pub fn serve(&self, host: &str, port: &str) -> Option<CallTarget> {
+        let vms = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        local(&vms, host, port)
+    }
+}
+
+/// The VM of `vms` that runs the service with route host `host`
+/// (`<service>.<environment>.<project>`), on its port named `port`.
+fn local(vms: &HashMap<String, Vec<ServiceReach>>, host: &str, port: &str) -> Option<CallTarget> {
+    let mut parts = host.splitn(2, '.');
+    let (Some(service), Some(scope)) = (parts.next(), parts.next()) else {
+        return None;
+    };
+    vms.iter()
+        .filter(|(vm, _)| {
+            vm.strip_suffix(scope)
+                .is_some_and(|rest| rest.ends_with('.'))
+        })
+        .find_map(|(vm, services)| {
+            let found = services.iter().find(|s| s.name == service)?;
+            let number = found.ports.iter().find(|(name, _)| name == port)?.1;
+            Some(CallTarget {
+                vm: vm.clone(),
+                service: found.name.clone(),
+                port: number,
+            })
+        })
 }

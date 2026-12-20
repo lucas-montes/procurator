@@ -19,7 +19,7 @@ Input: only a store path. Steps, in order; any failure leaves the scope as it wa
 1. **Realise** the path on the host (`nix.rs` `NixStore::realise`: `nix-store --realise --add-root <profiles_dir>/.roots/<name> --indirect`), with `extra-substituters` `<url>/<name>`, the cache's public key and netrc when `[deployments.cache]` is set. Files over 1 MiB are refused.
 2. **Parse** the `deployment::Model`.
 3. **Republishing the scope's current path** answers `changed = false` with the current generation.
-4. **Validate** in the node (`NodeEvent::Validate`): `deployment::Cluster::new` over every other scope's current file plus this one and the declared workers (unknown worker, repeated scope, a call no deployment answers, the model's own rules), then the facts (`facts.rs` `FactRules::check`: tags the cluster defines, owners that are directory groups when a directory is configured). `getPlan` runs the same checks.
+4. **Validate** in the node (`NodeEvent::Validate`): `deployment::Cluster::new` over every other scope's current file plus this one and the declared workers (unknown worker, repeated scope, a call no deployment answers, the model's own rules); only this file's own scope refuses it (another scope that does not fit is held by the plan, which leaves its VMs as they are, and the reconciler logs it), then the facts (`facts.rs` `FactRules::check`: tags the cluster defines, owners that are directory groups when a directory is configured). `getPlan` runs the same checks.
 5. **Set** the profile to the path (new generation), **install** it in the node (`NodeEvent::Install`), **root** it in the cache (`cache_roots.rs`, `PUT …/roots/<hash>` with a `root` token; skipped without `token_file`).
 6. **Prune** to `retention` generations per scope: older profile generations are deleted, their host roots removed and cache roots unregistered.
 7. **Record** the generation in history (`Recorder::generation`) and log a `change` line.
@@ -60,6 +60,7 @@ Runs only with `[deployments]`. The node decides; the executor calls.
 | `pauseScope(project, environment, paused)` | pauses or resumes each VM of the scope through its worker's capability; a paused VM is `VmState::Paused` in heartbeats and `plan` leaves it alone. Answers how many of how many, with each failure |
 | `restartService(project, environment, vm, service)` | `Step::restart` (reason `operator command`), encoded and called on the VM's worker now |
 | `recreateVm(project, environment, vm)` | `Step::delete` called now; the next plan creates the VM again |
+| `locate(host)` | for a worker forwarding a call: the worker the current files place the service with route host `host` on, and that worker's registered ingress address (`Common.Registration.ingress`); `err` when no current file has the service or its worker registered no ingress. Answers without `[deployments]` too |
 
 Each answers `err` ("no [deployments] …") when the config has no `[deployments]`; content rejections answer through the `Result` union.
 
@@ -179,7 +180,7 @@ With `[deployments]` set, the deployments are loaded once the node runs.
 ## Worker sessions
 
 Decision: `../decisions/deployment-pipeline.md` P2. Wire: `commands/schema/master.capnp` `register`, `heartbeat`.
-- **`register(registration, worker)`:** read with `deployment::Worker::read` (blank id refused). The node refuses workers outside the inventory (`NodeError::UnknownWorker`). On success, `Sessions` (`directory.rs`) keeps the capability for the connection it came on.
+- **`register(registration, worker)`:** read with `deployment::Worker::read` (blank id refused). The registration also carries `ingress`, where other workers reach this one's ingress (`locate`). The node refuses workers outside the inventory (`NodeError::UnknownWorker`). On success, `Sessions` (`directory.rs`) keeps the capability for the connection it came on.
   - A worker that registers again replaces its session.
   - When a connection closes, `serve_on` drops the sessions it registered.
   - `getWorker` answers with the session; a worker without one answers "not connected".

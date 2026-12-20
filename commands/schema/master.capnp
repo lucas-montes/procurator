@@ -89,6 +89,15 @@ interface Master(BackendConfig) {
       -> (result :Common.Result(Text, Text));
   # Deletes a VM from its worker; the reconciler creates it again.
   recreateVm @26 (project :Text, environment :Text, vm :Text) -> (result :Common.Result(Text, Text));
+  # Where the service with route host `host` runs: its worker and that
+  # worker's registered ingress (a worker forwarding a call to another).
+  locate @27 (host :Text) -> (result :Common.Result(Location, Text));
+}
+
+# Where a called service runs.
+struct Location {
+  worker @0 :Text;
+  ingress @1 :Text;                 # host:port other workers reach its ingress at
 }
 
 # What a publish or rollback made current.

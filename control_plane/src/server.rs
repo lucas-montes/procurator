@@ -872,6 +872,44 @@ impl<T: capnp::traits::Owned + 'static> commands::master_capnp::master::Server<T
         })
     }
 
+    /// Where a called service runs, for a worker forwarding a call to it.
+    fn locate(
+        &mut self,
+        params: commands::master_capnp::master::LocateParams<T>,
+        mut results: commands::master_capnp::master::LocateResults<T>,
+    ) -> ::capnp::capability::Promise<(), ::capnp::Error> {
+        let messenger = self.messenger.clone();
+        let mut msg = Msg::start("rpc", "locate", self.caller(), Endpoint::Myself);
+        ::capnp::capability::Promise::from_future(async move {
+            let host = text(params.get()?.get_host()?)?.to_owned();
+            let reply = messenger
+                .request(NodeEvent::Locate { host })
+                .await
+                .map_err(transport_error)?;
+            let mut result = results.get().init_result();
+            match reply {
+                Ok(NodeReply::Location { worker, ingress }) => {
+                    let mut out = result.init_ok();
+                    out.set_worker(worker.as_str());
+                    out.set_ingress(ingress.as_str());
+                    msg.set_worker(&worker);
+                    msg.ok();
+                }
+                Err(node_err) => {
+                    let reason = node_err.to_string();
+                    result.set_err(reason.as_str())?;
+                    msg.rejected(reason);
+                }
+                Ok(unexpected) => {
+                    return Err(capnp::Error::failed(format!(
+                        "unexpected node reply: {unexpected:?}"
+                    )));
+                }
+            }
+            Ok(())
+        })
+    }
+
     fn get_cluster_status(
         &mut self,
         params: commands::master_capnp::master::GetClusterStatusParams<T>,

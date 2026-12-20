@@ -164,6 +164,25 @@ impl<'a> Model<'a> {
             })
     }
 
+    /// The worker of the VM that runs the service with route host `host`
+    /// (`<service>.<environment>.<project>`), when this model has it.
+    #[must_use]
+    pub fn worker_of(&self, host: &str) -> Option<&str> {
+        let mut parts = host.split('.');
+        let (Some(name), Some(environment), Some(project), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return None;
+        };
+        if environment != self.environment || project != self.project {
+            return None;
+        }
+        self.services
+            .iter()
+            .find(|service| service.name == name)
+            .map(|service| self.vms[service.vm.0].worker())
+    }
+
     fn calls_of(&self, service: ServiceIx) -> impl Iterator<Item = &Call<'a>> {
         self.calls
             .iter()

@@ -59,7 +59,8 @@ const MIB: u64 = 1024 * 1024;
 
 /// Registers `worker_id` with `capability`, the host's capacity and how
 /// far a VM may grow live here (`vmm.hotplug_*`) and how often it samples
-/// metrics (`metrics.collect_interval`).
+/// metrics (`metrics.collect_interval`), its VM subnet and where other
+/// workers reach its ingress (`ingress.advertise_addr`).
 ///
 /// # Errors
 /// [`PushError::Rejected`] when the control plane refuses the worker,
@@ -71,7 +72,7 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     host: &HostStats,
     ceiling: Ceiling,
     collect_interval: std::time::Duration,
-    subnet: Option<&Subnet>,
+    (subnet, ingress): (Option<&Subnet>, Option<&str>),
 ) -> Result<(), PushError> {
     let mut request = master.register_request();
     let mut registration = request.get().init_registration();
@@ -81,6 +82,9 @@ pub async fn register<T: capnp::traits::Owned + Unpin + 'static>(
     capacity.set_memory_mi_b(host.mem_total() / MIB);
     registration
         .set_collect_interval_ms(u64::try_from(collect_interval.as_millis()).unwrap_or(u64::MAX));
+    if let Some(ingress) = ingress {
+        registration.set_ingress(ingress);
+    }
     if let Some(subnet) = subnet {
         let mut out = registration.reborrow().init_subnet();
         out.set_bridge(subnet.bridge());
@@ -272,7 +276,7 @@ mod tests {
                     &metrics::host().await,
                     crate::vmm::Ceiling::new(4, 4096),
                     std::time::Duration::from_secs(15),
-                    None,
+                    (None, None),
                 )
                 .await
                 .expect("w1 registers");

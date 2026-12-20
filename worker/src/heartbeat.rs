@@ -38,6 +38,8 @@ pub struct HeartbeatConfig {
     interval: Duration,
     /// How often metrics are sampled, told to the control plane at `register`.
     collect_interval: Duration,
+    /// Where other workers reach this worker's ingress, told at `register`.
+    ingress: Option<String>,
 }
 
 impl HeartbeatConfig {
@@ -53,7 +55,18 @@ impl HeartbeatConfig {
             master_addr,
             interval,
             collect_interval,
+            ingress: None,
         }
+    }
+    /// Registers `ingress` as where other workers reach this one's ingress.
+    #[must_use]
+    pub fn with_ingress(mut self, ingress: Option<String>) -> Self {
+        self.ingress = ingress;
+        self
+    }
+    #[must_use]
+    pub fn master_addr(&self) -> SocketAddr {
+        self.master_addr
     }
     #[must_use]
     pub fn worker_id(&self) -> &str {
@@ -370,7 +383,7 @@ pub async fn run_heartbeat_loop<F>(
                     &host,
                     ceiling,
                     config.collect_interval,
-                    subnet,
+                    (subnet, config.ingress.as_deref()),
                 )
                 .await;
                 if let Err(error) = registered {

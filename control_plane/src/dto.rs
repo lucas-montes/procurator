@@ -390,6 +390,9 @@ pub enum NodeEvent {
     GetClusterStatus,
     /// A client requests the topology (`Master.getTopology`).
     GetTopology,
+    /// A worker asks where the service with route host `host` runs
+    /// (`Master.locate`).
+    Locate { host: String },
     /// A CLI client requests one worker's snapshot.
     GetWorker {
         /// Requested worker id.
@@ -475,6 +478,8 @@ pub enum NodeReply {
     Cluster(ClusterSnapshot),
     /// The topology, as one serialized `Topology` message.
     Topology(Vec<u8>),
+    /// Where a called service runs: its worker and that worker's ingress.
+    Location { worker: String, ingress: String },
     /// One worker's view, or `None` when undeclared.
     Worker(Option<Box<WorkerStatusView>>),
     /// The declared inventory was replaced.

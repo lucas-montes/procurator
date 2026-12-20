@@ -57,6 +57,10 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
     let heartbeat_interval =
         std::time::Duration::from_millis(config.heartbeat_interval_millis().get());
     let ingress = config.take_ingress();
+    let advertise = ingress
+        .as_ref()
+        .and_then(config::IngressConfig::advertise_addr)
+        .map(str::to_owned);
     let observe = observe::Settings::new(config.metrics(), config.health())
         .with_ingress_port(ingress.as_ref().map(|ingress| ingress.listen_addr().port()));
     let secrets = config.take_secrets_file();
@@ -78,7 +82,8 @@ pub async fn ch_main(path: impl AsRef<Path> + std::fmt::Debug) {
             master_addr,
             heartbeat_interval,
             observe.metrics().collect_interval(),
-        ),
+        )
+        .with_ingress(advertise),
         executor::Setup::new(factory, applied, secrets, observe),
         db,
     )
@@ -107,6 +112,18 @@ async fn run<F>(
     let collector = executor.clone();
     let prober = executor.clone();
     let ingress_reach = executor.reach().clone();
+    // Calls across workers: only with the cluster's peer secret.
+    let (locator, questions) = match ingress
+        .as_ref()
+        .and_then(config::IngressConfig::peer_secret)
+    {
+        Some(_) => {
+            let (locator, questions) = ingress::Locator::new();
+            (Some(locator), Some(questions))
+        }
+        None => (None, None),
+    };
+    let master_addr = heartbeat_config.master_addr();
     let server = Server::new(
         reader_registry.clone(),
         executor,
@@ -119,7 +136,9 @@ async fn run<F>(
     let ingress_registry = reader_registry.clone();
     let ingress_task = task::spawn(async move {
         match ingress {
-            Some(ingress) => ingress::serve_ingress(ingress, ingress_registry, ingress_reach).await,
+            Some(ingress) => {
+                ingress::serve_ingress(ingress, ingress_registry, ingress_reach, locator).await
+            }
             None => std::future::pending().await,
         }
     });
@@ -135,6 +154,9 @@ async fn run<F>(
         observe.ingress_port(),
     ));
     let probe_handle = local_set.spawn_local(observe::probe(prober, observe.health()));
+    if let Some(questions) = questions {
+        local_set.spawn_local(ingress::serve_locator(master_addr, questions));
+    }
     let state_log_handle = local_set.spawn_local(heartbeat::run_state_log_loop(
         heartbeat_config.worker_id().to_owned(),
         heartbeat_config.interval(),

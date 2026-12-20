@@ -297,6 +297,7 @@ struct Registration {
   ceiling @2 :Capacity;             # the most one VM can grow to live
   collectIntervalMs @3 :UInt64;     # how often it samples metrics
   subnet @4 :Subnet;                # where its VMs get their IPs; unset: none
+  ingress @5 :Text;                 # host:port other workers reach its ingress at; empty: none
 }
 
 # The bridge its VMs' TAPs join and the pool their IPs are leased from.

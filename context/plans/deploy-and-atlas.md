@@ -2,7 +2,7 @@
 
 The user's plan of 2026-12-15/16 (deployment schema 3 and the console atlas, merged). Everything is built and checked without VMs: the specs (`../specs/deployment-schema.md`, `../specs/console-atlas.md`), decisions (`../decisions/deployment-schema-v3.md`, `../decisions/deployment-pipeline.md`, `../decisions/console-atlas.md`) and the current-state context describe it. What remains needs a cluster built from this tree with a worker that runs VMs.
 
-Status: R01 (python-server run) waits on the host: its steps are in `examples/python-server/README.md` "Test it manually on the dev host" (needs the `internal-api` tag in the host config); R02 waits on R01; R03 waits on the user's answers.
+Status: R01 (python-server run) waits on the host: its steps are in `examples/python-server/README.md` "Test it manually on the dev host" (needs the `internal-api` tag in the host config); R02 waits on R01; R03 answered 2026-12-20 (calls across workers built as R05, opencode ported, broken scopes held); R05 built, waits on R01's cluster.
 
 ## Prerequisite: the host on this tree (the user)
 The host runs 6a45610 (`~/.dotfiles/flake.lock`, checked 2026-12-20). `~/.dotfiles/services/procurator.nix` now has (2026-12-20, not committed there; `luctop` evaluates):
@@ -46,10 +46,10 @@ Left to the user: `nix flake update procurator` in `~/.dotfiles` (to get this tr
 - Status: todo.
 
 ### R03: Questions for the user
-- **Calls across workers:** forwarding to another worker's ingress means workers accept connections from each other, against P2 ("workers only open connections outward"); today a call's target must run on the caller's worker.
+- **Calls across workers:** decided 2026-12-20: through the regular ingress, as clusters do (internal calls reach internal ports on any worker, the public path stays routes only). Built as R05. Worker-to-worker connections carry app traffic only; P2 (control traffic only outward) is unchanged.
 - **`examples/opencode`:** ported to schema 3 (2026-12-20): one service `opencode` (port 4096, routed) on VM `opencode`, `worker-1`; `.#procuratorDeployment` builds, `pcr-test cp plan` on the host gives `worker-1: create vm opencode.dev.opencode (added)`. SSH, the DNS allow-list and copied files are gone (README).
 - **One scope blocks all:** decided 2026-12-20: a broken scope must not block the others. Built: `Cluster` holds a scope that does not fit (`held`, `held_for`), `plan` leaves its VMs alone (no create, update or delete), publish and preview refuse only their own scope, the reconciler logs held scopes when they change, `pcr-test worker apply` stays strict. Clippy clean; deployment, control_plane and devtools tests pass.
-- Status: waiting.
+- Status: answered 2026-12-20.
 
 ### Open findings (from the deleted `platform-local.md`)
 | ID | Kind | What | Evidence |
@@ -57,6 +57,18 @@ Left to the user: `nix flake update procurator` in `~/.dotfiles` (to get this tr
 | F1 | fixed 2026-12-20 | `worker read` and `listVms` answered the listen address as the worker id; now the configured `worker_id` (`worker/src/server.rs`) | clippy clean, `cargo test -p worker` passes; check on the host with `pcr-test worker read` after the next rebuild |
 | F9 | gap | a VM with no service on the route port answers 504 after a timeout; an unknown VM answers 404 | `pcr-test worker curl` 2026-12-15 |
 | F13 | out of scope | the TLS proxy always targets port 4096 (the opencode port) | `worker/src/proxy/core.rs` `OPENCODE_UPSTREAM_PORT` |
+
+### R05: Calls across workers
+The user, 2026-12-20: "let's add cross worker calls", modelled on what clusters do: internal calls reach internal-only ports on any worker, the public path stays routes only.
+- **Boundaries:**
+  - schema: `Common.Registration.ingress` (where other workers reach this worker's ingress), `Master.locate(host) -> Location {worker, ingress}`;
+  - worker config `[ingress]` `advertise_addr` (registered) and `peer_secret` (shared by the cluster's workers; none: no cross-worker calls);
+  - control plane: `locate` finds the VM serving the route host in the current files and its worker's registered ingress;
+  - worker: a locator task on the `LocalSet` asks the control plane (own connection, answers cached 5 s); the ingress forwards a declared call whose target is not local to that worker's ingress with `x-procurator-peer` (the secret), `x-procurator-port` (port name) and `x-procurator-caller` (VM key); a receiving ingress serves such a request on the named port, routed or not, and counts it `<service> <- <caller>`; without a valid secret the request is an outside one (routes only); a VM's own `x-procurator-*` headers are dropped;
+  - Nix: dotfiles worker-1, `nix/dev/qemu-worker.nix` worker-2.
+- **Trust:** the secret travels in plain HTTP, like the rest of the ingress (trusted network; TLS or mTLS between workers later). Why a secret and not worker addresses: worker-2's requests reach the host through QEMU's NAT as 127.0.0.1.
+- **Done:** clippy and tests clean; a call from a VM on worker-1 to a service on worker-2 answers and shows as a call link (needs R01's cluster).
+- Status: built 2026-12-20 (schema, `locate`, locator, forwarding and receiving ingress, Nix for both dev workers, context in `../worker/ingress.md` and `../control-plane/node-state.md`); `cargo clippy --workspace -D warnings` clean, worker, control_plane and deployment tests pass. Not run yet: needs a call between two workers on the R01 cluster, after the dotfiles take this tree.
 
 ### R04: Validation and cleanup
 - **Boundaries:** after R01–R03.

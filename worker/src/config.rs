@@ -92,6 +92,14 @@ pub struct IngressConfig {
     /// A request for `<service>.<environment>.<system>.<domain>` reaches the
     /// service.
     domain: String,
+    /// Where other workers reach this ingress (`host:port`), registered with
+    /// the control plane. None: other workers cannot call services here.
+    #[serde(default)]
+    advertise_addr: Option<String>,
+    /// Shared by the cluster's workers: a request carrying it is a call
+    /// another worker forwards. None: no calls across workers.
+    #[serde(default)]
+    peer_secret: Option<String>,
 }
 
 impl IngressConfig {
@@ -102,6 +110,14 @@ impl IngressConfig {
     #[must_use]
     pub fn domain(&self) -> &str {
         &self.domain
+    }
+    #[must_use]
+    pub fn advertise_addr(&self) -> Option<&str> {
+        self.advertise_addr.as_deref()
+    }
+    #[must_use]
+    pub fn peer_secret(&self) -> Option<&str> {
+        self.peer_secret.as_deref()
     }
 }
 

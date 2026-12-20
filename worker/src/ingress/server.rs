@@ -9,7 +9,13 @@
 //!   are served, on the called port, even when the service has no route;
 //!   anything else gets 403. Counted for the called VM as
 //!   `<service> <- <caller vm>`, so each call has its own series.
+//! - **Across workers:** a declared call whose service runs on another
+//!   worker goes to that worker's ingress (asked of the control plane,
+//!   `Locator`) with the cluster's peer secret, the port name and the
+//!   caller. The other ingress serves it on that port, routed or not, and
+//!   counts it as a call. Without the secret a request is an outside one.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,7 +23,10 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
-use axum::http::{Request, Response, StatusCode, Uri, header::HOST};
+use axum::http::{
+    HeaderMap, HeaderValue, Request, Response, StatusCode, Uri,
+    header::{HOST, HeaderName},
+};
 use axum::routing::any;
 use hyper_util::client::legacy::{Client, connect::HttpConnector};
 use hyper_util::rt::TokioExecutor;
@@ -25,11 +34,19 @@ use tokio::net::TcpListener;
 use tracing::{info, warn};
 
 use crate::config::IngressConfig;
-use crate::ingress::{Reach, Refusal};
+use crate::ingress::locate::Location;
+use crate::ingress::{Locator, Reach, Refusal};
 use crate::vmm::{Factory, Handle, Reader, Registry};
 
 /// Longest wait for a VM's answer.
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The cluster's peer secret: the request is a call another worker forwards.
+const PEER: HeaderName = HeaderName::from_static("x-procurator-peer");
+/// The called port's name, on a forwarded call.
+const PORT: HeaderName = HeaderName::from_static("x-procurator-port");
+/// The calling VM's key, on a forwarded call.
+const CALLER: HeaderName = HeaderName::from_static("x-procurator-caller");
 
 struct Ingress<F: Factory> {
     registry: Registry<F, Reader>,
@@ -37,18 +54,49 @@ struct Ingress<F: Factory> {
     client: Client<HttpConnector, Body>,
     /// The suffix after the route host, with its leading dot.
     suffix: String,
+    /// Calls across workers; none without a peer secret.
+    peers: Option<Peers>,
 }
 
-/// Where a request goes, and the path it is counted under.
+/// What calls across workers need.
+struct Peers {
+    secret: HeaderValue,
+    locator: Locator,
+}
+
+/// A VM of this worker a request goes to, and the path it is counted under.
 struct Target {
     vm: String,
     service: String,
     upstream: SocketAddr,
-    /// The calling VM, for a call from a VM.
+    /// The calling VM, for a call.
     caller: Option<String>,
 }
 
+/// Where a request goes.
+enum Destination {
+    Local(Target),
+    /// Another worker's ingress, for a declared call from `caller`.
+    Peer {
+        location: Arc<Location>,
+        host: String,
+        port: String,
+        caller: String,
+    },
+}
+
+/// A refused request: its status and message.
+struct Refused(StatusCode, Cow<'static, str>);
+
+impl Refused {
+    const fn fixed(status: StatusCode, message: &'static str) -> Self {
+        Self(status, Cow::Borrowed(message))
+    }
+}
+
 /// Serves the ingress on `config`'s address until the listener fails.
+/// `locator` finds the worker of a called service that is not here; calls
+/// across workers also need `config`'s peer secret.
 ///
 /// # Errors
 ///
@@ -57,12 +105,24 @@ pub async fn serve_ingress<F: Factory>(
     config: IngressConfig,
     registry: Registry<F, Reader>,
     reach: Reach,
+    locator: Option<Locator>,
 ) -> std::io::Result<()> {
+    let peers = match (config.peer_secret(), locator) {
+        (Some(secret), Some(locator)) => {
+            let secret = HeaderValue::from_str(secret).ok();
+            if secret.is_none() {
+                warn!("ingress peer_secret is not a header value: no calls across workers");
+            }
+            secret.map(|secret| Peers { secret, locator })
+        }
+        _ => None,
+    };
     let state = Arc::new(Ingress {
         registry,
         reach,
         client: Client::builder(TokioExecutor::new()).build(HttpConnector::new()),
         suffix: format!(".{}", config.domain().to_ascii_lowercase()),
+        peers,
     });
     let app = Router::new().fallback(any(forward::<F>)).with_state(state);
     let listener = TcpListener::bind(config.listen_addr()).await?;
@@ -94,6 +154,16 @@ fn route_host<'a>(host: &'a str, suffix: &str) -> Option<&'a str> {
     (host.get(cut..)?.eq_ignore_ascii_case(suffix)).then(|| &host[..cut])
 }
 
+/// Whether `given` is `secret`, compared in constant time.
+fn same(given: &[u8], secret: &[u8]) -> bool {
+    given.len() == secret.len()
+        && given
+            .iter()
+            .zip(secret)
+            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
 impl<F: Factory> Ingress<F> {
     /// A routed service, for a request from outside.
     async fn target(&self, host: &str) -> Option<Target> {
@@ -118,51 +188,124 @@ impl<F: Factory> Ingress<F> {
             .map(|(vm, _)| vm.clone())
     }
 
-    /// Where a request with Host `header` from `peer` goes, or the status
-    /// and message that refuse it.
+    /// Whether `headers` carry the cluster's peer secret.
+    fn forwarded_by_peer(&self, headers: &HeaderMap) -> bool {
+        self.peers.as_ref().is_some_and(|peers| {
+            headers
+                .get(PEER)
+                .is_some_and(|given| same(given.as_bytes(), peers.secret.as_bytes()))
+        })
+    }
+
+    /// Where a request with Host `header` from `peer` goes, or why not.
     async fn resolve(
         &self,
         peer: IpAddr,
         header: &str,
-    ) -> Result<Target, (StatusCode, &'static str)> {
-        let Some(caller) = self.caller(peer).await else {
-            let host = route_host(header, &self.suffix)
-                .ok_or((StatusCode::NOT_FOUND, "no such service here\n"))?;
-            return self
-                .target(host)
-                .await
-                .ok_or((StatusCode::NOT_FOUND, "no such service here\n"));
-        };
-        // Why: a VM may name the host with or without the domain.
-        let host = route_host(header, &self.suffix).unwrap_or_else(|| strip_port(header));
-        self.call(caller, host)
-            .await
-            .map_err(|refusal| match refusal {
-                Refusal::Undeclared => (
+        headers: &HeaderMap,
+    ) -> Result<Destination, Refused> {
+        if let Some(caller) = self.caller(peer).await {
+            // Why: a VM may name the host with or without the domain.
+            let host = route_host(header, &self.suffix).unwrap_or_else(|| strip_port(header));
+            return match self.reach.resolve(&caller, host) {
+                Ok(called) => self
+                    .local(called.vm(), called.service(), called.port(), caller)
+                    .await
+                    .map(Destination::Local),
+                Err(Refusal::Undeclared) => Err(Refused::fixed(
                     StatusCode::FORBIDDEN,
                     "this VM does not declare a call to that host\n",
-                ),
-                Refusal::Elsewhere => (
-                    StatusCode::BAD_GATEWAY,
-                    "the called service does not run on this worker\n",
-                ),
-            })
+                )),
+                Err(Refusal::Elsewhere { host, port }) => self.elsewhere(caller, host, port).await,
+            };
+        }
+        let host = route_host(header, &self.suffix).ok_or(Refused::fixed(
+            StatusCode::NOT_FOUND,
+            "no such service here\n",
+        ))?;
+        if self.forwarded_by_peer(headers) {
+            return self.forwarded(host, headers).await.map(Destination::Local);
+        }
+        self.target(host)
+            .await
+            .map(Destination::Local)
+            .ok_or(Refused::fixed(
+                StatusCode::NOT_FOUND,
+                "no such service here\n",
+            ))
     }
 
-    /// A declared call from `caller`.
-    async fn call(&self, from: String, host: &str) -> Result<Target, Refusal> {
-        let called = self.reach.resolve(&from, host)?;
+    /// The called service's VM on this worker, for `caller`.
+    async fn local(
+        &self,
+        vm: &str,
+        service: &str,
+        port: u16,
+        caller: String,
+    ) -> Result<Target, Refused> {
         let vms = self.registry.get().await;
         let ip = vms
-            .get(called.vm())
+            .get(vm)
             .and_then(|handle| handle.ip().parse::<IpAddr>().ok())
-            .ok_or(Refusal::Elsewhere)?;
+            .ok_or(Refused::fixed(
+                StatusCode::BAD_GATEWAY,
+                "the called service has no address yet\n",
+            ))?;
         Ok(Target {
-            vm: called.vm().to_owned(),
-            service: called.service().to_owned(),
-            upstream: SocketAddr::new(ip, called.port()),
-            caller: Some(from),
+            vm: vm.to_owned(),
+            service: service.to_owned(),
+            upstream: SocketAddr::new(ip, port),
+            caller: Some(caller),
         })
+    }
+
+    /// A declared call to a service that is not on this worker: to the
+    /// ingress of the worker that runs it.
+    async fn elsewhere(
+        &self,
+        caller: String,
+        host: String,
+        port: String,
+    ) -> Result<Destination, Refused> {
+        let Some(peers) = &self.peers else {
+            return Err(Refused::fixed(
+                StatusCode::BAD_GATEWAY,
+                "the called service does not run on this worker (no calls across workers: no peer secret)\n",
+            ));
+        };
+        let location = peers.locator.locate(&host).await.map_err(|reason| {
+            Refused(
+                StatusCode::BAD_GATEWAY,
+                Cow::Owned(format!("cannot find {host}: {reason}\n")),
+            )
+        })?;
+        Ok(Destination::Peer {
+            location,
+            host,
+            port,
+            caller,
+        })
+    }
+
+    /// A call another worker forwarded: the named port of `host` here,
+    /// routed or not.
+    async fn forwarded(&self, host: &str, headers: &HeaderMap) -> Result<Target, Refused> {
+        let text = |name| {
+            headers
+                .get(name)
+                .and_then(|value: &HeaderValue| value.to_str().ok())
+        };
+        let port = text(PORT).ok_or(Refused::fixed(
+            StatusCode::BAD_REQUEST,
+            "a forwarded call names no port\n",
+        ))?;
+        let caller = text(CALLER).unwrap_or("another worker");
+        let found = self.reach.serve(host, port).ok_or(Refused::fixed(
+            StatusCode::NOT_FOUND,
+            "no such service here\n",
+        ))?;
+        self.local(found.vm(), found.service(), found.port(), caller.to_owned())
+            .await
     }
 
     async fn count(&self, target: &Target, path: &str, status: StatusCode, started: Instant) {
@@ -178,10 +321,30 @@ impl<F: Factory> Ingress<F> {
     }
 }
 
-fn reply(status: StatusCode, message: &'static str) -> Response<Body> {
-    let mut response = Response::new(Body::from(message));
+fn reply(status: StatusCode, message: impl Into<Body>) -> Response<Body> {
+    let mut response = Response::new(message.into());
     *response.status_mut() = status;
     response
+}
+
+/// Points `request` at the other worker's ingress, as the forwarded call
+/// to `host`'s port `port` from `caller`.
+fn to_peer(
+    request: &mut Request<Body>,
+    secret: &HeaderValue,
+    (host, port, caller): (&str, &str, &str),
+    suffix: &str,
+) -> Result<(), Refused> {
+    let invalid = |_| Refused::fixed(StatusCode::BAD_REQUEST, "not a header value\n");
+    let headers = request.headers_mut();
+    headers.insert(
+        HOST,
+        HeaderValue::from_str(&format!("{host}{suffix}")).map_err(invalid)?,
+    );
+    headers.insert(PEER, secret.clone());
+    headers.insert(PORT, HeaderValue::from_str(port).map_err(invalid)?);
+    headers.insert(CALLER, HeaderValue::from_str(caller).map_err(invalid)?);
+    Ok(())
 }
 
 async fn forward<F: Factory>(
@@ -197,9 +360,35 @@ async fn forward<F: Factory>(
     else {
         return reply(StatusCode::NOT_FOUND, "no such service here\n");
     };
-    let target = match ingress.resolve(peer.ip(), header).await {
-        Ok(target) => target,
-        Err((status, message)) => return reply(status, message),
+    let destination = match ingress.resolve(peer.ip(), header, request.headers()).await {
+        Ok(destination) => destination,
+        Err(Refused(status, message)) => return reply(status, message),
+    };
+    // Why: only a worker sets these, never a VM or a client.
+    for name in [PEER, PORT, CALLER] {
+        request.headers_mut().remove(name);
+    }
+    let authority = match &destination {
+        Destination::Local(target) => Cow::Owned(target.upstream.to_string()),
+        Destination::Peer {
+            location,
+            host,
+            port,
+            caller,
+        } => {
+            let Some(peers) = &ingress.peers else {
+                return reply(StatusCode::BAD_GATEWAY, "no calls across workers\n");
+            };
+            if let Err(Refused(status, message)) = to_peer(
+                &mut request,
+                &peers.secret,
+                (host, port, caller),
+                &ingress.suffix,
+            ) {
+                return reply(status, message);
+            }
+            Cow::Borrowed(location.ingress())
+        }
     };
     let path_and_query = request
         .uri()
@@ -209,7 +398,7 @@ async fn forward<F: Factory>(
     let path = request.uri().path().to_owned();
     let Ok(uri) = Uri::builder()
         .scheme("http")
-        .authority(target.upstream.to_string())
+        .authority(authority.as_ref())
         .path_and_query(path_and_query)
         .build()
     else {
@@ -224,14 +413,24 @@ async fn forward<F: Factory>(
             Response::from_parts(parts, Body::new(body))
         }
         Ok(Err(error)) => {
-            warn!(vm = %target.vm, service = %target.service, %error, "ingress upstream failed");
+            match &destination {
+                Destination::Local(target) => {
+                    warn!(vm = %target.vm, service = %target.service, %error, "ingress upstream failed");
+                }
+                Destination::Peer { location, host, .. } => {
+                    warn!(worker = location.worker(), ingress = location.ingress(), %host, %error, "forwarded call failed");
+                }
+            }
             reply(StatusCode::BAD_GATEWAY, "the service did not answer\n")
         }
         Err(_) => reply(StatusCode::GATEWAY_TIMEOUT, "the service timed out\n"),
     };
-    ingress
-        .count(&target, &path, response.status(), started)
-        .await;
+    // Why only here: a forwarded call is counted by the worker that serves it.
+    if let Destination::Local(target) = &destination {
+        ingress
+            .count(target, &path, response.status(), started)
+            .await;
+    }
     response
 }
 
@@ -287,7 +486,12 @@ mod tests {
             r#"{{"listen_addr":"{addr}","domain":"apps.local"}}"#
         ))
         .unwrap();
-        tokio::spawn(serve_ingress(config, reader.clone(), Reach::default()));
+        tokio::spawn(serve_ingress(
+            config,
+            reader.clone(),
+            Reach::default(),
+            None,
+        ));
         let mut answer = String::new();
         for _ in 0..50 {
             if tokio::net::TcpStream::connect(addr).await.is_ok() {

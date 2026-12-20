@@ -119,6 +119,11 @@ let
                 ingress = {
                   listen_addr = "0.0.0.0:18100";
                   domain = "apps.local";
+                  # Calls across workers: the host (worker-1) reaches this ingress
+                  # through QEMU's forward on 18102. Dev-only secret, the same as
+                  # worker-1's.
+                  advertise_addr = "127.0.0.1:18102";
+                  peer_secret = "dev-only-peer-secret";
                 };
                 vmm = {
                   # Why /24: QEMU's user network is 10.0.2.0/24, and the bridge

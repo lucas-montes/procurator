@@ -1,5 +1,7 @@
 # The worker's default config (worker/src/config.rs; `vmm`: worker/src/ch/factory.rs).
-# No default: `worker_id`, `master_addr`, `proxy.jwt_hs256_secret`. Optional: `ingress`,
+# No default: `worker_id`, `master_addr`, `proxy.jwt_hs256_secret`. Optional: `ingress`
+# (`listen_addr`, `domain`; for calls across workers `advertise_addr`, where other
+# workers reach it, and `peer_secret`, the same on every worker of the cluster),
 # `secrets_file` (a TOML table of `name = "value"`, the secrets services get).
 { pkgs, stateDir }:
 {

@@ -487,6 +487,53 @@ impl NodeState {
         self.view_for(worker)
     }
 
+    /// Where the service with route host `host` runs: the worker its current
+    /// file places it on, and that worker's registered ingress address.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeError::Invalid`] when no current file has the service, or its
+    /// worker has not registered an ingress address.
+    fn locate(&self, host: &str) -> Result<NodeReply, NodeError> {
+        let models = self
+            .scopes
+            .values()
+            .filter_map(|installed| Model::parse(installed.file()).ok());
+        for model in models {
+            let Some(worker) = model.worker_of(host) else {
+                continue;
+            };
+            let registration = self
+                .runtime
+                .iter()
+                .find(|(id, _)| id.as_str() == worker)
+                .and_then(|(_, runtime)| runtime.registration.as_deref())
+                .and_then(message);
+            let ingress = registration
+                .as_ref()
+                .and_then(|message| {
+                    message
+                        .get_root::<commands::common_capnp::registration::Reader<'_>>()
+                        .ok()
+                })
+                .and_then(|root| root.get_ingress().ok())
+                .and_then(|text| text.to_str().ok())
+                .filter(|address| !address.is_empty());
+            return match ingress {
+                Some(ingress) => Ok(NodeReply::Location {
+                    worker: worker.to_owned(),
+                    ingress: ingress.to_owned(),
+                }),
+                None => Err(NodeError::Invalid(format!(
+                    "worker {worker} runs {host} but registered no ingress address"
+                ))),
+            };
+        }
+        Err(NodeError::Invalid(format!(
+            "no current deployment runs {host}"
+        )))
+    }
+
     /// Returns the cluster-wide status snapshot in declared (sorted) order.
     #[must_use]
     fn cluster_snapshot(&self) -> ClusterSnapshot {
@@ -788,6 +835,7 @@ impl Node {
             )),
             NodeEvent::GetClusterStatus => Ok(NodeReply::Cluster(self.state.cluster_snapshot())),
             NodeEvent::GetTopology => self.topology(),
+            NodeEvent::Locate { host } => self.state.locate(&host),
             NodeEvent::Devices(devices) => Ok(self.state.polled(devices)),
             NodeEvent::GetWorker { worker_id } => Ok(NodeReply::Worker(
                 self.state.worker_snapshot(&worker_id).map(Box::new),
