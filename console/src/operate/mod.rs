@@ -4,5 +4,5 @@
 mod catalogue;
 mod thread;
 
-pub use catalogue::resolve;
+pub use catalogue::{read_logs, resolve};
 pub use thread::{Operator, Output};

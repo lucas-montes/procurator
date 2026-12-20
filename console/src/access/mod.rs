@@ -4,5 +4,5 @@ mod routes;
 mod secret;
 mod store;
 
-pub use routes::{Access, router};
+pub use routes::{Access, Gate, Reads, router};
 pub use store::AccessStore;

@@ -6,8 +6,10 @@ A small web server and UI that shows the cluster live:
 
 - **Atlas** (`/`): the cluster map. Projects, apps, VMs or service ports as cards, grouped by project, machine, network, owner or zone, with the routes between them; pan, zoom, drag, collapse groups, select a card, link or group to inspect it, and query it (`upstream:web`, `path:internet>web`, `status:failed`, `undeclared`, …).
 The atlas is the only page: every path shows it, with no navbar.
+- **Live platform traffic:** with the Platform layer on, each call between a worker or the console and the control plane runs a dot along its link (red when it failed); the link shows calls per minute, and its inspector each method's count, last call, latency and failures. Machine cards show the age of their worker's last heartbeat, or `stale`.
+- **Logs:** "Logs" in the top bar opens the selection's lines under the map (every source when nothing is selected; a VM's own journal, read from its worker, when a VM or app card is selected), with a level floor, a text filter and pause. Cards also have a Logs tab; the console card lists each log source's health.
 
-The log model (`/api/model`) is built **only by reading the logs each service already writes**; no page reads it now. The atlas data (`/api/atlas`) is read from the control plane's `Master` RPC. The console performs no actions.
+The log model (`/api/model`, `/api/logs`) is built **only by reading the logs each service already writes**; VM journals are read from the worker through the control plane. The map (`/api/atlas`) is read from the control plane's `Master` RPC. Without login the console performs no actions.
 
 ## How
 
@@ -25,7 +27,7 @@ The console follows each service's logs from one of three sources, configured pe
 | `journal_gateway` | systemd deployments: `systemd-journal-gatewayd` on each host | `url`, `unit` |
 | `journal_local` | A systemd service on the console's own host | `unit` |
 
-At startup each source reads back its last `bootstrap_entries` lines to rebuild the current state. After that the view is **live only**: no history is kept or shown.
+At startup each source reads back its last `bootstrap_entries` lines to rebuild the current state. The console keeps each source's last 1000 log lines and 300 call lines in memory, so a page that opens starts with them; nothing is stored on disk.
 
 ## Configuration
 
@@ -102,6 +104,8 @@ services.procurator.console = {
 | `/` (and any other path) | The atlas: the cluster map (`assets/atlas/`, dark theme) |
 | `/assets/atlas/<file>` | The atlas page's ES modules and stylesheet |
 | `GET /api/model` | Current snapshot (JSON) |
+| `GET /api/logs` | Each source's kept call and log lines (JSON array), for a page that opens |
+| `GET /api/logs/vm?target=vm:<key>&service=&after=` | A page of a VM's journal from its worker: `{entries, next, dropped}`; pass `next` as `after` to follow. A read: anyone without `[access]`, logged-in users with it |
 | `GET /api/atlas` | The map's snapshot (JSON): scopes, cards, links with hops and ingress counters, groups, drift, directory, history (`src/atlas/model.rs`) |
 | `GET /api/stream` | SSE: `state` (snapshot on change), `message`, `log`, `atlas` (map changes: cards and links added or changed, removed ids, the rest when it changed), `lagged` |
 | `POST /api/login`, `POST /api/logout` | Exchange a token for a session cookie; end it. Changing requests need `X-Procurator: 1` |
@@ -119,5 +123,5 @@ Not done yet:
 - **Commands are a fixed catalogue:** no firmware update, reboot, deploy or credential rotation yet. Cordon lives in the control plane's memory (a restart forgets it); drain cannot move VMs placed statically. Its settings and pins are kept per browser (localStorage); views are saved in the console store.
 - **No TLS.** Login cookies are sent in clear over plain HTTP: put TLS in front and set `secure_cookie`. journal-gatewayd has no authentication.
 - **Deployment units are not published yet.** VMs are grouped by a `unit` field only if their logs carry one, so everything is "ungrouped" for now.
-- **Nothing from inside the VMs** (guest services and guest logs). That is planned separately.
+- **Inside the VMs, only their journal** (through the worker); no unit states yet.
 - **Cloud Hypervisor calls are logged with the worker's internal VM id** (`vmm:<id>`). The map draws them on the machine's VMM anchor, but the VM page doesn't list them.

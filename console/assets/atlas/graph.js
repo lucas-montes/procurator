@@ -7,16 +7,19 @@ export const GROUP_BY = ["None", "Project", "Machine", "Network", "Owner", "Zone
 export const HEALTH_ORDER = ["healthy", "unknown", "degraded", "missing", "failed"];
 
 // Connection layers, as the spec names them. `kinds` are the server's link
-// kinds drawn in that layer; a layer with no kinds has no data yet.
+// kinds drawn in that layer; a layer with no kinds has no data yet. `group`:
+// the heading the toggles sit under (the orchestrator's own traffic apart
+// from the apps').
 export const LAYERS = [
-  { id: "app", name: "App calls", kinds: ["route", "ingress", "call", "flow"] },
-  { id: "data", name: "Database access", kinds: ["data"] },
-  { id: "async", name: "Queues", kinds: ["async"] },
-  { id: "external", name: "External APIs", kinds: ["external"] },
-  { id: "phys", name: "Physical network", kinds: ["hosts", "wire"] },
-  { id: "control", name: "Platform control", kinds: ["control"] },
-  { id: "telemetry", name: "Telemetry", kinds: ["telemetry"] },
+  { id: "app", name: "App calls", group: "Apps", kinds: ["route", "ingress", "call", "flow"] },
+  { id: "data", name: "Database access", group: "Apps", kinds: ["data"] },
+  { id: "async", name: "Queues", group: "Apps", kinds: ["async"] },
+  { id: "external", name: "External APIs", group: "Apps", kinds: ["external"] },
+  { id: "phys", name: "Physical network", group: "Other", kinds: ["hosts", "wire"] },
+  { id: "control", name: "Platform control", group: "Platform", kinds: ["control"] },
+  { id: "telemetry", name: "Telemetry", group: "Other", kinds: ["telemetry"] },
 ];
+export const LAYER_GROUPS = ["Apps", "Platform", "Other"];
 const LAYER_OF = new Map(LAYERS.flatMap((layer) => layer.kinds.map((kind) => [kind, layer.id])));
 export const layerOf = (kind) => LAYER_OF.get(kind) ?? "app";
 

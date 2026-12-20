@@ -6,7 +6,10 @@
 //!   and every 2 s regardless (ages and health move with time).
 //! - **Message lines** are fanned out live; **change and plain lines** are
 //!   fanned out as logs. Lines older than the console start (read back from
-//!   history to rebuild state) are never streamed: the view is live-only.
+//!   history to rebuild state) are never streamed.
+//! - **Backlog:** the last `BACKLOG` log lines and `CALLS` message lines of
+//!   each source, history included, answered once to a page that opens
+//!   (`/api/logs`); live lines follow on the stream.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -14,7 +17,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     time::{Duration, MissedTickBehavior, interval},
 };
 
@@ -26,6 +29,11 @@ use crate::{
 
 /// How many unparsed lines each source keeps for the Sources page.
 const RECENT_UNPARSED: usize = 5;
+/// Log lines each source keeps for a page that opens.
+const BACKLOG: usize = 1000;
+/// Call (message) lines each source keeps, apart: they come often and
+/// would push the log lines out.
+const CALLS: usize = 300;
 /// Unparsed lines are cut to this many bytes.
 const UNPARSED_PREVIEW: usize = 300;
 /// Lines stamped this long before the console started still count as live
@@ -44,6 +52,12 @@ struct SourceState {
     #[serde(skip)]
     last_line: Option<DateTime<Utc>>,
     recent_unparsed: VecDeque<String>,
+    /// The last `BACKLOG` log lines, as the stream's `log` events carry them.
+    #[serde(skip)]
+    backlog: VecDeque<Bytes>,
+    /// The last `CALLS` call lines, as the stream's `message` events carry them.
+    #[serde(skip)]
+    calls: VecDeque<Bytes>,
 }
 
 #[derive(Default, Serialize)]
@@ -108,8 +122,9 @@ struct Deployment {
 /// Receiving ends handed to the HTTP layer.
 pub struct Channels {
     snapshot: watch::Receiver<Bytes>,
-    messages: broadcast::Sender<String>,
-    logs: broadcast::Sender<String>,
+    messages: broadcast::Sender<Bytes>,
+    logs: broadcast::Sender<Bytes>,
+    backlog: Backlog,
 }
 
 impl Channels {
@@ -117,10 +132,27 @@ impl Channels {
         self,
     ) -> (
         watch::Receiver<Bytes>,
-        broadcast::Sender<String>,
-        broadcast::Sender<String>,
+        broadcast::Sender<Bytes>,
+        broadcast::Sender<Bytes>,
+        Backlog,
     ) {
-        (self.snapshot, self.messages, self.logs)
+        (self.snapshot, self.messages, self.logs, self.backlog)
+    }
+}
+
+/// Asks the model for every source's backlog.
+#[derive(Clone)]
+pub struct Backlog {
+    asks: mpsc::Sender<oneshot::Sender<Bytes>>,
+}
+
+impl Backlog {
+    /// The kept log lines of every source as one JSON array, each source's
+    /// oldest first; none when the model stopped.
+    pub async fn read(&self) -> Option<Bytes> {
+        let (reply, answer) = oneshot::channel();
+        self.asks.send(reply).await.ok()?;
+        answer.await.ok()
     }
 }
 
@@ -130,9 +162,11 @@ pub struct Model {
     workers: BTreeMap<String, WorkerState>,
     started: DateTime<Utc>,
     stale_after_ms: i64,
-    messages: broadcast::Sender<String>,
-    logs: broadcast::Sender<String>,
+    messages: broadcast::Sender<Bytes>,
+    logs: broadcast::Sender<Bytes>,
     snapshot: watch::Sender<Bytes>,
+    /// Backlog requests; taken by `run`.
+    asks: Option<mpsc::Receiver<oneshot::Sender<Bytes>>>,
     dirty: bool,
 }
 
@@ -149,6 +183,7 @@ impl Model {
     pub fn new(sources: &[SourceConfig], stale_after_ms: u64) -> (Self, Channels) {
         let (messages, _) = broadcast::channel(1024);
         let (logs, _) = broadcast::channel(1024);
+        let (asks, asks_rx) = mpsc::channel(16);
         let (snapshot, snapshot_rx) = watch::channel(Bytes::from_static(b"{}"));
         let mut workers = BTreeMap::new();
         for source in sources {
@@ -169,6 +204,8 @@ impl Model {
                     unparsed: 0,
                     last_line: None,
                     recent_unparsed: VecDeque::new(),
+                    backlog: VecDeque::new(),
+                    calls: VecDeque::new(),
                 })
                 .collect(),
             cluster: Cluster::default(),
@@ -178,12 +215,14 @@ impl Model {
             messages: messages.clone(),
             logs: logs.clone(),
             snapshot,
+            asks: Some(asks_rx),
             dirty: true,
         };
         let channels = Channels {
             snapshot: snapshot_rx,
             messages,
             logs,
+            backlog: Backlog { asks },
         };
         (model, channels)
     }
@@ -193,12 +232,19 @@ impl Model {
         let mut ticker = interval(Duration::from_millis(500));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut ticks: u32 = 0;
+        // Why taken: the select below borrows it while its arms borrow `self`.
+        let Some(mut asks) = self.asks.take() else {
+            return;
+        };
         loop {
             tokio::select! {
                 event = events.recv() => match event {
                     None => break,
                     Some(SourceEvent::Line { source, text }) => self.handle_line(source, &text, Utc::now()),
                     Some(SourceEvent::Status { source, error }) => self.set_status(source, error),
+                },
+                Some(reply) = asks.recv() => {
+                    let _ = reply.send(self.backlog());
                 },
                 _ = ticker.tick() => {
                     ticks = ticks.wrapping_add(1);
@@ -208,6 +254,30 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// Every source's kept call and log lines, as one JSON array.
+    fn backlog(&self) -> Bytes {
+        let lines = self
+            .sources
+            .iter()
+            .flat_map(|source| source.calls.iter().chain(&source.backlog));
+        let size: usize = self
+            .sources
+            .iter()
+            .flat_map(|source| source.calls.iter().chain(&source.backlog))
+            .map(|line| line.len() + 1)
+            .sum();
+        let mut out = Vec::with_capacity(size + 2);
+        out.push(b'[');
+        for (index, line) in lines.enumerate() {
+            if index > 0 {
+                out.push(b',');
+            }
+            out.extend_from_slice(line);
+        }
+        out.push(b']');
+        Bytes::from(out)
     }
 
     fn set_status(&mut self, source: usize, error: Option<String>) {
@@ -236,9 +306,8 @@ impl Model {
         let origin = self.sources[source].endpoint.as_str();
         match parsed {
             Parsed::Message(line) => {
-                if is_fresh {
-                    send(&self.messages, &message_view(&line, origin));
-                }
+                let json = encode(&message_view(&line, origin));
+                self.keep(source, json, (is_fresh, true));
             }
             Parsed::Change(line) => {
                 if line.change() == Some("vm_deleted")
@@ -248,20 +317,40 @@ impl Model {
                     worker.vms.remove(vm);
                     self.dirty = true;
                 }
-                if is_fresh {
-                    send(&self.logs, &log_view(&line, origin));
-                }
+                let json = encode(&log_view(&line, origin));
+                self.keep(source, json, (is_fresh, false));
             }
             Parsed::Plain(line) => {
-                if is_fresh {
-                    send(&self.logs, &log_view(&line, origin));
-                }
+                let json = encode(&log_view(&line, origin));
+                self.keep(source, json, (is_fresh, false));
             }
             Parsed::State(line) => {
                 let at = timestamp(&line).unwrap_or(now);
                 self.apply_state(&line, at);
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Keeps a line in its source's backlog (log or call lines) and, when
+    /// live, streams it. Why `Bytes`: the backlog and every browser share
+    /// one copy.
+    fn keep(&mut self, source: usize, json: Option<Bytes>, (is_fresh, is_call): (bool, bool)) {
+        let (Some(json), Some(state)) = (json, self.sources.get_mut(source)) else {
+            return;
+        };
+        let (kept, most, channel) = if is_call {
+            (&mut state.calls, CALLS, &self.messages)
+        } else {
+            (&mut state.backlog, BACKLOG, &self.logs)
+        };
+        if kept.len() == most {
+            kept.pop_front();
+        }
+        kept.push_back(json.clone());
+        // No receivers (no browser open) is fine.
+        if is_fresh && channel.receiver_count() > 0 {
+            let _ = channel.send(json);
         }
     }
 
@@ -591,13 +680,8 @@ fn log_view<'a>(line: &'a Line<'a>, origin: &'a str) -> LogView<'a> {
     }
 }
 
-fn send(channel: &broadcast::Sender<String>, view: &impl Serialize) {
-    // No receivers (no browser open) is fine.
-    if channel.receiver_count() > 0
-        && let Ok(json) = serde_json::to_string(view)
-    {
-        let _ = channel.send(json);
-    }
+fn encode(view: &impl Serialize) -> Option<Bytes> {
+    serde_json::to_vec(view).ok().map(Bytes::from)
 }
 
 /// Whether a line happened after the console started (not history read

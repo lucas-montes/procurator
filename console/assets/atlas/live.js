@@ -18,6 +18,7 @@ const lines = new Map(); // origin -> [line], oldest first
 const pulses = []; // {a, b, at, failed}
 let model = null;
 const counts = { messages: 0, logs: 0, states: 0, unmapped: 0 };
+let version = 0; // bumped on every line kept
 
 // The card a message endpoint stands for: `cp` the control plane,
 // `worker:<id>` the machine, the console's own `client:<addr>` the console.
@@ -34,9 +35,30 @@ export function setConsoleAddr(addr) {
   consoleAddr = addr;
 }
 
+// A call as a log line of the service that wrote it.
+function callLine(m) {
+  const latency = typeof m.latency_ms === "number" ? ` · ${m.latency_ms < 10 ? m.latency_ms.toFixed(1) : Math.round(m.latency_ms)} ms` : "";
+  return {
+    at: m.at,
+    origin: m.origin,
+    level: m.outcome === "ok" ? "info" : "warn",
+    target: m.kind,
+    message: `${m.method} ${m.from} → ${m.to} · ${m.outcome}${m.reason ? `: ${m.reason}` : ""}${latency}`,
+    vm: m.vm,
+    call: true,
+  };
+}
+
+// A live call: counted on its card pair, a dot on its link, a log line.
 export function message(data) {
   const m = JSON.parse(data);
   counts.messages += 1;
+  push(callLine(m));
+  return record(m, true);
+}
+
+// Counts a call on its card pair; `pulse`: a dot runs (live calls only).
+function record(m, pulse) {
   const from = cardOf(m.from, consoleAddr);
   const to = cardOf(m.to, consoleAddr);
   if (!from || !to || from === to) {
@@ -60,6 +82,8 @@ export function message(data) {
   method.count += 1;
   method.lastAt = Math.max(method.lastAt, at);
   method.times.push(at);
+  // Kept calls come after live ones: the window cut needs them in order.
+  if (!pulse) method.times.sort((x, y) => x - y);
   if (failed) {
     method.failures += 1;
     method.lastFailure = { at, outcome: m.outcome, reason: m.reason };
@@ -68,8 +92,10 @@ export function message(data) {
     method.latencies.push(m.latency_ms);
     if (method.latencies.length > LATENCIES) method.latencies.shift();
   }
-  pulses.push({ a: from, b: to, at: Date.now(), failed });
-  if (pulses.length > PULSES) pulses.shift();
+  if (pulse) {
+    pulses.push({ a: from, b: to, at: Date.now(), failed });
+    if (pulses.length > PULSES) pulses.shift();
+  }
   return { a, b, failed };
 }
 
@@ -88,6 +114,7 @@ function push(line) {
   }
   list.push(line);
   if (list.length > LINES) list.splice(0, list.length - LINES);
+  version += 1;
 }
 
 export function state(data) {
@@ -128,9 +155,6 @@ export function calls(a, b) {
   }).sort((p, q) => q.count - p.count);
 }
 
-// Calls since `since` (ms), for the moving dots.
-export const pulsesSince = (since) => pulses.filter((p) => p.at >= since);
-
 // The worker as its last state line saw it (`age_s` since its heartbeat
 // state line, healthy, host).
 export const worker = (id) => model?.workers?.find((w) => w.id === id) ?? null;
@@ -159,3 +183,56 @@ export function summary() {
     workers: (model?.workers ?? []).map((w) => ({ id: w.id, age_s: w.age_s, healthy: w.healthy })),
   };
 }
+
+// The calls on a map edge: every method between the card pairs its links
+// join, merged (an edge may stand for several pairs when cards aggregate).
+export function callsOn(links) {
+  const seen = new Set();
+  const out = [];
+  for (const link of links) {
+    const key = link.from < link.to ? `${link.from}|${link.to}` : `${link.to}|${link.from}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(...calls(link.from, link.to));
+  }
+  return out.sort((p, q) => q.count - p.count);
+}
+
+// How long a call's dot takes to cross its link.
+export const PULSE_MS = 1200;
+
+// The dots in flight now: {from, to, progress 0..1, failed}.
+export function pulsesNow() {
+  const now = Date.now();
+  while (pulses.length && pulses[0].at < now - PULSE_MS) pulses.shift();
+  return pulses.map((p) => ({ from: p.a, to: p.b, progress: (now - p.at) / PULSE_MS, failed: p.failed }));
+}
+
+// The server's kept lines (`/api/logs`: log lines and calls), put before
+// what the stream already brought; a line both have is kept once. Kept
+// calls count on their links, without dots.
+export function backlog(list) {
+  const key = (line) => `${line.at}|${line.message ?? line.change ?? ""}`;
+  const byOrigin = new Map();
+  for (const item of list) {
+    const line = item.method === undefined ? item : callLine(item);
+    if (!byOrigin.has(line.origin)) byOrigin.set(line.origin, []);
+    byOrigin.get(line.origin).push([line, item]);
+  }
+  for (const [origin, older] of byOrigin) {
+    const current = lines.get(origin) ?? [];
+    const known = new Set(current.map(key));
+    const fresh = older.filter(([line]) => !known.has(key(line)));
+    for (const [line, item] of fresh) if (line.call) record(item, false);
+    const merged = fresh.map(([line]) => line).concat(current)
+      .sort((p, q) => (p.at ?? "").localeCompare(q.at ?? ""));
+    lines.set(origin, merged.slice(-LINES));
+  }
+  version += 1;
+}
+
+// Bumped on every line kept: views redraw when it moved.
+export const linesVersion = () => version;
+
+// The origins that have lines.
+export const origins = () => [...lines.keys()];

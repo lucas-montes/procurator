@@ -1,8 +1,10 @@
 # Console (as built)
 
-Web UI that shows the cluster live. The log pages are built
-**only from the logs the services already write**; the atlas data (`src/atlas/`)
-is read from the control plane's `Master` RPC. Without `[access]`
+Web UI that shows the cluster live: one page, the atlas. Its heartbeats,
+platform calls and service logs come **only from the logs the services
+already write** (the log model); VM journals from the worker that runs them
+(`readLogs`); the map itself (`src/atlas/`) from the control plane's
+`Master` RPC. Without `[access]`
 it is read-only and anonymous; with it, users log in and command attempts are
 audited (`src/access/`).
 Log convention:
@@ -11,11 +13,18 @@ Log convention:
 ## Decisions (agreed with the user)
 - Read-only until login: anonymous visitors only read. Commands need a
   logged-in user of a `command_groups` group (D6); every attempt is audited.
-- Log pages: data only from parsing each service's own `tracing` JSON logs.
-  No shared telemetry crate, no logs pushed to the control plane. The atlas
+- Log model: data only from parsing each service's own `tracing` JSON logs.
+  No shared telemetry crate, no logs pushed to the control plane. The map
   reads the control plane instead (`../decisions/console-atlas.md`).
-- Real-time only, no history. A short bootstrap read-back at startup rebuilds
-  current state from the periodic state lines.
+- No stored history. A bootstrap read-back at startup rebuilds current state
+  from the periodic state lines; the last lines of each source are kept in
+  memory and answered once to a page that opens (the user, 2026-12-20).
+- Logs and heartbeats live in the atlas, not on pages of their own (the
+  user, 2026-12-20): a drawer under the map and the inspector's Logs tab.
+  Platform traffic (the orchestrator's own calls) and app traffic are
+  separate layer groups.
+- Reading a VM's journal is a read, not a command (the user, 2026-12-20):
+  anyone without `[access]`, any logged-in user with it; not audited.
 - Log source is a per-service config knob: `file` (manual runs, one machine),
   `journal_gateway` (systemd-journal-gatewayd per host), `journal_local`
   (`journalctl -f`).
@@ -60,13 +69,26 @@ Log convention:
 - `src/parse.rs`: strict convention parse, lenient fallback for plain lines.
 - `src/model.rs`: single owner task. Machines/VMs from state lines, missing/
   orphan VM states, CPU % from `cpu_ms` deltas, staleness, VM pruning per tick.
-  Messages and logs are live only (older than `LIVE_SLACK_MS` = 2 s are not
-  fanned out, so the bootstrap doesn't replay old traffic).
+  Message (call) and log lines are streamed only when live (older than
+  `LIVE_SLACK_MS` = 2 s before start are not fanned out, so the bootstrap
+  doesn't replay old traffic). Each source keeps its last 1000 log lines
+  and, apart, 300 message lines (`BACKLOG`, `CALLS`), history included, as
+  the JSON the stream sends (`Bytes`, shared with the broadcast); the HTTP
+  layer asks for them over a channel (`Backlog::read`).
 - `src/http.rs`: `/` and page routes serve one HTML shell; `/assets/app.js`,
   `/assets/app.css`, `/assets/atlas/<file>` (the atlas modules, embedded;
-  404 for other names); `GET /api/model` snapshot; `GET /api/atlas` snapshot;
-  **one** SSE `/api/stream` with `state`, `message`, `log`, `atlas`, `lagged`
-  events.
+  404 for other names); `GET /api/model` snapshot; `GET /api/logs` (every
+  source's kept message and log lines, one JSON array); `GET /api/atlas`
+  snapshot; **one** SSE `/api/stream` with `state`, `message`, `log`,
+  `atlas`, `lagged` events.
+- `GET /api/logs/vm?target=vm:<key>&service=&after=` (`src/access/routes.rs`):
+  a page of the VM's journal through the control plane's `getWorker` and the
+  worker's `readLogs` (`operate/thread.rs` `ReadLogs`): `{entries: [{seq,
+  at_us, unit, priority, message}], next, dropped}`; no `after` reads the
+  newest 200. Open without `[access]` (`Gate::Open`), logged in with it
+  (`Gate::Login`). The command thread now always runs when `master_addr` is
+  set (it serves this read); commands are still mounted only with login.
+  Each read dials the control plane, like a command.
 - `src/atlas/`: a thread (`client.rs`, Cap'n Proto on a `LocalSet`)
   reads `getTopology`, `getClusterStatus`, `getDirectory`, and per scope
   `listGenerations` and `getPlan` (lines of that scope only) every
@@ -103,12 +125,9 @@ Log convention:
   (`getIncidents`) become `incident` facts on VM cards, listed in the
   owner panel.
 - `assets/app.js`: the shell around the atlas, the only page (every path
-  shows it; no navbar). It mounts the atlas, hands it the stream's `atlas`
-  events, and holds the connection state and the login form. The log
-  model (`/api/model`, the stream's `state`, `message` and `log` events)
-  is still built and streamed (heartbeats and other platform calls as
-  `message` events, service lines as `log`), but the browser drops them:
-  the atlas shows no heartbeats or logs yet (`../plans/console-heartbeats-logs.md`).
+  shows it; no navbar). It mounts the atlas, hands it the stream's `atlas`,
+  `message`, `log` and `state` events, and holds the connection state and
+  the login form.
 - `assets/atlas/`: the atlas page at `/`, ES modules loaded by
   `index.html` (`main.js` mounts into the shell through
   `window.procuratorAtlas`).
@@ -125,8 +144,34 @@ Log convention:
     the console to the control plane; machine cards show with this layer
     or the physical one, grouped "Platform" with the platform cards unless
     the physical layer is on), and the spec's other layers, empty until
-    their data exists. The layout puts the control plane one column after
-    what connects to it.
+    their data exists. The left panel groups the toggles: Apps (app calls,
+    database, queues, external APIs), Platform (platform control), Other
+    (physical, telemetry). The layout puts the control plane one column
+    after what connects to it.
+  - **Live platform traffic** (`live.js`): `message` events (and the
+    backlog's) map their `from`/`to` to cards (`cp` the control plane,
+    `worker:<id>` the machine, the console's own `client:<addr>` the
+    console card; other clients are counted as unmapped) and count per card
+    pair and method: count, calls/min over 5 min, last call, p50/p95,
+    failures with the last reason. `main.js` puts them on `control` edges
+    (`edge.calls`, label `N calls/min`); every live call runs a dot along
+    its link from caller to callee (1.2 s, red when failed). Machine cards
+    carry a tag from the `state` snapshot: `♥ N s` (age of the worker's
+    last state line) or `stale N s`. A 500 ms tick refreshes edges, the
+    drawer and, every second, the selected item's inspector (not while the
+    user works in it). The server still marks a connected worker's link
+    observed with zero counters; the calls say what crossed it.
+  - **Logs** (`logs.js`): the selection's lines. Nothing selected: every
+    source; control plane: `cp`; machine: `worker:<id>`; VM or app card:
+    worker lines naming the VM plus the journal of the VM the card acts on
+    (`pickVm`, polled every 2.5 s while shown, at most 2 per selection);
+    link: both ends; group: its members, no journals; console card: each
+    source's health (connected, error, lines, unparsed, last line). Call
+    lines show as dim lines of the service that logged them. A card whose
+    source is missing or failing says so. The drawer (top-bar "Logs",
+    under the map) has a level floor, a text filter and pause, and keeps
+    the newest 500; the card's Logs tab shows 40 lines, links and groups
+    a Logs section of 8. The backlog (`/api/logs`) loads once at mount.
   - **Layout** (`layout.js`): flow (longest-path depth from the Internet;
     cards without links sit with their group; groups packed per depth rank,
     wrapping into columns; columns of over 24 cards wrap) or radial (rings
@@ -142,11 +187,13 @@ Log convention:
     or empty space inside; the header's right end collapses). Dragging a
     card or a group header moves and pins it; dragging elsewhere pans; the
     wheel zooms at the cursor; Escape clears the selection.
-  - **Inspectors** (`inspect.js`): card (Overview, Links, Hardware, Owner),
-    link (Flow, Latency, Security, Route with hops per flow), group
-    (Summary, traffic across the boundary, machine or project facts,
-    members, inbound, outbound, Collapse); nothing selected shows live
-    generations, convergence and drift. Every value is tagged `declared`,
+  - **Inspectors** (`inspect.js`): card (Overview with a Heartbeat section
+    on machines: last state line, live or stale, host memory, load, VMs;
+    Links, Logs, Hardware, Owner), link (Flow, Latency, Security, Route
+    with hops per flow, Logs; a platform link: Calls per method,
+    Connection, Logs), group (Summary, traffic across the boundary,
+    machine or project facts, members, inbound, outbound, Logs, Collapse);
+    nothing selected shows live generations, convergence and drift. Every value is tagged `declared`,
     `observed` or `directory`.
   - **Query** (`query.js`): `upstream:` `downstream:` `near:` `path:a>b`
     (`*` for any), filters `owner:` `status:` `kind:` `on:` `port:` `auth:`
@@ -277,6 +324,15 @@ Log convention:
 - Manual e2e: real CP + worker logging to files; real journal-gatewayd
   (incl. disconnect + cursor resume); Chromium via puppeteer (map pulses,
   feeds update, no JS errors, repeated reloads don't stall).
+- Heartbeats and logs in the atlas (2026-12-20): this tree's console on
+  `127.0.0.1:8096` with the host's sources, puppeteer-core + nixpkgs
+  Chromium, 25 s: worker-1 → control plane labelled `12 calls/min`, its
+  inspector `heartbeat` p50 0.1 ms, no failures; worker-1 card `♥ 0 s` and
+  Heartbeat section; drawer lines for all, worker-1, control plane (calls);
+  console card lists the three sources with worker-2's `cannot reach
+  gateway`; layer groups Apps, Platform, Other; Platform off leaves no
+  platform link; no JS errors. `/api/logs/vm` answers 400 for a VM not on
+  the map.
 - Not done: building `console` through Nix/crane, `nix flake check`.
 
 ## Lessons
@@ -284,8 +340,13 @@ Log convention:
   host after two reloads, stalling the page. Hence the single merged stream.
 
 ## Known gaps / next
-- **Heartbeats and logs not shown:** removed with the log pages (984f279);
-  the data still streams. Plan: `../plans/console-heartbeats-logs.md`.
+- **App requests between services** move on the map only when a deployed
+  app has traffic (ingress counters, spans, conntrack flows); with no VM
+  deployed (the host on 2026-12-20) only platform links move. The VM
+  journal read has not run against a real VM yet (needs
+  `../plans/deploy-and-atlas.md` R01).
+- **Stale worker card** was not checked by stopping worker-1 on the host;
+  worker-2 (never seen) shows no tag.
 - **worker-2 logs:** its `journal_gateway` source (`127.0.0.1:19532`)
   fails when the QEMU worker is not running.
 - **Inside-VM data:** deferred; to discuss with the worker's VM

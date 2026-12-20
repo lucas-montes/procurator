@@ -79,23 +79,22 @@ async fn main() {
     drop(events_tx);
 
     tokio::spawn(model.run(events_rx));
-    let (snapshot, messages, logs) = channels.into_parts();
 
     let (atlas, deltas, directory) = feed.into_parts();
-    // Why only with login: every command needs a user to audit.
-    let operator = match &access {
-        Some(_) => operate::Operator::spawn(master_addr).unwrap_or_else(|err| {
-            eprintln!("cannot start the command thread: {err}");
-            std::process::exit(1);
-        }),
-        None => None,
-    };
-    let access = access.map(|(store, section)| {
-        access::Access::new(store, (directory, atlas.clone()), operator, section)
+    // Commands still need login (`access`); the thread also serves reads
+    // (VM logs), which are open without `[access]`.
+    let operator = operate::Operator::spawn(master_addr).unwrap_or_else(|err| {
+        eprintln!("cannot start the command thread: {err}");
+        std::process::exit(1);
     });
-    if let Err(err) =
-        http::serve(http_addr, snapshot, messages, logs, (atlas, deltas), access).await
-    {
+    let reads = access::Reads::new(atlas.clone(), operator);
+    let gate = match access {
+        Some((store, section)) => {
+            access::Gate::Login(access::Access::new(store, directory, reads, section))
+        }
+        None => access::Gate::Open(reads),
+    };
+    if let Err(err) = http::serve(http_addr, channels, (atlas, deltas), gate).await {
         tracing::error!(%err, "console HTTP server failed");
         std::process::exit(1);
     }

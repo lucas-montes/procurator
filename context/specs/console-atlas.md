@@ -25,6 +25,7 @@ Questions it must answer quickly (examples only, not a fixed list):
 | Overlay bar (under the top bar) | 12 toggle pills; any number on at once |
 | Left panel | Current view (and its own settings), options for active overlays, detail level, group by, card colour, link labels, connection layers, layout, legend |
 | Canvas | Groups, links, link labels, cards |
+| Log drawer (under the canvas, "Logs" in the top bar) | The selection's logs (every source when nothing is selected): level floor, text filter, pause |
 | Right panel | Inspector for the selected card, link or group |
 | Bottom bar | Views dock (Topology, C4, Physical, Cyber range) and "Mine" (user views, builder) |
 | Bottom right | Minimap, zoom, fit |
@@ -37,7 +38,7 @@ Questions it must answer quickly (examples only, not a fixed list):
   - Services + ports: each card lists its services with port and auth, and links attach to the exact port.
 - **Kinds:** service, data store, queue, platform part (ingress, control plane), external system, the Internet, and network gear (router, switch).
 - **Grouping:** none, project, machine, network (VM subnet), owner (team), or trust zone (DMZ, app tier, data tier, management). Internet, external APIs and physical network always form their own groups. An app spread over several machines falls in "several machines" or "several subnets".
-- **Connection layers:** app calls (HTTP/gRPC), database access, queues, external APIs, physical network, platform control, telemetry.
+- **Connection layers:** grouped Apps (app calls (HTTP/gRPC), database access, queues, external APIs), Platform (platform control: the orchestrator's own calls, live from the services' message lines, a dot per call, red on failure) and Other (physical network, telemetry).
 - **Terms:** app, service, VM and project follow [deployment-schema.md](deployment-schema.md) and memory `service-app-vm-terms`.
 
 ## Layout
@@ -55,9 +56,9 @@ Cards, links and groups are all selectable. A click selects and a drag moves, so
 
 | Target | How | Inspector |
 |---|---|---|
-| Card | click | Tabs: Overview (state, load, replicas, cost, generation, data class, services and ports); Links (callers and callees, each opens the link); Hardware (VM NIC, tap, bridge, IP, hypervisor firmware, disk; host CPU, NIC, firmware, uplink, disks; or router/switch ports, firmware, neighbours, errors); Owner (team, on call, runbook, open incident). Commands by kind |
-| Link | click the line (wide invisible hit area, hover glow and tooltip) or its label | Flow: protocol, req/s, bit-rate (request/response), open connections, errors. Latency: p50/p95/p99. Security: auth, encryption, data carried. Route: each underlying flow hop by hop (VM eth0 → tap → br-vm → host NIC → switch port → … → peer). Commands: capture 30 s, trace a request, throttle, block |
-| Group | click the header or empty space inside | Summary: members, health, cost, teams, data held. Traffic across the boundary: in, out, inside, worst p95. Details by group type: machine host, network bridge/NAT/DNS, project owner and declaration, team on-call, zone exposure. Inbound/outbound/member lists. Commands by group type, collapse |
+| Card | click | Tabs: Overview (state, load, replicas, cost, generation, data class, services and ports; a machine's heartbeat age, live or stale); Links (callers and callees, each opens the link); Logs (the card's newest lines: its service log, or the VM's journal; the console card: each log source's health); Hardware (VM NIC, tap, bridge, IP, hypervisor firmware, disk; host CPU, NIC, firmware, uplink, disks; or router/switch ports, firmware, neighbours, errors); Owner (team, on call, runbook, open incident). Commands by kind |
+| Link | click the line (wide invisible hit area, hover glow and tooltip) or its label | A platform link: calls per method (count, rate, last call, latency, failures), then the connection and logs. Otherwise Flow: protocol, req/s, bit-rate (request/response), open connections, errors. Latency: p50/p95/p99. Security: auth, encryption, data carried. Route: each underlying flow hop by hop (VM eth0 → tap → br-vm → host NIC → switch port → … → peer). Logs of both ends. Commands: capture 30 s, trace a request, throttle, block |
+| Group | click the header or empty space inside | Summary: members, health, cost, teams, data held. Traffic across the boundary: in, out, inside, worst p95. Details by group type: machine host, network bridge/NAT/DNS, project owner and declaration, team on-call, zone exposure. Inbound/outbound/member lists. Logs of its members. Commands by group type, collapse |
 
 - **Highlights:**
   - A selected link lights up its two end cards.

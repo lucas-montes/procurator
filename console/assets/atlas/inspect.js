@@ -45,7 +45,13 @@ function tabs(names, current, onPick, body) {
   ];
 }
 
-// ctx: {atlas, graph, selected, tab, setTab(name), select(target), toggleCollapse(group), groupBy}
+const ago = (ms) => (ms ? duration(Math.max(0, Math.round((Date.now() - ms) / 1000))) + " ago" : "never");
+const millis = (v) => (v === null ? "—" : `${v < 10 ? v.toFixed(1) : Math.round(v)} ms`);
+const perMinute = (v) => `${v >= 10 ? Math.round(v) : v.toFixed(1)}/min`;
+const short = (id) => id.replace(/^[a-z]+:/, "");
+
+// ctx: {atlas, graph, selected, tab, setTab(name), select(target), toggleCollapse(group), groupBy,
+//   worker(id) -> its last state, logs(count) -> the selection's newest lines}
 export function render(container, ctx) {
   const { selected, graph } = ctx;
   let content;
@@ -69,14 +75,16 @@ function empty(ctx) {
   ];
 }
 
+const CARD_TABS = ["Overview", "Links", "Logs", "Hardware", "Owner"];
+
 function card(ctx, node) {
-  const tab = ["Overview", "Links", "Hardware", "Owner"].includes(ctx.tab) ? ctx.tab : "Overview";
-  const body = { Overview: overview, Links: links, Hardware: hardware, Owner: owner }[tab](ctx, node);
+  const tab = CARD_TABS.includes(ctx.tab) ? ctx.tab : "Overview";
+  const body = { Overview: overview, Links: links, Logs: (c) => c.logs(40), Hardware: hardware, Owner: owner }[tab](ctx, node);
   return [
     el("p", { class: "ai-eyebrow" }, node.kind),
     el("h2", {}, node.name),
     el("p", { class: "ai-sub" }, node.sub),
-    tabs(["Overview", "Links", "Hardware", "Owner"], tab, ctx.setTab, el("div", {}, body)),
+    tabs(CARD_TABS, tab, ctx.setTab, el("div", {}, body)),
     vmPicker(node, ctx.refresh),
     commands(cardTarget(node), ctx.refresh),
   ];
@@ -94,6 +102,7 @@ function overview(ctx, node) {
     node.load ? row("network", `${bytes(node.load.rx)} in · ${bytes(node.load.tx)} out`, "observed") : null,
     vms.length === 1 && vms[0].state === "running" && vms[0].load ? row("uptime", duration(vms[0].load.uptime_s), "observed") : null,
     costRow(node.units))];
+  out.push(heartbeat(ctx, node));
   if (vms.length) {
     const declared = vms[0].facts.filter((f) => f.source === "declared");
     out.push(section(vms.length === 1 ? "Declared" : `Declared (first of ${vms.length})`,
@@ -120,11 +129,47 @@ function overview(ctx, node) {
   return out;
 }
 
+// A machine's worker as its last state line saw it (the log model).
+function heartbeat(ctx, node) {
+  const machine = node.units.find((u) => u.kind === "machine");
+  if (!machine) return null;
+  const worker = ctx.worker(machine.id.slice("machine:".length));
+  if (!worker || worker.age_s === null) {
+    return section("Heartbeat", el("p", { class: "ai-hint" }, "No state line from this worker yet: the console reads no log of it, or it has not written one."));
+  }
+  const host = worker.host ?? {};
+  return section("Heartbeat",
+    row("last state", `${Math.round(worker.age_s)} s ago`, "observed", !worker.healthy),
+    row("status", worker.healthy ? "live" : "stale: no state line within the console's stale_after", "observed", !worker.healthy),
+    host.mem_total ? row("host memory", `${bytes(host.mem_total - host.mem_available)} used of ${bytes(host.mem_total)}`, "observed") : null,
+    host.cpus ? row("load", `${host.load1.toFixed(2)} on ${host.cpus} CPUs`, "observed") : null,
+    row("VMs", `${worker.vms.length} (${worker.vms.filter((v) => v.state === "running").length} running)`, "observed"));
+}
+
+// A platform link's calls, per method (the log model's message lines).
+function calls(edge) {
+  const list = edge.calls ?? [];
+  if (!list.length) {
+    return section("Calls", el("p", { class: "ai-hint" }, "No call seen since this page opened. A connected worker heartbeats every few seconds: quiet means it is not connected, or the console reads neither end's log."));
+  }
+  return section(`Calls (${list.length} method${list.length === 1 ? "" : "s"})`,
+    list.map((c) => el("div", { class: "ai-service", "data-method": c.method },
+      el("b", {}, c.method), el("span", { class: "ai-sub" }, ` ${short(c.from)} → ${short(c.to)} · ${c.kind}`),
+      row("calls", `${c.count} · ${perMinute(c.perMinute)}`, "observed"),
+      row("last", ago(c.lastAt), "observed"),
+      c.p50 !== null ? row("latency", `p50 ${millis(c.p50)} · p95 ${millis(c.p95)}`, "observed") : null,
+      row("failed", c.failures
+        ? `${c.failures} · last ${c.lastFailure.outcome}${c.lastFailure.reason ? `: ${c.lastFailure.reason}` : ""}, ${ago(c.lastFailure.at)}`
+        : "none", "observed", c.failures > 0))),
+    el("p", { class: "ai-hint" }, "Counted in this browser since the page opened; the rate is over the last 5 minutes."));
+}
+
 function links(ctx, node) {
   const { graph } = ctx;
+  const traffic = (edge) => (edge.layer === "control" ? ` · ${perMinute(edge.callsPerMin ?? 0)}` : edge.observed ? ` · ${rate(edge.rps)}` : " · no data yet");
   const item = (edge, other, direction) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "link", id: edge.id }) },
     `${direction === "in" ? "← " : "→ "}${graph.byId.get(other).name}`,
-    el("span", { class: "ai-sub" }, ` ${[...edge.protocols].join("/")}${edge.ports.size ? ` ${[...edge.ports].join(",")}` : ""}${edge.observed ? ` · ${rate(edge.rps)}` : " · no data yet"}`));
+    el("span", { class: "ai-sub" }, ` ${[...edge.protocols].join("/")}${edge.ports.size ? ` ${[...edge.ports].join(",")}` : ""}${traffic(edge)}`));
   const incoming = graph.edges.filter((e) => e.b === node.id);
   const outgoing = graph.edges.filter((e) => e.a === node.id);
   return [
@@ -186,6 +231,16 @@ function link(ctx, edge) {
     l.host ? el("span", { class: "ai-sub" }, ` host ${l.host}`) : null,
     el("ol", {}, l.hops.map((h) => el("li", {}, `${h.kind} · ${h.name}${h.machine ? ` @ ${h.machine}` : ""}`))),
     l.kind === "route" && l.hops.length < 3 ? el("p", { class: "ai-hint" }, "Hops past the ingress appear once the VM's network identity is reported.") : null));
+  if (edge.layer === "control") {
+    return [
+      el("p", { class: "ai-eyebrow" }, "link · platform control"),
+      el("h2", {}, `${a.name} → ${b.name}`),
+      row("protocol", `${[...edge.protocols].join(", ")} :${[...edge.ports].join(", ") || "—"}`, "declared"),
+      calls(edge),
+      section("Connection", flows),
+      section("Logs", ctx.logs(8)),
+    ];
+  }
   return [
     el("p", { class: "ai-eyebrow" }, `link · ${edge.layer}${edge.undeclared ? " · undeclared" : ""}`),
     el("h2", {}, `${a.name} → ${b.name}`),
@@ -209,6 +264,7 @@ function link(ctx, edge) {
     section(`Route (${edge.links.length} flow${edge.links.length === 1 ? "" : "s"})`, flows,
       edge.links.length > 30 ? el("p", { class: "ai-hint" }, `${edge.links.length - 30} more flows.`) : null),
     edge.undeclared ? addDeclaration(ctx, edge) : null,
+    section("Logs", ctx.logs(8)),
     commands(linkTarget(ctx, edge), ctx.refresh),
   ];
 }
@@ -249,6 +305,7 @@ function group(ctx, name) {
     section(`Members (${members.length})`, members.slice(0, 60).map((n) => el("button", { class: "ai-link", onclick: () => ctx.select({ type: "card", id: n.id }) }, n.name))),
     section(`Inbound (${inbound.length})`, list(inbound, "None")),
     section(`Outbound (${outbound.length})`, list(outbound, "None")),
+    section("Logs", ctx.logs(8)),
     groupBy === "Owner" ? teamLinks(atlas, name) : null,
     el("div", { class: "ai-actions" }, el("button", { class: "chipbtn", onclick: () => ctx.toggleCollapse(name) }, "Collapse")),
     groupTarget(ctx, name) ? commands(groupTarget(ctx, name), ctx.refresh) : null,
@@ -259,11 +316,17 @@ function group(ctx, name) {
 const vmUnits = (node) => node.units.filter((u) => u.kind === "vm");
 const picked = new Map(); // card id -> the VM picked among its VMs
 
+// The VM a card acts on (and whose journal its logs read): the one picked
+// among its VMs, else its first.
+export function pickVm(node) {
+  const vms = vmUnits(node);
+  return vms.find((u) => u.id === picked.get(node.id)) ?? vms[0] ?? null;
+}
+
 function cardTarget(node) {
   const machine = node.units.find((u) => u.kind === "machine");
   if (machine) return { kind: "machine", id: machine.id, label: machine.name };
-  const vms = vmUnits(node);
-  const vm = vms.find((u) => u.id === picked.get(node.id)) ?? vms[0];
+  const vm = pickVm(node);
   return vm ? { kind: "vm", id: vm.id, label: vm.name } : null;
 }
 

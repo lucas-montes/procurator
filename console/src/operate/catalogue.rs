@@ -114,6 +114,27 @@ fn worker_of(target: &str) -> Result<String, String> {
         .ok_or_else(|| format!("{target} is not a machine:<worker>"))
 }
 
+/// The read of a VM's journal: `service` (empty: all its units), after
+/// `after` (none: the newest lines).
+///
+/// # Errors
+///
+/// A target that is not a placed VM on the map.
+pub fn read_logs(
+    target: &str,
+    service: &str,
+    after: Option<u64>,
+    atlas: &Value,
+) -> Result<Call, String> {
+    let vm = vm_target(atlas, target)?;
+    Ok(Call::ReadLogs {
+        worker: String::from(vm.worker),
+        key: String::from(vm.key),
+        service: String::from(service),
+        after,
+    })
+}
+
 /// The call command `name` makes on `target`, read against the atlas.
 ///
 /// # Errors

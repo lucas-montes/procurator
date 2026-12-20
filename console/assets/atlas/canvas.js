@@ -158,6 +158,8 @@ export class Canvas {
       if (onScreen(box.x1, box.y1, box.x2, box.y2)) this.drawGroup(name, box, scene);
     }
     const labels = [];
+    // One dot per platform call in flight, per edge.
+    const pulses = scene.pulses ? scene.pulses() : new Map();
     // Declared links first; measured-only (undeclared) ones on top.
     const ordered = scene.graph.edges.filter((e) => !e.undeclared).concat(scene.graph.edges.filter((e) => e.undeclared));
     for (const edge of ordered) {
@@ -168,7 +170,7 @@ export class Canvas {
       const y1 = Math.min(curve.y0, curve.y3);
       const y2 = Math.max(curve.y0, curve.y3);
       if (!onScreen(x1, y1, x2, y2)) continue;
-      this.drawEdge(edge, curve, scene);
+      this.drawEdge(edge, curve, scene, pulses.get(edge.id));
       if (scene.showLabel(edge, z >= LABELS_FROM) || scene.overlay.loud(edge)) labels.push([edge, curve]);
     }
     for (const node of scene.graph.nodes) {
@@ -178,8 +180,8 @@ export class Canvas {
     if (!this.compact || scene.labelsAll) for (const [edge, curve] of labels) this.drawLabel(edge, curve, scene);
     else for (const [edge, curve] of labels) if (scene.overlay.loud(edge)) this.drawLabel(edge, curve, scene);
     this.drawMinimap();
-    // Moving traffic dots need the next frame.
-    if (scene.overlay.animated) this.request();
+    // Moving traffic dots and calls in flight need the next frame.
+    if (scene.overlay.animated || pulses.size) this.request();
   }
 
   drawGroup(name, box, scene) {
@@ -221,7 +223,7 @@ export class Canvas {
     ctx.globalAlpha = 1;
   }
 
-  drawEdge(edge, curve, scene) {
+  drawEdge(edge, curve, scene, pulses) {
     const { ctx } = this;
     const c = scene.colors;
     const lit = scene.edgeLit(edge);
@@ -272,6 +274,14 @@ export class Canvas {
         ctx.arc(p.x, p.y, Math.max(2.5, width * 0.9), 0, Math.PI * 2);
         ctx.fill();
       }
+    }
+    // Calls in flight: one dot each, from caller to callee; red when failed.
+    for (const pulse of pulses ?? []) {
+      const p = curvePoint(curve, Math.min(1, Math.max(0, pulse.t)));
+      ctx.fillStyle = pulse.failed ? c.bad : c.ok;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
     }
     // Arrow head at the target.
     const end = curvePoint(curve, 1);
@@ -400,7 +410,7 @@ export class Canvas {
       ctx.fillText(port, p.x + CARD_W - 16, ry);
       ctx.textAlign = "left";
     });
-    this.drawTags(scene.overlay.tags(node), p, scene);
+    this.drawTags([...(scene.liveTags ? scene.liveTags(node) : []), ...scene.overlay.tags(node)], p, scene);
     ctx.globalAlpha = 1;
   }
 

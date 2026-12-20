@@ -2,11 +2,12 @@
 // `app.js` hands over, and draws the map. Settings (level, grouping, pins,
 // collapsed groups) live in localStorage.
 
-import { GROUP_BY, LAYERS, LEVELS, applyDelta, build, layerOf } from "./graph.js";
+import { GROUP_BY, LAYERS, LAYER_GROUPS, LEVELS, applyDelta, build, layerOf } from "./graph.js";
 import { bounds, layout } from "./layout.js";
 import { Canvas, curvePoint, edgeCurve, palette } from "./canvas.js";
 import { attach, hit } from "./select.js";
-import { render as inspect } from "./inspect.js";
+import { pickVm, render as inspect } from "./inspect.js";
+import * as logs from "./logs.js";
 import { run as query } from "./query.js";
 import { CHANGE_AGAINST, LABEL_FIELDS, OVERLAYS, authOf, changeOf, changes, classesOf, costOf, overlay } from "./overlays.js";
 import { BUILT_IN, C4_LEVELS, COLOR_BY, LAYOUTS, SHARES, builtIn, c4Kind, fromSettings, nix, parse as parseView, toSettings } from "./views.js";
@@ -208,12 +209,25 @@ function visibleAtlas() {
   return { ...atlas, nodes, links: atlas.links.filter((l) => ids.has(l.from) && ids.has(l.to)) };
 }
 
+// Platform links carry the calls the log model saw on them (the server
+// marks a connected worker's link observed; the calls say what crossed it).
+function liven(graph) {
+  for (const edge of graph.edges) {
+    if (edge.layer !== "control") continue;
+    edge.calls = live.callsOn(edge.links);
+    edge.callsPerMin = edge.calls.reduce((sum, c) => sum + c.perMinute, 0);
+    edge.callFailures = edge.calls.reduce((sum, c) => sum + c.failures, 0);
+    if (edge.calls.length) edge.observed = true;
+  }
+}
+
 // Rebuilds the graph and its layout (data or settings changed).
 function recompute() {
   if (!state.atlas || !state.canvas) return;
   const { settings } = state;
   state.graph = build(visibleAtlas(), settings);
   bitrates(state.graph);
+  liven(state.graph);
   if (state.selected?.type === "card" && !state.graph.byId.has(state.selected.id)) state.selected = null;
   if (state.selected?.type === "link" && !state.graph.edges.some((e) => e.id === state.selected.id)) state.selected = null;
   state.placed = layout(state.graph, { ...settings, selected: state.selected?.type === "card" ? state.selected.id : null });
@@ -255,6 +269,11 @@ function relight() {
   state.costTop = Math.max(0, ...graph.nodes.map((n) => [...costOf(n).values()].reduce((a, b) => a + b, 0)));
   state.overlay = overlay({ graph, atlas: state.atlas, settings, colors, cpu: state.cpu });
   const fields = settings.labelFields ?? {};
+  // Where a call's dot runs: the map node of each card, the platform edge
+  // between two nodes.
+  const nodeOfUnit = new Map();
+  for (const node of graph.nodes) for (const unit of node.units) nodeOfUnit.set(unit.id, node.id);
+  const controlEdges = new Map(graph.edges.filter((e) => e.layer === "control").map((e) => [`${e.a}>${e.b}`, e]));
   state.scene = {
     graph,
     placed,
@@ -275,11 +294,41 @@ function relight() {
     edgeStrong: (edge) => strongEdges.has(edge.id),
     showLabel: (edge, zoomed) => zoomed || settings.labelsAll || strongEdges.has(edge.id) || (result.active && result.edgeLit(edge)) || state.hover === edge.id,
     overlay: state.overlay,
+    // Calls in flight per edge: {t along a → b, failed}.
+    pulses: () => {
+      const out = new Map();
+      for (const pulse of live.pulsesNow()) {
+        const from = nodeOfUnit.get(pulse.from);
+        const to = nodeOfUnit.get(pulse.to);
+        let edge = controlEdges.get(`${from}>${to}`);
+        let t = pulse.progress;
+        if (!edge) {
+          edge = controlEdges.get(`${to}>${from}`);
+          t = 1 - t;
+        }
+        if (!edge) continue;
+        if (!out.has(edge.id)) out.set(edge.id, []);
+        out.get(edge.id).push({ t, failed: pulse.failed });
+      }
+      return out;
+    },
+    // A machine's heartbeat: the age of its worker's last state line.
+    liveTags: (node) => {
+      const machine = node.units.length === 1 && node.units[0].kind === "machine" ? node.units[0] : null;
+      const worker = machine && live.worker(machine.id.slice("machine:".length));
+      if (!worker || worker.age_s === null) return [];
+      const age = Math.round(worker.age_s);
+      return [worker.healthy ? { text: `♥ ${age} s`, color: colors.ok } : { text: `stale ${age} s`, color: colors.bad }];
+    },
     kindLabel: settings.notation === "c4" ? (node) => c4Kind(node, settings.level) : (node) => node.kind.toUpperCase(),
     labelOf: (edge) => {
       const head = `${[...edge.protocols].join("/")}${edge.ports.size === 1 ? ` :${[...edge.ports][0]}` : edge.ports.size ? ` ${edge.ports.size} ports` : ""}`;
       const parts = edge.undeclared ? ["undeclared", head] : [head];
       if (settings.notation === "c4") parts.unshift("Uses");
+      if (edge.layer === "control" && edge.calls?.length) {
+        parts.push(`${edge.callsPerMin >= 10 ? Math.round(edge.callsPerMin) : edge.callsPerMin.toFixed(1)} calls/min`);
+        if (edge.callFailures) parts.push(`${edge.callFailures} failed`);
+      }
       if (fields.rps && edge.requests) parts.push(rate(edge.rps));
       if (fields.bitrate && edge.bitrate) parts.push(bits(edge.bitrate));
       if (fields.p95 && edge.p95) parts.push(`p95 ${edge.p95}`);
@@ -295,6 +344,7 @@ function relight() {
   if (state.autoFit) state.canvas.fit(state.scene.fitBox);
   showAnswer(result.answer);
   showInspector();
+  drawLogs();
 }
 
 function showAnswer(answer) {
@@ -325,7 +375,30 @@ function showInspector(force) {
     select,
     toggleCollapse,
     refresh: () => showInspector(true),
+    worker: live.worker,
+    logs: (count) => logs.tail(logContext(), count, () => openLogs(true)),
   });
+  // A VM journal is read only while some view shows it.
+  if (!panel.querySelector(".atlas-logtail")) logs.tailHidden();
+}
+
+// What the log views read the selection against.
+const logContext = () => ({ graph: state.graph, selected: state.selected, pick: pickVm });
+
+function drawLogs() {
+  logs.render(state.root.querySelector(".atlas-drawer"), logContext);
+}
+
+function openLogs(open) {
+  logs.toggle(open);
+  drawLogs();
+  renderLogsButton();
+}
+
+function renderLogsButton() {
+  const button = state.root.querySelector("[data-action='logs']");
+  button.classList.toggle("active", logs.isOpen());
+  button.setAttribute("aria-pressed", String(logs.isOpen()));
 }
 
 function select(target) {
@@ -457,14 +530,17 @@ function renderControls() {
     el("h3", {}, "Card colour"), seg("colorBy", COLOR_BY),
     el("h3", {}, "Layout"), seg("layout", LAYOUTS),
     el("h3", {}, "Connection layers"),
-    LAYERS.map((layer) => el("label", { class: "atlas-check" },
-      el("input", {
-        type: "checkbox",
-        checked: settings.layers[layer.id],
-        "data-layer": layer.id,
-        onchange: (e) => setting("layers", { ...settings.layers, [layer.id]: e.target.checked }),
-      }),
-      layer.name, present.has(layer.id) ? null : el("span", { class: "atlas-none" }, " no data yet"))),
+    // The apps' traffic, the orchestrator's own, the rest.
+    LAYER_GROUPS.map((group) => [
+      el("h4", { class: "atlas-layer-group" }, group),
+      LAYERS.filter((l) => l.group === group).map((layer) => el("label", { class: "atlas-check" },
+        el("input", {
+          type: "checkbox",
+          checked: settings.layers[layer.id],
+          "data-layer": layer.id,
+          onchange: (e) => setting("layers", { ...settings.layers, [layer.id]: e.target.checked }),
+        }),
+        layer.name, present.has(layer.id) ? null : el("span", { class: "atlas-none" }, " no data yet")))]),
     overlayOptions(),
     el("h3", {}, "Link labels"),
     el("label", { class: "atlas-check" }, el("input", { type: "checkbox", checked: settings.labelsAll, "data-label": "all", onchange: (e) => setting("labelsAll", e.target.checked) }), "Label every link"),
@@ -543,20 +619,29 @@ function shell() {
           relight();
         },
       }),
-      el("span", { class: "atlas-live" })),
+      el("span", { class: "atlas-live" }),
+      el("button", {
+        class: "chipbtn",
+        "data-action": "logs",
+        title: "The selection's logs below the map (all sources when nothing is selected)",
+        "aria-pressed": "false",
+        onclick: () => openLogs(),
+      }, "Logs")),
     el("div", { class: "atlas-overlays", role: "group", "aria-label": "Overlays" }),
     el("div", { class: "atlas-answer", hidden: true }),
     el("div", { class: "atlas-body" },
       el("aside", { class: "atlas-controls panel" }),
-      el("div", { class: "atlas-stage" },
-        el("canvas", { class: "atlas-canvas", tabindex: 0, "aria-label": "Cluster map" }),
-        el("div", { class: "atlas-tooltip", hidden: true }),
-        el("div", { class: "atlas-corner" },
-          el("canvas", { class: "atlas-minimap" }),
-          el("div", { class: "atlas-zoom" },
-            el("button", { class: "chipbtn", title: "Zoom in", onclick: () => zoomBy(1.25) }, "+"),
-            el("button", { class: "chipbtn", title: "Zoom out", onclick: () => zoomBy(0.8) }, "−"),
-            el("button", { class: "chipbtn", title: "Fit", "data-action": "fit", onclick: () => { state.autoFit = true; state.canvas.fit(state.scene.fitBox); } }, "Fit")))),
+      el("div", { class: "atlas-center" },
+        el("div", { class: "atlas-stage" },
+          el("canvas", { class: "atlas-canvas", tabindex: 0, "aria-label": "Cluster map" }),
+          el("div", { class: "atlas-tooltip", hidden: true }),
+          el("div", { class: "atlas-corner" },
+            el("canvas", { class: "atlas-minimap" }),
+            el("div", { class: "atlas-zoom" },
+              el("button", { class: "chipbtn", title: "Zoom in", onclick: () => zoomBy(1.25) }, "+"),
+              el("button", { class: "chipbtn", title: "Zoom out", onclick: () => zoomBy(0.8) }, "−"),
+              el("button", { class: "chipbtn", title: "Fit", "data-action": "fit", onclick: () => { state.autoFit = true; state.canvas.fit(state.scene.fitBox); } }, "Fit")))),
+        el("section", { class: "atlas-drawer panel", "aria-label": "Logs", hidden: true })),
       el("aside", { class: "atlas-inspector panel" })),
     el("div", { class: "atlas-dock", role: "toolbar", "aria-label": "Views" }));
   return root;
@@ -862,7 +947,29 @@ function mount(view) {
   fetchAtlas().catch((error) => {
     state.root.querySelector(".atlas-inspector").textContent = `Could not load /api/atlas: ${error}`;
   });
+  logs.loadBacklog().then(() => {
+    if (state.root?.isConnected) drawLogs();
+  });
 }
+
+// What the log model brings moves on its own: platform link numbers, card
+// heartbeats, the log drawer and, once a second, the inspector of what is
+// selected.
+let ticks = 0;
+setInterval(() => {
+  if (!state.root?.isConnected || !state.graph) return;
+  ticks += 1;
+  liven(state.graph);
+  state.canvas.request();
+  drawLogs();
+  // Not while the user works in it (a picker open, a field typed in).
+  const panel = state.root.querySelector(".atlas-inspector");
+  if (ticks % 2 === 0 && state.selected && !panel.contains(document.activeElement)) showInspector();
+}, 500);
+
+window.addEventListener("procurator-logs-toggled", () => {
+  if (state.root?.isConnected) renderLogsButton();
+});
 
 // The console card names the connection its reads come from, so its
 // messages map to it.
@@ -896,6 +1003,7 @@ function stats() {
     overlay: overlaySummary(),
     settings: state.settings,
     live: live.summary(),
+    logs: logs.summary(),
   };
 }
 
@@ -974,7 +1082,10 @@ window.addEventListener("procurator-me", () => {
 });
 
 // The log model's events, which `app.js` hands over.
-const message = (data) => live.message(data);
+const message = (data) => {
+  // A mapped call starts a dot: draw from the next frame.
+  if (live.message(data)) state.canvas?.request();
+};
 const log = (data) => live.log(data);
 const model = (data) => live.state(data);
 

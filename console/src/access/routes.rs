@@ -22,21 +22,36 @@ use tokio::sync::watch;
 use super::store::{AccessStore, StoreError};
 use crate::atlas::Directory;
 use crate::config::AccessConfig;
-use crate::operate::{Operator, Output, resolve};
+use crate::operate::{Operator, Output, read_logs, resolve};
 use bytes::Bytes;
 
 const COOKIE: &str = "procurator_session";
 const MUTATION_HEADER: &str = "x-procurator";
+
+/// What the reads open to anyone without `[access]` (and to a logged-in
+/// user with it) need: the map, to resolve targets, and the thread that
+/// reaches the workers.
+#[derive(Clone)]
+pub struct Reads {
+    /// The map's snapshot: command and read targets are read against it.
+    atlas: watch::Receiver<Bytes>,
+    /// Runs commands and worker reads; none without a control plane address.
+    operator: Option<Operator>,
+}
+
+impl Reads {
+    #[must_use]
+    pub fn new(atlas: watch::Receiver<Bytes>, operator: Option<Operator>) -> Self {
+        Self { atlas, operator }
+    }
+}
 
 /// What the routes share.
 #[derive(Clone)]
 pub struct Access {
     store: AccessStore,
     directory: watch::Receiver<Directory>,
-    /// The map's snapshot: command targets are read against it.
-    atlas: watch::Receiver<Bytes>,
-    /// Runs commands; none without a control plane address.
-    operator: Option<Operator>,
+    reads: Reads,
     config: Arc<AccessConfig>,
 }
 
@@ -44,25 +59,30 @@ impl Access {
     #[must_use]
     pub fn new(
         store: AccessStore,
-        (directory, atlas): (watch::Receiver<Directory>, watch::Receiver<Bytes>),
-        operator: Option<Operator>,
+        directory: watch::Receiver<Directory>,
+        reads: Reads,
         config: AccessConfig,
     ) -> Self {
         Self {
             store,
             directory,
-            atlas,
-            operator,
+            reads,
             config: Arc::new(config),
         }
     }
 }
 
-/// The routes; without `[access]`, only `/api/me` (anonymous) and
-/// `/api/views` (none) answer.
-pub fn router(access: Option<Access>) -> Router {
-    match access {
-        Some(access) => Router::new()
+/// Who may read and act: logged-in users (`[access]`), or anyone, read-only.
+pub enum Gate {
+    Login(Access),
+    Open(Reads),
+}
+
+/// The routes. With login, every route; without, `/api/me` (anonymous),
+/// `/api/views` (none) and the reads, open to anyone.
+pub fn router(gate: Gate) -> Router {
+    match gate {
+        Gate::Login(access) => Router::new()
             .route("/api/login", post(login))
             .route("/api/logout", post(logout))
             .route("/api/me", get(me))
@@ -70,8 +90,9 @@ pub fn router(access: Option<Access>) -> Router {
             .route("/api/commands/{name}", post(command))
             .route("/api/views", get(views).post(save_view))
             .route("/api/views/{id}", delete(delete_view))
+            .route("/api/logs/vm", get(vm_logs))
             .with_state(access),
-        None => Router::new()
+        Gate::Open(reads) => Router::new()
             .route(
                 "/api/me",
                 get(|| async { Json(serde_json::json!({ "login": false, "user": null })) }),
@@ -79,7 +100,9 @@ pub fn router(access: Option<Access>) -> Router {
             .route(
                 "/api/views",
                 get(|| async { Json(serde_json::json!({ "shared": [], "mine": [] })) }),
-            ),
+            )
+            .route("/api/logs/vm", get(open_vm_logs))
+            .with_state(reads),
     }
 }
 
@@ -391,12 +414,12 @@ impl Ran {
 /// Runs an allowed command: its target read against the current map.
 async fn operate(access: &Access, name: &str, body: &CommandBody) -> Ran {
     let atlas: serde_json::Value =
-        serde_json::from_slice(&access.atlas.borrow()).unwrap_or_default();
+        serde_json::from_slice(&access.reads.atlas.borrow()).unwrap_or_default();
     let call = match resolve(name, &body.target, &body.parameters, &atlas) {
         Ok(call) => call,
         Err(why) => return Ran::text(StatusCode::BAD_REQUEST, format!("refused: {why}")),
     };
-    let Some(operator) = &access.operator else {
+    let Some(operator) = &access.reads.operator else {
         return Ran::text(
             StatusCode::SERVICE_UNAVAILABLE,
             String::from("failed: no control plane configured ([atlas] master_addr)"),
@@ -410,6 +433,61 @@ async fn operate(access: &Access, name: &str, body: &CommandBody) -> Ran {
             file: Some((name, bytes)),
         },
         Err(why) => Ran::text(StatusCode::BAD_GATEWAY, format!("failed: {why}")),
+    }
+}
+
+#[derive(Deserialize)]
+struct VmLogsQuery {
+    /// The VM's atlas id, `vm:<key>`.
+    target: String,
+    /// One service's lines; absent: every unit's.
+    #[serde(default)]
+    service: String,
+    /// The `next` of the previous page; absent: the newest lines.
+    after: Option<u64>,
+}
+
+/// A page of a VM's journal, for a logged-in user (a read: no command
+/// group, not audited).
+async fn vm_logs(
+    State(access): State<Access>,
+    headers: HeaderMap,
+    Query(query): Query<VmLogsQuery>,
+) -> Response {
+    if let Err(denied) = user(&access, &headers).await {
+        return denied.into_response();
+    }
+    read_vm_logs(&access.reads, &query).await
+}
+
+/// A page of a VM's journal, for anyone (no `[access]`).
+async fn open_vm_logs(State(reads): State<Reads>, Query(query): Query<VmLogsQuery>) -> Response {
+    read_vm_logs(&reads, &query).await
+}
+
+/// Reads the page through the control plane's `getWorker`.
+async fn read_vm_logs(reads: &Reads, query: &VmLogsQuery) -> Response {
+    let call = {
+        let atlas: serde_json::Value =
+            serde_json::from_slice(&reads.atlas.borrow()).unwrap_or_default();
+        read_logs(&query.target, &query.service, query.after, &atlas)
+    };
+    let call = match call {
+        Ok(call) => call,
+        Err(why) => return (StatusCode::BAD_REQUEST, why).into_response(),
+    };
+    let Some(operator) = &reads.operator else {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "no control plane configured ([atlas] master_addr)",
+        );
+    };
+    match operator.run(call).await {
+        Ok(Output::Text(json)) => {
+            ([(header::CONTENT_TYPE, "application/json")], json).into_response()
+        }
+        Ok(Output::File { .. }) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "unexpected file"),
+        Err(why) => (StatusCode::BAD_GATEWAY, why).into_response(),
     }
 }
 

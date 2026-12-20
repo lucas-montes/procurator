@@ -1,5 +1,5 @@
 //! HTTP surface: one HTML shell (the UI routes by URL in `app.js`), its
-//! assets (`app.js`, `app.css`, the atlas modules under `/assets/atlas/`), the model and atlas snapshots, and one live SSE stream carrying
+//! assets (`app.js`, `app.css`, the atlas modules under `/assets/atlas/`), the model and atlas snapshots, each source's kept log lines (`/api/logs`), and one live SSE stream carrying
 //! `state`, `message`, `log` and `atlas` (map changes) events. One stream per page matters: browsers allow
 //! only six HTTP/1.1 connections per host. Read-only: there is no route that
 //! changes the cluster; login, the audit log and views live in
@@ -21,6 +21,8 @@ use bytes::Bytes;
 use futures::{Stream, stream};
 use tokio::sync::{broadcast, watch};
 
+use crate::model::{Backlog, Channels};
+
 const INDEX: &str = include_str!("../assets/index.html");
 const APP_JS: &str = include_str!("../assets/app.js");
 const APP_CSS: &str = include_str!("../assets/app.css");
@@ -30,7 +32,7 @@ const CSS: &str = "text/css; charset=utf-8";
 
 /// The atlas page's ES modules and stylesheet (`assets/atlas/`): file name,
 /// content type, content.
-const ATLAS: [(&str, &str, &str); 12] = [
+const ATLAS: [(&str, &str, &str); 13] = [
     ("main.js", JS, include_str!("../assets/atlas/main.js")),
     ("graph.js", JS, include_str!("../assets/atlas/graph.js")),
     ("layout.js", JS, include_str!("../assets/atlas/layout.js")),
@@ -40,6 +42,7 @@ const ATLAS: [(&str, &str, &str); 12] = [
     ("query.js", JS, include_str!("../assets/atlas/query.js")),
     ("views.js", JS, include_str!("../assets/atlas/views.js")),
     ("live.js", JS, include_str!("../assets/atlas/live.js")),
+    ("logs.js", JS, include_str!("../assets/atlas/logs.js")),
     (
         "commands.js",
         JS,
@@ -56,8 +59,10 @@ const ATLAS: [(&str, &str, &str); 12] = [
 #[derive(Clone)]
 struct AppState {
     snapshot: watch::Receiver<Bytes>,
-    messages: broadcast::Sender<String>,
-    logs: broadcast::Sender<String>,
+    messages: broadcast::Sender<Bytes>,
+    logs: broadcast::Sender<Bytes>,
+    /// Each source's kept log lines.
+    backlog: Backlog,
     /// The map (`crate::atlas`) and its changes.
     atlas: watch::Receiver<Bytes>,
     atlas_deltas: broadcast::Sender<String>,
@@ -70,21 +75,22 @@ struct AppState {
 /// Returns the bind or serve error.
 pub async fn serve(
     addr: SocketAddr,
-    snapshot: watch::Receiver<Bytes>,
-    messages: broadcast::Sender<String>,
-    logs: broadcast::Sender<String>,
+    channels: Channels,
     (atlas, atlas_deltas): (watch::Receiver<Bytes>, broadcast::Sender<String>),
-    access: Option<crate::access::Access>,
+    gate: crate::access::Gate,
 ) -> std::io::Result<()> {
+    let (snapshot, messages, logs, backlog) = channels.into_parts();
     let state = AppState {
         snapshot,
         messages,
         logs,
+        backlog,
         atlas,
         atlas_deltas,
     };
     let router = Router::new()
         .route("/api/model", get(model))
+        .route("/api/logs", get(log_backlog))
         .route("/api/atlas", get(atlas_snapshot))
         .route("/api/stream", get(live_stream))
         .route("/assets/app.js", get(app_js))
@@ -93,7 +99,7 @@ pub async fn serve(
         .route(ui::STYLESHEET_PATH, get(ui_css))
         .fallback(get(index))
         .with_state(state)
-        .merge(crate::access::router(access));
+        .merge(crate::access::router(gate));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     tracing::info!(%addr, "console listening");
     axum::serve(listener, router).await
@@ -129,6 +135,15 @@ async fn model(State(state): State<AppState>) -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "application/json")], body)
 }
 
+/// Every source's kept log lines, once, for a page that opens (live lines
+/// follow on the stream).
+async fn log_backlog(State(state): State<AppState>) -> Response {
+    match state.backlog.read().await {
+        Some(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
 /// The map's latest snapshot (`crate::atlas`).
 async fn atlas_snapshot(State(state): State<AppState>) -> impl IntoResponse {
     let body = state.atlas.borrow().clone();
@@ -154,9 +169,9 @@ async fn live_stream(
         };
         Some((Ok(event), receiver))
     });
-    let messages = broadcast_events(state.messages.subscribe(), "message");
-    let logs = broadcast_events(state.logs.subscribe(), "log");
-    let atlas = broadcast_events(state.atlas_deltas.subscribe(), "atlas");
+    let messages = broadcast_events(state.messages.subscribe(), "message", utf8);
+    let logs = broadcast_events(state.logs.subscribe(), "log", utf8);
+    let atlas = broadcast_events(state.atlas_deltas.subscribe(), "atlas", String::as_str);
     let events = stream::select(
         states,
         stream::select(messages, stream::select(logs, atlas)),
@@ -164,13 +179,14 @@ async fn live_stream(
     Sse::new(events).keep_alive(KeepAlive::default())
 }
 
-fn broadcast_events(
-    receiver: broadcast::Receiver<String>,
+fn broadcast_events<T: Clone + Send + 'static>(
+    receiver: broadcast::Receiver<T>,
     name: &'static str,
+    text: fn(&T) -> &str,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
     stream::unfold(receiver, move |mut receiver| async move {
         let event = match receiver.recv().await {
-            Ok(data) => Event::default().event(name).data(data),
+            Ok(data) => Event::default().event(name).data(text(&data)),
             Err(broadcast::error::RecvError::Lagged(skipped)) => {
                 Event::default().event("lagged").data(skipped.to_string())
             }
@@ -178,4 +194,9 @@ fn broadcast_events(
         };
         Some((Ok(event), receiver))
     })
+}
+
+/// A kept line's text (the model writes them from `serde_json`: UTF-8).
+fn utf8(line: &Bytes) -> &str {
+    std::str::from_utf8(line).unwrap_or("{}")
 }

@@ -11,7 +11,7 @@ Quick navigation for AI sessions working on Procurator.
 ## Domain-Specific Context
 - [control-plane/](control-plane/) - Control plane node state: sessions, reports, reconciler, history pull
 - [worker/](worker/) - Worker runtime: register, heartbeat, what it serves back, the command executor and applied specs, observation (metrics sampling and buffer, health prober, events), VM creation, guest channel (logs) in `runtime.md`, app ingress (`ingress.md`), public proxy
-- [console/console.md](console/console.md) - Console as built: the atlas (spec `specs/console-atlas.md`), log pages, login, audited commands and views; decisions, service-side logging, crate layout, Nix, verification, known gaps
+- [console/console.md](console/console.md) - Console as built: the atlas (spec `specs/console-atlas.md`) with live platform calls, heartbeats and logs (drawer, inspector tab, VM journals), login, audited commands and views; decisions, service-side logging, crate layout, Nix, verification, known gaps
 - [vcs/](vcs/) - VCS/version control system (git porcelain)
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
@@ -102,16 +102,16 @@ One stylesheet, "Ledger", for the console and repohub ([decisions/ui-design-syst
 - `ui/src/lib.rs`: `ui::STYLESHEET`, served by both apps at `ui::STYLESHEET_PATH` (`/assets/ui.css`); `ui::CHARTS_JS` (`ui/js/`: uPlot 1.6.30 vendored + `charts.js`, draws `[data-chart]` JSON) at `/assets/charts.js`
 
 ### Console (`console/`)
-Web UI, read-only until login. Log pages from the services' own JSON logs; the atlas from the control plane's `Master` RPC (`src/atlas/`). See `console/README.md`.
-- `console/src/access/` - login and audit: `secret.rs` (random tokens, SHA-256), `store.rs` (SQLite: tokens, sessions, append-only audit, views), `routes.rs` (`/api/login`, `/api/logout`, `/api/me`, `/api/audit`, `/api/commands/{name}`, `/api/views`)
-- `console/src/operate/` - commands: `catalogue.rs` (name + target + parameters → a call; danger confirmation), `thread.rs` (runs calls on the control plane and, through `getWorker`, on workers)
+Web UI, read-only until login. One page, the atlas: the map from the control plane's `Master` RPC (`src/atlas/`); heartbeats, platform calls and logs from the services' own JSON logs; VM journals from the worker. See `console/README.md`.
+- `console/src/access/` - login and audit: `secret.rs` (random tokens, SHA-256), `store.rs` (SQLite: tokens, sessions, append-only audit, views), `routes.rs` (`/api/login`, `/api/logout`, `/api/me`, `/api/audit`, `/api/commands/{name}`, `/api/views`, `/api/logs/vm`; `Gate::Login` or `Gate::Open`)
+- `console/src/operate/` - commands and worker reads: `catalogue.rs` (name + target + parameters → a call; danger confirmation; `read_logs`), `thread.rs` (runs calls on the control plane and, through `getWorker`, on workers; `ReadLogs` pages a VM journal as JSON)
 - `console/src/sources/` - Log sources: `file.rs` (tracing-appender files, rotation), `gateway.rs` (journal-gatewayd, cursor resume), `journal_local.rs` (`journalctl -f`), `journal_entry.rs` (journal export JSON)
 - `console/src/parse.rs` - Parses lines per `specs/log-events.md` (lenient for plain lines)
-- `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, snapshot JSON
-- `console/src/http.rs` - axum: UI shell, `/api/model`, `/api/atlas`, one SSE `/api/stream` (`state`, `message`, `log`, `atlas` delta events)
+- `console/src/model.rs` - Single-owner live model: machines/VMs from state lines, live message/log fan-out, per-source backlog of message and log lines (`Backlog`), snapshot JSON
+- `console/src/http.rs` - axum: UI shell, `/api/model`, `/api/logs` (backlog), `/api/atlas`, one SSE `/api/stream` (`state`, `message`, `log`, `atlas` delta events)
 - `console/src/atlas/` - the map's data: `client.rs` (thread reading `getTopology`, `getClusterStatus`, `getDirectory`, `listGenerations` and `getPlan` every `[atlas] refresh_millis`; snapshot + deltas), `graph.rs` (cards, links with hops, groups, drift, directory, history), `model.rs` (the JSON), `delta.rs` (SSE `atlas` event)
 - `console/assets/` - `index.html`, `app.js` (the shell around the atlas, the only page: connection state, login), `app.css` (console-only rules; shared look from `ui/`)
-- `console/assets/atlas/` - the atlas page at `/`, ES modules served from `/assets/atlas/<file>`: `main.js` (state, controls, top bar, settings in localStorage, the views dock, Mine menu and builder), `views.js` (built-in views, view ⇄ settings, Nix text, C4 notation), `graph.js` (aggregation per level and group, collapse, layers, delta apply), `layout.js` (flow and radial, pins, group boxes), `canvas.js` (2D canvas drawing, pan, zoom, fit, minimap, only what is on screen), `select.js` (hit tests, click versus drag), `inspect.js` (card, link and group inspectors with source tags), `commands.js` (each inspector's commands, confirm by name, rollback preview, pcap download, on-call and runbook links), `query.js` (tokens and the answer line), `atlas.css`
+- `console/assets/atlas/` - the atlas page at `/`, ES modules served from `/assets/atlas/<file>`: `main.js` (state, controls, top bar, settings in localStorage, the views dock, Mine menu and builder), `views.js` (built-in views, view ⇄ settings, Nix text, C4 notation), `graph.js` (aggregation per level and group, collapse, layers, delta apply), `layout.js` (flow and radial, pins, group boxes), `canvas.js` (2D canvas drawing, pan, zoom, fit, minimap, only what is on screen), `select.js` (hit tests, click versus drag), `inspect.js` (card, link and group inspectors with source tags), `commands.js` (each inspector's commands, confirm by name, rollback preview, pcap download, on-call and runbook links), `live.js` (platform calls per card pair, dots, log lines per origin, last `state`), `logs.js` (the selection's logs: drawer, inspector tail, VM journal polling), `query.js` (tokens and the answer line), `atlas.css`
 - Service side: `control_plane/src/{logging,msglog}.rs`, `worker/src/{logging,msglog,metrics}.rs` write the convention lines; `nix/modules/console.nix`
 
 ### Cache (`cache/`)
@@ -122,5 +122,4 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/src/config.rs`, `cache/src/main.rs` - TOML config and the composition root
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
 - **The CI deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), now schema 3 built by `lib.<system>.deployment`, published by store path. CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
-- **Active plan:** `plans/console-heartbeats-logs.md` (the user, 2026-12-20): heartbeats and logs in the atlas from the data the console already streams (no new collection, no old pages); Platform/Apps layer groups; decisions D1–D4 taken, T01 done.
 - **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3) and console atlas, both built; what remains is the end-to-end run on a cluster built from this tree (the python-server example, then every check that needs a VM).

@@ -97,3 +97,32 @@
 .ai-result.bad { color: var(--bad); }
 .ai-pick { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); margin: 8px 0; }
 .ai-actions { margin-top: 10px; }
+
+/* Layer groups: the apps' traffic, the platform's own, the rest. */
+.atlas-layer-group { font-size: 11px; font-weight: 600; color: var(--ink); margin: 8px 0 2px; }
+
+/* Logs: the drawer under the map and the inspector's tail. */
+.atlas-center { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.atlas-center > .atlas-stage { flex: 1; }
+.atlas-drawer { flex: 0 0 34%; min-height: 160px; display: flex; flex-direction: column; margin: 0; border-radius: 0; border-left: 0; border-right: 0; border-bottom: 0; }
+.atlas-drawer[hidden] { display: none; }
+.atlas-drawer-head { display: flex; gap: 8px; align-items: center; padding: 6px 12px; border-bottom: 1px solid var(--line); font-size: var(--text-sm); }
+.atlas-drawer-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.atlas-drawer-head select, .atlas-drawer-head input { font: inherit; font-size: 12px; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius); padding: 3px 8px; }
+.atlas-drawer-head input { width: 200px; }
+.atlas-drawer-notes:empty { display: none; }
+.atlas-drawer-notes { padding: 4px 12px; max-height: 40%; overflow: auto; }
+.atlas-drawer .atlas-loglines { flex: 1; margin: 0; border: 0; border-radius: 0; overflow: auto; }
+.atlas-loglines { white-space: pre-wrap; overflow-wrap: anywhere; }
+.atlas-logtail .atlas-loglines { max-height: 320px; overflow: auto; font-size: 11px; padding: 6px 8px; margin: 6px 0; }
+.atlas-logorigin { color: var(--cached); }
+.atlas-loglevel { color: var(--muted); }
+.atlas-loglevel.lvl-warn { color: var(--pend); }
+.atlas-loglevel.lvl-error, .atlas-logline.lvl-error { color: var(--bad); }
+.atlas-sources { width: 100%; border-collapse: collapse; font: 11.5px var(--font-data); margin: 4px 0; }
+.atlas-sources th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 6px; border-bottom: 1px solid var(--line); }
+.atlas-sources td { padding: 2px 6px; border-bottom: 1px solid var(--line); }
+.atlas-sources tr.bad td { color: var(--bad); }
+.ai-hint.warn { color: var(--pend); }
+.atlas-top .chipbtn.active { background: var(--accent); color: var(--panel); border-color: var(--accent); }
+.atlas-logline.call { color: var(--muted); }

@@ -46,6 +46,13 @@ pub enum Call {
         key: String,
         service: String,
     },
+    /// A read, not a command: a page of the VM's journal as JSON.
+    ReadLogs {
+        worker: String,
+        key: String,
+        service: String,
+        after: Option<u64>,
+    },
     Capture {
         worker: String,
         key: String,
@@ -233,6 +240,12 @@ async fn run(addr: SocketAddr, call: Call) -> Result<Output, String> {
             key,
             service,
         } => logs(&worker(&master, &id).await?, &key, &service).await,
+        Call::ReadLogs {
+            worker: id,
+            key,
+            service,
+            after,
+        } => read_logs(&worker(&master, &id).await?, &key, &service, after).await,
         Call::Capture {
             worker: id,
             key,
@@ -384,26 +397,43 @@ async fn rollback_plan(
     Ok(text)
 }
 
+/// A page of the VM's journal: after `after`, or the newest `LOG_LINES`
+/// when none.
+async fn log_page(
+    worker: &worker_capnp::worker::Client<any_pointer::Owned>,
+    key: &str,
+    service: &str,
+    after: Option<u64>,
+) -> Result<
+    capnp::capability::Response<worker_capnp::worker::read_logs_results::Owned<any_pointer::Owned>>,
+    String,
+> {
+    let after = if let Some(after) = after {
+        after
+    } else {
+        // Why the newest: `after` 0 reads from the oldest kept, so read twice.
+        let mut request = worker.read_logs_request();
+        request.get().set_id(key);
+        request.get().set_limit(u32::MAX);
+        request.get().set_service(service);
+        let response = request.send().promise.await.map_err(failed)?;
+        let next = response.get().map_err(failed)?.get_next();
+        next.saturating_sub(u64::from(LOG_LINES) + 1)
+    };
+    let mut request = worker.read_logs_request();
+    request.get().set_id(key);
+    request.get().set_after(after);
+    request.get().set_limit(LOG_LINES);
+    request.get().set_service(service);
+    request.send().promise.await.map_err(failed)
+}
+
 async fn logs(
     worker: &worker_capnp::worker::Client<any_pointer::Owned>,
     key: &str,
     service: &str,
 ) -> Result<Output, String> {
-    // Why the newest: `after` 0 reads from the oldest kept, so read twice.
-    let mut request = worker.read_logs_request();
-    request.get().set_id(key);
-    request.get().set_limit(u32::MAX);
-    request.get().set_service(service);
-    let response = request.send().promise.await.map_err(failed)?;
-    let next = response.get().map_err(failed)?.get_next();
-    let mut request = worker.read_logs_request();
-    request.get().set_id(key);
-    request
-        .get()
-        .set_after(next.saturating_sub(u64::from(LOG_LINES) + 1));
-    request.get().set_limit(LOG_LINES);
-    request.get().set_service(service);
-    let response = request.send().promise.await.map_err(failed)?;
+    let response = log_page(worker, key, service, None).await?;
     let mut text = String::new();
     for entry in response
         .get()
@@ -425,6 +455,58 @@ async fn logs(
         text.push_str("no log lines kept");
     }
     Ok(Output::Text(text))
+}
+
+/// One journal entry, as the atlas's log view reads it.
+#[derive(serde::Serialize)]
+struct EntryView<'a> {
+    seq: u64,
+    /// Microseconds since the epoch.
+    at_us: i64,
+    unit: &'a str,
+    priority: u8,
+    message: &'a str,
+}
+
+#[derive(serde::Serialize)]
+struct PageView<'a> {
+    entries: Vec<EntryView<'a>>,
+    next: u64,
+    dropped: bool,
+}
+
+/// A page of the VM's journal as JSON (`/api/logs/vm`).
+async fn read_logs(
+    worker: &worker_capnp::worker::Client<any_pointer::Owned>,
+    key: &str,
+    service: &str,
+    after: Option<u64>,
+) -> Result<Output, String> {
+    let response = log_page(worker, key, service, after).await?;
+    let page = response.get().map_err(failed)?;
+    let list = page.get_entries().map_err(failed)?;
+    let mut entries = Vec::with_capacity(list.len() as usize);
+    for entry in list {
+        entries.push(EntryView {
+            seq: entry.get_seq(),
+            at_us: entry.get_at(),
+            unit: entry.get_unit().map_err(failed)?.to_str().map_err(failed)?,
+            priority: entry.get_priority(),
+            message: entry
+                .get_message()
+                .map_err(failed)?
+                .to_str()
+                .map_err(failed)?,
+        });
+    }
+    let view = PageView {
+        entries,
+        next: page.get_next(),
+        dropped: page.get_dropped(),
+    };
+    serde_json::to_string(&view)
+        .map(Output::Text)
+        .map_err(failed)
 }
 
 async fn trace(
