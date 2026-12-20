@@ -202,21 +202,27 @@ impl NodeState {
     /// # Errors
     ///
     /// [`NodeError::Invalid`] when it does not parse, repeats a VM of
-    /// another scope, or places a VM on an undeclared worker.
+    /// another scope, or does not fit itself (a VM on an undeclared worker,
+    /// a call nothing answers). Another scope that does not fit is held by
+    /// the plan and does not refuse this one.
     fn validate(&self, file: &str) -> Result<(), NodeError> {
         let model = Model::parse(file).map_err(unparsable)?;
         self.facts
             .check(&model)
             .map_err(|error| NodeError::Invalid(error.to_string()))?;
         let models = self.models_with(model);
+        let scope = models.last().map(Model::scope);
         let ids = self.registry.known_workers();
         let workers: Vec<Worker<'_>> = ids
             .iter()
             .map(|id| Worker::new(id.as_str(), Ceiling::new(0, 0)))
             .collect();
-        Cluster::new(&models, &workers)
-            .map(|_| ())
-            .map_err(|error| NodeError::Invalid(error.to_string()))
+        let cluster = Cluster::new(&models, &workers)
+            .map_err(|error| NodeError::Invalid(error.to_string()))?;
+        match scope.and_then(|scope| cluster.held_for(scope)) {
+            Some(error) => Err(NodeError::Invalid(error.to_string())),
+            None => Ok(()),
+        }
     }
 
     /// Makes `installed` its scope's current generation. Returns the scope's
@@ -267,6 +273,7 @@ impl NodeState {
             .check(&model)
             .map_err(|error| NodeError::Invalid(error.to_string()))?;
         let models = self.models_with(model);
+        let scope = models.last().map(Model::scope);
         let ids = self.registry.known_workers();
         let registrations: Vec<_> = ids
             .iter()
@@ -302,6 +309,9 @@ impl NodeState {
         }
         let cluster = Cluster::new(&models, &workers)
             .map_err(|error| NodeError::Invalid(error.to_string()))?;
+        if let Some(error) = scope.and_then(|scope| cluster.held_for(scope)) {
+            return Err(NodeError::Invalid(error.to_string()));
+        }
         // Why the reconciler's ledger: the preview shows the steps it would run.
         let kept: Vec<(&str, Model<'_>)> = ledger.map_or_else(Vec::new, |ledger| {
             ledger

@@ -186,6 +186,9 @@ async fn apply(client: &worker::Client<vm_config::Owned>, args: &ApplyArgs) -> R
     let models = [Model::parse(&text).map_err(|err| input(err.to_string()))?];
     let workers = [Worker::new(&args.worker, Ceiling::new(0, 0))];
     let cluster = Cluster::new(&models, &workers).map_err(|err| input(err.to_string()))?;
+    if let Some(held) = cluster.held().first() {
+        return Err(input(held.to_string()));
+    }
     let plan = cluster.plan(&Applied::new(), &Status::new());
     let mut sent = 0;
     for step in plan.steps() {

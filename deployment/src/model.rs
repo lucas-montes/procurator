@@ -83,7 +83,8 @@ impl<'a> Model<'a> {
     }
 
     /// The scope this model replaces when published.
-    fn scope(&self) -> ScopeId<'_> {
+    #[must_use]
+    pub fn scope(&self) -> ScopeId<'_> {
         ScopeId {
             project: &self.project,
             environment: &self.environment,

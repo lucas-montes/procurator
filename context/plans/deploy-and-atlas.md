@@ -5,8 +5,11 @@ The user's plan of 2026-12-15/16 (deployment schema 3 and the console atlas, mer
 Status: R01 (python-server run) waits on the host: its steps are in `examples/python-server/README.md` "Test it manually on the dev host" (needs the `internal-api` tag in the host config); R02 waits on R01; R03 waits on the user's answers.
 
 ## Prerequisite: the host on this tree (the user)
-The host runs this tree: `~/.dotfiles/flake.lock` pins procurator at 6a45610 and the console runs from it (checked 2026-12-20). Still missing in `~/.dotfiles/services/procurator.nix` (checked 2026-12-20):
-- the dotfiles need: `services.procurator.facts.tags.internal-api = { protocol = "http"; auth = "jwt"; };` (the example's tag), the worker ingress on `0.0.0.0:18100` (VMs reach it through the bridge; now `127.0.0.1:18100`), and for the console commands `services.procurator.console.access.enable` with `settings.access.command_groups`. Optional: `worker.hardware.{lldp,smart,power}`, `[cost]`, `devices`, `incident_after_millis`;
+The host runs 6a45610 (`~/.dotfiles/flake.lock`, checked 2026-12-20). `~/.dotfiles/services/procurator.nix` now has (2026-12-20, not committed there; `luctop` evaluates):
+- `services.procurator.facts.tags.internal-api = { protocol = "http"; auth = "jwt"; };` (the example's tag);
+- the worker ingress on `0.0.0.0:18100` (VMs reach it over `br0`, which the firewall trusts; the firewall keeps it off the LAN).
+
+Left to the user: `nix flake update procurator` in `~/.dotfiles` (to get this tree), then rebuild and switch. Console login (`access.enable`, `command_groups`) is not wanted for now. Optional: `worker.hardware.{lldp,smart,power}`, `[cost]`, `devices`, `incident_after_millis`.
 - the console now runs as a static `procurator-console` user (was DynamicUser); the worker unit needs `nftables` and `tcpdump` (the module adds them).
 
 ## Tasks
@@ -44,8 +47,8 @@ The host runs this tree: `~/.dotfiles/flake.lock` pins procurator at 6a45610 and
 
 ### R03: Questions for the user
 - **Calls across workers:** forwarding to another worker's ingress means workers accept connections from each other, against P2 ("workers only open connections outward"); today a call's target must run on the caller's worker.
-- **`examples/opencode`:** it still uses `libs.mkVm`, format 1 and `worker-test create`, all removed; it doesn't evaluate. Port it to `lib.deployment` or delete it.
-- **One scope blocks all:** a scope whose VM names a worker no longer in the inventory makes every plan, publish and rollback of every scope fail ("worker … is not in the inventory"). Keep (strict) or plan the other scopes and report that one.
+- **`examples/opencode`:** ported to schema 3 (2026-12-20): one service `opencode` (port 4096, routed) on VM `opencode`, `worker-1`; `.#procuratorDeployment` builds, `pcr-test cp plan` on the host gives `worker-1: create vm opencode.dev.opencode (added)`. SSH, the DNS allow-list and copied files are gone (README).
+- **One scope blocks all:** decided 2026-12-20: a broken scope must not block the others. Built: `Cluster` holds a scope that does not fit (`held`, `held_for`), `plan` leaves its VMs alone (no create, update or delete), publish and preview refuse only their own scope, the reconciler logs held scopes when they change, `pcr-test worker apply` stays strict. Clippy clean; deployment, control_plane and devtools tests pass.
 - Status: waiting.
 
 ### Open findings (from the deleted `platform-local.md`)
@@ -62,7 +65,7 @@ The host runs this tree: `~/.dotfiles/flake.lock` pins procurator at 6a45610 and
 
 ## Checked without VMs (2026-12-20)
 - `cargo clippy --workspace --all-targets -D warnings`: clean. `cargo test --workspace`: 409 passed, 0 failed.
-- `nix flake check`: all checks passed. `nix build` of every package (autonix, base-image, cache, ci_service, cli, commands, console, control_plane, deployment, devtools, repo_outils, repohub, service_runtime, ui, worker): built. `examples/python-server`: `.#default` and `.#procuratorDeployment` built. `examples/multi-repo`: evaluates. `examples/opencode`: does not evaluate (R03).
+- `nix flake check`: all checks passed. `nix build` of every package (autonix, base-image, cache, ci_service, cli, commands, console, control_plane, deployment, devtools, repo_outils, repohub, service_runtime, ui, worker): built. `examples/python-server`: `.#default` and `.#procuratorDeployment` built. `examples/multi-repo`: evaluates. `examples/opencode`: `.#procuratorDeployment` builds (2026-12-20).
 - Headless Chromium over the DevTools protocol against this tree's console and a scratch control plane and worker: atlas page 50/50, overlays 45/45, zoom 1/1, live overlays 3/3, views 23/23, login and audit 8/8, commands 16/16.
 - Commands through `POST /api/commands` (each answer and audit entry), a rollback of `python-server/dev` to generation 1 and back; nftables block, expiry and throttle rules and a tcpdump capture by hand in a user network namespace.
 

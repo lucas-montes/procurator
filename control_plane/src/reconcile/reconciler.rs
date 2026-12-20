@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use capnp::any_pointer;
 use capnp::message::ReaderOptions;
 use commands::common_capnp::{command, heartbeat, registration};
-use deployment::{Ceiling, Cluster, Effect, Model, Status, Step, Worker};
+use deployment::{Ceiling, Cluster, ClusterError, Effect, Model, Status, Step, Worker};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use super::executor::{Dispatch, Outcome};
@@ -130,6 +130,9 @@ pub struct Reconciler {
     planned: bool,
     /// The VMs the last plan found missing or orphaned.
     drift: Vec<Drift>,
+    /// Why each scope the last plan held does not fit, so a held scope is
+    /// logged when it starts or stops being held, not on every plan.
+    held: Vec<String>,
 }
 
 /// A VM the last plan found missing on its worker, or running there
@@ -191,6 +194,7 @@ impl Reconciler {
             next_id: 0,
             planned: false,
             drift: Vec::new(),
+            held: Vec::new(),
         };
         Ok((reconciler, dispatched))
     }
@@ -263,6 +267,7 @@ impl Reconciler {
                 return Vec::new();
             }
         };
+        note_held(&mut self.held, cluster.held());
         let applied = self.ledger.applied(&kept);
         let plan = cluster.plan(&applied, &status);
         self.drift = drift_of(&plan);
@@ -554,6 +559,26 @@ fn change_of<'a>(
             },
             None,
         ),
+    }
+}
+
+/// Logs the scopes `held` when they differ from `known`, the last plan's:
+/// a held scope's VMs are left as they are while the others carry on.
+fn note_held(known: &mut Vec<String>, held: &[ClusterError<'_>]) {
+    let same = held.len() == known.len()
+        && held
+            .iter()
+            .zip(known.iter())
+            .all(|(error, text)| error.to_string() == *text);
+    if same {
+        return;
+    }
+    *known = held.iter().map(ToString::to_string).collect();
+    for error in known.iter() {
+        tracing::error!(%error, "scope held: its VMs are left as they are");
+    }
+    if known.is_empty() {
+        tracing::info!("no scope held");
     }
 }
 

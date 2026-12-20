@@ -1,9 +1,20 @@
 {
-  description = "Python workload example for procurator worker";
+  description = "opencode: an opencode server in a VM, reached through the worker's proxy";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.11";
+    # A local checkout; a published repo would use
+    # procurator.url = "github:lucas-montes/procurator";
     procurator.url = "path:../..";
+    # Why: one nixpkgs for the app and the base image.
+    nixpkgs.follows = "procurator/nixpkgs";
+  };
+
+  nixConfig = {
+    # The local cache in addition to upstream (see examples/python-server).
+    extra-substituters = ["http://127.0.0.1:8081/public"];
+    # The throwaway dev key committed at ../../cache/cache-public.pem.
+    extra-trusted-public-keys = ["cache.local:hfNlzq2QP6JLd9ghjD/6+IZ3A21etwghcrKP5wvJV2k="];
+    accept-flake-config = true;
   };
 
   outputs = {
@@ -13,79 +24,55 @@
     ...
   }: let
     system = "x86_64-linux";
-    pkgs = import nixpkgs {inherit system;};
-    pLibs = procurator.libs.${system};
+    pkgs = nixpkgs.legacyPackages.${system};
+    lib = procurator.lib.${system};
 
-    # The VM is described by ./vm.nix (any NixOS module); mkVm adds the boot
-    # setup and root disk and gives back the system, its boot files and an
-    # `artifacts` directory.
-    #
-    # `vm` has a full root disk: what format 1 deployments and today's worker
-    # boot (the worker copies the disk per VM).
-    vm = pLibs.mkVm {modules = [./vm.nix];};
-    inherit (vm) artifacts;
+    # Port 4096: where the worker's public proxy forwards
+    # (`https://<vm key>.<proxy base domain>/`, worker/src/proxy/core.rs).
+    port = 4096;
 
-    # `storeVm` is the same VM booted from a shared read-only store image
-    # with a writable overlay, plus a persistent volume. Nothing is copied.
-    storeVm = pLibs.mkVm {
-      name = "python-workload";
-      modules = [
-        ./vm.nix
-        {
-          procurator.vm.storeImage = {
-            enable = true;
-            writable = true;
-          };
-          procurator.vm.volumes.data = {
-            mountPoint = "/var/lib/data";
-            sizeMiB = 1024;
-          };
-        }
-      ];
-    };
-    # Dev/test launcher: creates tap69 on br0, then runs storeVm.runner, which
-    # mkVm generates from the VM's own description (kernel, disks, volumes,
-    # cpus, memory). Volume files stay in ./vm-state across runs.
-    # Requires root (sudo nix run .#runVm). In production the worker manages TAPs.
-    runVm = pkgs.writeShellScriptBin "run-vm" ''
-      set -euo pipefail
-      IP_BIN=${pkgs.iproute2}/bin/ip
-      TAP="tap69"
-      BRIDGE="br0"
-
-      "$IP_BIN" link delete "$TAP" 2>/dev/null || true
-      echo "Creating TAP device $TAP and attaching to $BRIDGE..."
-      # https://www.networkmanager.dev/docs/api/latest/settings-tun.html
-      "$IP_BIN" tuntap add dev "$TAP" mode tap vnet_hdr
-      "$IP_BIN" link set "$TAP" master "$BRIDGE"
-      "$IP_BIN" link set "$TAP" up
-      trap '"$IP_BIN" link delete "$TAP" 2>/dev/null || true' EXIT
-
-      TAP="$TAP" MAC=a4:a1:c2:00:00:01 IP=10.0.0.33 GW=10.0.0.1 PFX=8 \
-        ${storeVm.runner}/bin/run-python-workload "$@"
-    '';
-  in {
-    packages.${system} = {
-      inherit runVm artifacts;
-      storeArtifacts = storeVm.artifacts;
-      # the generated launcher on its own (no tap: STATE_DIR, TAP, IP... from env)
-      runner = storeVm.runner;
+    # opencode with the tools it runs, and a writable home: the VM's root is
+    # in memory and the unit has no HOME of its own.
+    server = pkgs.writeShellApplication {
+      name = "opencode-server";
+      runtimeInputs = [pkgs.opencode pkgs.git pkgs.curl pkgs.python3 pkgs.coreutils];
+      text = ''
+        export HOME=/var/lib/opencode
+        mkdir -p "$HOME"
+        cd "$HOME"
+        exec opencode web --port ${toString port} --hostname 0.0.0.0
+      '';
     };
 
-    # What the CI deploys after a passing run on `deploy.branch` (needs
-    # `deploy.url` set in this repo's procurator.nix).
-    procuratorDeployment = pLibs.deployment {
-      vms.python-workload = {
-        worker = "worker-1";
-        # cpus and memoryMiB come from procurator.vm in ./vm.nix
-        inherit (vm) nixos;
+    opencode = lib.service {
+      name = "opencode";
+      package = server;
+      command = ["${server}/bin/opencode-server"];
+      ports = {http = port;};
+      # Also reachable as opencode.dev.opencode.<ingress domain>.
+      routes = ["http"];
+      health = {
+        port = "http";
+        path = "/";
+      };
+      facts = {
+        owner = "platform";
       };
     };
+  in {
+    packages.${system}.default = server;
 
-    apps.${system} = {
-      runVm = {
-        type = "app";
-        program = "${runVm}/bin/run-vm";
+    # The whole desired state of opencode/dev, published with
+    # `pcr-test cp publish .#procuratorDeployment`.
+    procuratorDeployment = lib.deployment {
+      project = "opencode";
+      environment = "dev";
+      inherit self;
+      vms.opencode = {
+        worker = "worker-1";
+        cpus = 2;
+        memoryMiB = 1024;
+        services = [opencode];
       };
     };
   };

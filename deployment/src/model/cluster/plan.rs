@@ -551,7 +551,11 @@ impl<'m> Cluster<'m> {
     #[must_use]
     pub fn plan(&self, applied: &Applied<'m>, status: &Status<'m>) -> Plan<'m> {
         let mut steps = Vec::new();
-        for model in self.models {
+        for model in self
+            .models
+            .iter()
+            .filter(|model| self.held_for(model.scope()).is_none())
+        {
             for (ix, vm) in model.vms.iter().enumerate() {
                 let (vm_ix, worker, id) = (VmIx(ix), vm.worker(), model.vm_id(vm));
                 if let Some(entry) = applied.entry(worker, id) {
@@ -569,7 +573,7 @@ impl<'m> Cluster<'m> {
         // Why last: a moved VM is deleted only after its new copy is asked for.
         for entry in &applied.vms {
             let id = entry.id();
-            if !self.desired_on(entry.worker, id) {
+            if self.held_for(id.scope).is_none() && !self.desired_on(entry.worker, id) {
                 steps.push(Step {
                     worker: entry.worker,
                     action: Action::DeleteVm { vm: id },
@@ -582,7 +586,10 @@ impl<'m> Cluster<'m> {
             }
         }
         for vm in &status.vms {
-            if applied.entry(vm.worker, vm.vm).is_none() && !self.desired_on(vm.worker, vm.vm) {
+            if applied.entry(vm.worker, vm.vm).is_none()
+                && self.held_for(vm.vm.scope).is_none()
+                && !self.desired_on(vm.worker, vm.vm)
+            {
                 steps.push(Step {
                     worker: vm.worker,
                     action: Action::DeleteVm { vm: vm.vm },

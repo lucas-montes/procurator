@@ -93,7 +93,7 @@ Unknown fields are rejected everywhere.
 3. The control plane:
    - realises the path from the cache;
    - parses it and resolves its `Model`;
-   - checks the `Cluster` with the other scopes;
+   - checks the `Cluster` with the other scopes, and refuses the file only when its own scope does not fit (a VM on a worker outside the inventory, a call no deployment answers); another scope that does not fit does not refuse it;
    - sets the scope's Nix profile `/nix/var/nix/profiles/procurator/<project>/<environment>` to the path, which creates a numbered generation;
    - registers the path as a GC root in the cache;
    - reconciles.
@@ -110,6 +110,7 @@ Unknown fields are rejected everywhere.
 file.json ─parse→ Source<'a>   syntax only, borrowed from the file's bytes
           ─resolve→ Model<'a>  the IR: a graph with typed IDs; only constructible by resolving, so valid by construction
 Model × scopes + workers ─→ Cluster   union of scopes, cross-scope checks, each worker's hotplug ceilings
+                                     a scope that does not fit is held: the plan leaves its VMs as they are, the others carry on
 Model::diff(new) ─→ Changes   per entity and field: old → new, with a change class
 Cluster::plan(Applied, Status) ─→ Plan   ordered steps per worker, each naming its reason
 encode(step) ─→ worker command (Cap'n Proto)

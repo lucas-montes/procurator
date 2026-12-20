@@ -40,9 +40,10 @@ fn a_scope_appears_once() {
 fn workers_must_be_in_the_inventory() {
     let models = [Model::parse(PYTHON_SERVER).unwrap()];
     let workers = [Worker::new("worker-2", Ceiling::new(4, 4096))];
-    let err = Cluster::new(&models, &workers).unwrap_err();
+    let cluster = Cluster::new(&models, &workers).unwrap();
+    let held = cluster.held_for(models[0].scope()).unwrap();
     assert_eq!(
-        err.to_string(),
+        held.to_string(),
         "vm hello.dev.python-server: worker worker-1 is not in the inventory"
     );
 }
