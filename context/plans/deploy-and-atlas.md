@@ -2,7 +2,7 @@
 
 The user's plan of 2026-12-15/16 (deployment schema 3 and the console atlas, merged). Everything is built and checked without VMs: the specs (`../specs/deployment-schema.md`, `../specs/console-atlas.md`), decisions (`../decisions/deployment-schema-v3.md`, `../decisions/deployment-pipeline.md`, `../decisions/console-atlas.md`) and the current-state context describe it. What remains needs a cluster built from this tree with a worker that runs VMs.
 
-Status: R01 and R02 wait on the host running this tree; R03 waits on the user's answers.
+Status: R01 (python-server run) waits on the host: its steps are in `examples/python-server/README.md` "Test it manually on the dev host" (needs the `internal-api` tag in the host config); R02 waits on the host running this tree; R03 waits on the user's answers.
 
 ## Prerequisite: the host on this tree (the user)
 The host's services are built from rev 65732a1 (2026-12-18, before the command protocol): `~/.dotfiles/flake.lock` pins procurator there, so the old pull loop still logs `getAssignment` and `pushData`. To move them:
@@ -46,7 +46,6 @@ The host's services are built from rev 65732a1 (2026-12-18, before the command p
 ### R03: Questions for the user
 - **Calls across workers:** forwarding to another worker's ingress means workers accept connections from each other, against P2 ("workers only open connections outward"); today a call's target must run on the caller's worker.
 - **`examples/opencode`:** it still uses `libs.mkVm`, format 1 and `worker-test create`, all removed; it doesn't evaluate. Port it to `lib.deployment` or delete it.
-- **Console pages the atlas overlaps:** `/messages` (the old message map, kept by T20) and `/placement` (the atlas's physical view shows the same): keep or remove.
 - **One scope blocks all:** a scope whose VM names a worker no longer in the inventory makes every plan, publish and rollback of every scope fail ("worker … is not in the inventory"). Keep (strict) or plan the other scopes and report that one.
 - **Open findings** (`platform-local.md`): F1 (`worker read` gives the listen address as id), F13 (`worker curl` always targets port 4096).
 - Status: waiting.

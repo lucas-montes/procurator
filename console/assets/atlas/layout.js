@@ -45,6 +45,12 @@ function flow(graph, grouped) {
   for (const edge of edges) {
     if (edge.layer === "phys") depth.set(edge.a, Math.max(0, Math.min(depth.get(edge.a) || Infinity, depth.get(edge.b) - 1)));
   }
+  // The control plane sits one column after what connects to it (workers,
+  // the console), unless app calls place it already.
+  const called = new Set(calls.flatMap((e) => [e.a, e.b]));
+  for (const edge of edges) {
+    if (edge.layer === "control" && !called.has(edge.b)) depth.set(edge.b, Math.max(depth.get(edge.b), depth.get(edge.a) + 1));
+  }
 
   const byGroup = new Map();
   for (const node of nodes) {

@@ -11,6 +11,8 @@
 //! (`<service> <- <caller vm>`), declared or not; the flows each VM opens (with
 //! their verdict), effective facts and hardware.
 
+use std::net::SocketAddr;
+
 use commands::{common_capnp, history_capnp, master_capnp};
 
 use super::model::{
@@ -27,6 +29,9 @@ pub struct Sources<'a> {
     history: Vec<History>,
     /// The open incidents; none without history.
     incidents: Option<history_capnp::incidents::Reader<'a>>,
+    /// The control plane's address and this console's end of the
+    /// connection to it, for the platform cards.
+    platform: Option<(SocketAddr, SocketAddr)>,
 }
 
 impl<'a> Sources<'a> {
@@ -47,6 +52,7 @@ impl<'a> Sources<'a> {
             directory,
             history,
             incidents: None,
+            platform: None,
         }
     }
 
@@ -57,6 +63,14 @@ impl<'a> Sources<'a> {
         incidents: Option<history_capnp::incidents::Reader<'a>>,
     ) -> Self {
         self.incidents = incidents;
+        self
+    }
+
+    /// The same sources with the control plane's address and this console's
+    /// end of the connection.
+    #[must_use]
+    pub fn with_platform(mut self, master: SocketAddr, console: SocketAddr) -> Self {
+        self.platform = Some((master, console));
         self
     }
 }
@@ -137,6 +151,9 @@ pub fn build(sources: Sources<'_>) -> Result<Atlas, capnp::Error> {
         incident_facts(incidents, &mut nodes)?;
     }
     ingress_cards(ingress, &mut nodes, &mut links, &mut groups);
+    if let Some(platform) = sources.platform {
+        platform_cards(topology, platform, &mut nodes, &mut links)?;
+    }
 
     let mut drift = Vec::new();
     for entry in topology.get_drift()? {
@@ -301,6 +318,101 @@ fn ingress_cards(
             group.add_member(format!("ingress:{machine}"));
         }
     }
+}
+
+/// The platform: the control plane, this console, and the connections to
+/// the control plane (each worker's, which carries its heartbeats and the
+/// control plane's calls back; this console's reads). Drawn in the
+/// "Platform control" layer, so the map shows the cluster before anything
+/// is published.
+fn platform_cards(
+    topology: master_capnp::topology::Reader<'_>,
+    (master, console): (SocketAddr, SocketAddr),
+    nodes: &mut Vec<Node>,
+    links: &mut Vec<Link>,
+) -> Result<(), capnp::Error> {
+    let control = String::from("platform:control-plane");
+    let mut connected = 0_usize;
+    let mut workers = 0_usize;
+    for machine in topology.get_machines()? {
+        let id = text(machine.get_id()?)?;
+        let state = machine.get_state()?.to_str()?;
+        workers += 1;
+        // Why `observed` only when connected: a worker that never dialed
+        // draws as declared but quiet.
+        let observed = (state == "connected").then(|| {
+            connected += 1;
+            Observed::new(0, (0, 0), (0, 0))
+        });
+        links.push(Link::new(
+            ("control", format!("machine:{id}"), control.clone()),
+            "capnp",
+            Some(master.port().to_string()),
+            None,
+            true,
+            observed,
+            vec![
+                Hop::new(
+                    "worker → control plane",
+                    String::from("register on connect, heartbeat every interval"),
+                    id.clone(),
+                ),
+                Hop::new(
+                    "control plane → worker",
+                    String::from("execute, metrics, inventory, over the same connection"),
+                    id.clone(),
+                ),
+                Hop::new("state", String::from(state), id),
+            ],
+        ));
+    }
+    nodes.push(Node::new(
+        control.clone(),
+        "control_plane",
+        String::from("control plane"),
+        (None, None, None),
+        String::from("up"),
+        "healthy",
+        vec![
+            Fact::new("address", master.to_string(), "observed"),
+            Fact::new(
+                "workers connected",
+                format!("{connected} of {workers}"),
+                "observed",
+            ),
+        ],
+        (Vec::new(), None),
+    ));
+    nodes.push(Node::new(
+        String::from("platform:console"),
+        "console",
+        String::from("console"),
+        (None, None, None),
+        String::from("up"),
+        "healthy",
+        vec![Fact::new(
+            "logged as",
+            format!("client:{console}"),
+            "observed",
+        )],
+        (Vec::new(), None),
+    ));
+    links.push(Link::new(
+        ("control", String::from("platform:console"), control),
+        "capnp",
+        Some(master.port().to_string()),
+        None,
+        true,
+        Some(Observed::new(0, (0, 0), (0, 0))),
+        vec![Hop::new(
+            "console → control plane",
+            String::from(
+                "getTopology, getClusterStatus, getDirectory, listGenerations, getPlan, getIncidents every refresh",
+            ),
+            String::new(),
+        )],
+    ));
+    Ok(())
 }
 
 /// The machine cards and groups; a VM a machine reports that no file

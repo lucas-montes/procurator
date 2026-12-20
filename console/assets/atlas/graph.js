@@ -32,7 +32,7 @@ const appOf = (unit) => {
 // The display kind of a server card.
 const kindOf = (unit) => {
   if (unit.kind === "vm") return "service";
-  if (unit.kind === "ingress" || unit.kind === "control_plane") return "platform";
+  if (unit.kind === "ingress" || unit.kind === "control_plane" || unit.kind === "console") return "platform";
   if (unit.kind === "external") return unit.id === "external:internet" ? "internet" : "external";
   if (unit.kind === "machine" || unit.kind === "device") return "machine";
   return unit.kind;
@@ -79,7 +79,9 @@ export function build(atlas, settings) {
     subnet.set(group.name, value ?? group.name);
   }
 
-  const units = atlas.nodes.filter((u) => u.kind !== "machine" || layers.phys);
+  // Machines show with the physical layer, and with platform control (the
+  // workers that connect to the control plane).
+  const units = atlas.nodes.filter((u) => u.kind !== "machine" || layers.phys || layers.control);
   const keyOf = (unit) => {
     if (unit.kind !== "vm") return unit.id;
     if (level === "Projects") return `p:${scopeOf(unit)}`;
@@ -99,7 +101,7 @@ export function build(atlas, settings) {
   const groupOf = (unit) => {
     if (groupBy === "None") return "";
     if (unit.kind === "external") return unit.id === "external:internet" ? "Internet" : "External APIs";
-    if (unit.kind === "machine") return groupBy === "Machine" ? unit.name : "Physical network";
+    if (unit.kind === "machine") return groupBy === "Machine" ? unit.name : layers.phys ? "Physical network" : "Platform";
     if (unit.kind === "device") return "Physical network";
     if (groupBy === "Project") return level === "Projects" ? "" : scopeOf(unit) ?? "Platform";
     if (groupBy === "Owner") return ownerOf(atlas, unit);

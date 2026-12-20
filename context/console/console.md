@@ -91,7 +91,12 @@ Log convention:
   the last inventory (cpu, bios, each nic with its LLDP neighbour, each disk
   with SMART, power source) and the power now from worker status. Network
   devices get `device` cards (ports, model, state) and `wire` links
-  to the machines LLDP names. Cost: VM and
+  to the machines LLDP names. The platform: a `control_plane` card
+  (address, workers connected) and a `console` card (the connection the
+  control plane logs as `client:<addr>`), with `control` links from each
+  machine (observed when connected; a worker never seen draws quiet) and
+  from the console to the control plane; the map draws them before
+  anything is published. Cost: VM and
   machine cards carry `cost` (the split) and `cost_monthly`; the card panel
   shows one card's split or the sum of several, the group summary the sum
   of its VMs, also its declared data classes and worst p95. Open incidents
@@ -114,8 +119,12 @@ Log convention:
     physical network always apart; spread apps in "several machines" or
     "several subnets"). Links aggregate per node pair and layer and keep
     their flows. Layers: app calls (`route`, `ingress`, `call`), physical
-    (machine to what it hosts), and the spec's other layers, empty until
-    their data exists.
+    (machine to what it hosts), platform control (`control`: workers and
+    the console to the control plane; machine cards show with this layer
+    or the physical one, grouped "Platform" with the platform cards unless
+    the physical layer is on), and the spec's other layers, empty until
+    their data exists. The layout puts the control plane one column after
+    what connects to it.
   - **Layout** (`layout.js`): flow (longest-path depth from the Internet;
     cards without links sit with their group; groups packed per depth rank,
     wrapping into columns; columns of over 24 cards wrap) or radial (rings

@@ -92,7 +92,10 @@ async fn refresh(
     (snapshot, directory): (watch::Sender<Bytes>, watch::Sender<Directory>),
     deltas: broadcast::Sender<String>,
 ) {
-    let mut master: Option<master_capnp::master::Client<capnp::any_pointer::Owned>> = None;
+    let mut master: Option<(
+        master_capnp::master::Client<capnp::any_pointer::Owned>,
+        SocketAddr,
+    )> = None;
     let mut diffs = Diffs::default();
     let mut previous: Option<(Atlas, Instant)> = None;
     let mut ticks = tokio::time::interval(every);
@@ -109,7 +112,7 @@ async fn refresh(
                 }
             },
         };
-        let read = tokio::time::timeout(REFRESH_TIMEOUT, read(&client, &mut diffs)).await;
+        let read = tokio::time::timeout(REFRESH_TIMEOUT, read(addr, &client, &mut diffs)).await;
         let mut atlas = match read {
             Ok(Ok(atlas)) => atlas,
             Ok(Err(error)) => {
@@ -165,7 +168,11 @@ fn rates(atlas: &mut Atlas, previous: &Atlas, elapsed_s: f64) {
 
 /// One refresh: topology, status, directory, and each scope's history.
 async fn read(
-    master: &master_capnp::master::Client<capnp::any_pointer::Owned>,
+    addr: SocketAddr,
+    (master, local): &(
+        master_capnp::master::Client<capnp::any_pointer::Owned>,
+        SocketAddr,
+    ),
     diffs: &mut Diffs,
 ) -> Result<Atlas, capnp::Error> {
     let topology = master.get_topology_request().send().promise.await?;
@@ -211,7 +218,8 @@ async fn read(
             (status, directory),
             history,
         )
-        .with_incidents(incidents),
+        .with_incidents(incidents)
+        .with_platform(addr, *local),
     )
 }
 
@@ -319,11 +327,18 @@ impl Diffs {
     }
 }
 
+/// Dials the control plane: its `Master`, and this end's address (the
+/// control plane logs this connection as `client:<that address>`).
+///
+/// # Errors
+///
+/// When the connection fails.
 pub async fn dial(
     addr: SocketAddr,
-) -> Result<master_capnp::master::Client<capnp::any_pointer::Owned>, std::io::Error> {
+) -> Result<(master_capnp::master::Client<capnp::any_pointer::Owned>, SocketAddr), std::io::Error> {
     let stream = tokio::net::TcpStream::connect(addr).await?;
     stream.set_nodelay(true)?;
+    let local = stream.local_addr()?;
     let (reader, writer) = stream.compat().split();
     let network = twoparty::VatNetwork::new(
         futures::io::BufReader::new(reader),
@@ -334,5 +349,5 @@ pub async fn dial(
     let mut rpc_system = RpcSystem::new(Box::new(network), None);
     let client = rpc_system.bootstrap(rpc_twoparty_capnp::Side::Server);
     tokio::task::spawn_local(rpc_system);
-    Ok(client)
+    Ok((client, local))
 }

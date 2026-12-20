@@ -200,7 +200,7 @@ async fn worker(
 }
 
 async fn run(addr: SocketAddr, call: Call) -> Result<Output, String> {
-    let master = dial(addr)
+    let (master, _) = dial(addr)
         .await
         .map_err(|error| format!("control plane unreachable: {error}"))?;
     match call {

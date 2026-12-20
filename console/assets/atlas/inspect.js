@@ -185,7 +185,7 @@ function link(ctx, edge) {
     el("b", {}, `${l.from.replace(/^[a-z]+:/, "")} → ${l.to.replace(/^[a-z]+:/, "")}`),
     l.host ? el("span", { class: "ai-sub" }, ` host ${l.host}`) : null,
     el("ol", {}, l.hops.map((h) => el("li", {}, `${h.kind} · ${h.name}${h.machine ? ` @ ${h.machine}` : ""}`))),
-    l.hops.length < 3 ? el("p", { class: "ai-hint" }, "Hops past the ingress appear once the VM's network identity is reported.") : null));
+    l.kind === "route" && l.hops.length < 3 ? el("p", { class: "ai-hint" }, "Hops past the ingress appear once the VM's network identity is reported.") : null));
   return [
     el("p", { class: "ai-eyebrow" }, `link · ${edge.layer}${edge.undeclared ? " · undeclared" : ""}`),
     el("h2", {}, `${a.name} → ${b.name}`),
