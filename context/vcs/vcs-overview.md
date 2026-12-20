@@ -94,7 +94,6 @@ pub fn filter_submodules(
 ## Related Context
 - [overview.md](../overview.md)
 - [glossary.md](../glossary.md)
-- [Plan: vcs-latest.md](../plans/vcs-latest.md)
 
 ### Nix Cache Operations Module (`repo_outils/src/nix/cache.rs`) - Added T04
 - **read_cache_url()**: Reads cache URL from `nix eval -f flake.nix nixConfig.extra-substituters --json`
@@ -147,4 +146,3 @@ Commands for preparing and listing agent workspaces.
 ## Related Context
 - [overview.md](../overview.md)
 - [glossary.md](../glossary.md)
-- [Plan: vcs-latest.md](../plans/vcs-latest.md)

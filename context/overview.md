@@ -1,23 +1,13 @@
 # Overview
 
 ## Current focus
-- **Platform on one machine** (plan `plans/platform-local.md`, decision
-  `decisions/cp-worker-separate.md`, started 2026-12-04):
-  - **Why:** the old Nix (mkVm, mkSystem, format 1/2 releases, dev apps,
-    the QEMU dev workers, the dev cluster, Nix tests) and the hand-written
-    `dev/` configs were deleted on 2026-12-04, and the platform's Nix is
-    being rebuilt.
-  - **Target:**
-    - control plane, cache and console as NixOS services on the host;
-    - worker-1 on the host (`nix run .#worker-1`);
-    - worker-2 in QEMU with its own store;
-    - then `examples/python-server` deployed through the control plane
-      (`pcr-test cp`), with workers tested directly (`pcr-test worker`): one CLI in a
-      new `devtools/` crate.
-  - **Test scenario:** `devtools/README.md`.
-  - **Not yet in scope:** project infra (what a repo declares to run) and a
-    system model. The ideas in `specs/system-model.md` are kept for that
-    later plan.
+- **Platform on one machine** (`dev/local-dev.md`, decision
+  `decisions/cp-worker-separate.md`): control plane, cache, console and
+  worker-1 as NixOS services on the host, worker-2 in QEMU (`nix run .#worker`)
+  with its own store; `pcr-test` (`devtools/`) tests both. What remains is the
+  end-to-end run of `examples/python-server` (`plans/deploy-and-atlas.md`).
+  - **Not yet in scope:** project infra (what a repo declares to run). The
+    ideas in `specs/system-model.md` are kept for that later plan.
 - **CI service** (`ci_service/`, spec `specs/ci-service.md`):
   - **What it does:**
     - evaluates every flake check with `nix-eval-jobs`;

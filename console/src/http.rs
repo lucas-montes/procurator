@@ -30,7 +30,7 @@ const CSS: &str = "text/css; charset=utf-8";
 
 /// The atlas page's ES modules and stylesheet (`assets/atlas/`): file name,
 /// content type, content.
-const ATLAS: [(&str, &str, &str); 11] = [
+const ATLAS: [(&str, &str, &str); 12] = [
     ("main.js", JS, include_str!("../assets/atlas/main.js")),
     ("graph.js", JS, include_str!("../assets/atlas/graph.js")),
     ("layout.js", JS, include_str!("../assets/atlas/layout.js")),
@@ -39,6 +39,7 @@ const ATLAS: [(&str, &str, &str); 11] = [
     ("inspect.js", JS, include_str!("../assets/atlas/inspect.js")),
     ("query.js", JS, include_str!("../assets/atlas/query.js")),
     ("views.js", JS, include_str!("../assets/atlas/views.js")),
+    ("live.js", JS, include_str!("../assets/atlas/live.js")),
     (
         "commands.js",
         JS,

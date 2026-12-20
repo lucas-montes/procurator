@@ -1,5 +1,6 @@
 // Procurator console UI: one page, the atlas (in /assets/atlas/), at every
-// path. It reads /api/atlas and the stream's `atlas` events. The app bar
+// path. It reads /api/atlas and the stream's `atlas` events, and hands it
+// the log model's `message`, `log` and `state` events. The app bar
 // holds the connection state and, when the console has login, the account.
 "use strict";
 
@@ -41,6 +42,10 @@ stream.onopen = () => setLive(true);
 stream.onerror = () => setLive(false);
 window.addEventListener("pagehide", () => stream.close());
 stream.addEventListener("atlas", (e) => window.procuratorAtlas?.delta(e.data));
+// The log model: platform calls, log lines and the snapshot (sources, workers).
+stream.addEventListener("message", (e) => window.procuratorAtlas?.message(e.data));
+stream.addEventListener("log", (e) => window.procuratorAtlas?.log(e.data));
+stream.addEventListener("state", (e) => window.procuratorAtlas?.model(e.data));
 
 // ---------- login ----------
 

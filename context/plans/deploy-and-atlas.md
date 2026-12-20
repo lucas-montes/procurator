@@ -2,12 +2,11 @@
 
 The user's plan of 2026-12-15/16 (deployment schema 3 and the console atlas, merged). Everything is built and checked without VMs: the specs (`../specs/deployment-schema.md`, `../specs/console-atlas.md`), decisions (`../decisions/deployment-schema-v3.md`, `../decisions/deployment-pipeline.md`, `../decisions/console-atlas.md`) and the current-state context describe it. What remains needs a cluster built from this tree with a worker that runs VMs.
 
-Status: R01 (python-server run) waits on the host: its steps are in `examples/python-server/README.md` "Test it manually on the dev host" (needs the `internal-api` tag in the host config); R02 waits on the host running this tree; R03 waits on the user's answers.
+Status: R01 (python-server run) waits on the host: its steps are in `examples/python-server/README.md` "Test it manually on the dev host" (needs the `internal-api` tag in the host config); R02 waits on R01; R03 waits on the user's answers.
 
 ## Prerequisite: the host on this tree (the user)
-The host's services are built from rev 65732a1 (2026-12-18, before the command protocol): `~/.dotfiles/flake.lock` pins procurator there, so the old pull loop still logs `getAssignment` and `pushData`. To move them:
-- `nix flake update procurator` in `~/.dotfiles`, then rebuild and switch;
-- the dotfiles need: `services.procurator.facts.tags.internal-api = { protocol = "http"; auth = "jwt"; };` (the example's tag), the worker ingress on `0.0.0.0:18100` (VMs reach it through the bridge), and for the console commands `services.procurator.console.access.enable` with `settings.access.command_groups`. Optional: `worker.hardware.{lldp,smart,power}`, `[cost]`, `devices`, `incident_after_millis`;
+The host runs this tree: `~/.dotfiles/flake.lock` pins procurator at 6a45610 and the console runs from it (checked 2026-12-20). Still missing in `~/.dotfiles/services/procurator.nix` (checked 2026-12-20):
+- the dotfiles need: `services.procurator.facts.tags.internal-api = { protocol = "http"; auth = "jwt"; };` (the example's tag), the worker ingress on `0.0.0.0:18100` (VMs reach it through the bridge; now `127.0.0.1:18100`), and for the console commands `services.procurator.console.access.enable` with `settings.access.command_groups`. Optional: `worker.hardware.{lldp,smart,power}`, `[cost]`, `devices`, `incident_after_millis`;
 - the console now runs as a static `procurator-console` user (was DynamicUser); the worker unit needs `nftables` and `tcpdump` (the module adds them).
 
 ## Tasks
@@ -47,8 +46,14 @@ The host's services are built from rev 65732a1 (2026-12-18, before the command p
 - **Calls across workers:** forwarding to another worker's ingress means workers accept connections from each other, against P2 ("workers only open connections outward"); today a call's target must run on the caller's worker.
 - **`examples/opencode`:** it still uses `libs.mkVm`, format 1 and `worker-test create`, all removed; it doesn't evaluate. Port it to `lib.deployment` or delete it.
 - **One scope blocks all:** a scope whose VM names a worker no longer in the inventory makes every plan, publish and rollback of every scope fail ("worker … is not in the inventory"). Keep (strict) or plan the other scopes and report that one.
-- **Open findings** (`platform-local.md`): F1 (`worker read` gives the listen address as id), F13 (`worker curl` always targets port 4096).
 - Status: waiting.
+
+### Open findings (from the deleted `platform-local.md`)
+| ID | Kind | What | Evidence |
+|---|---|---|---|
+| F1 | fixed 2026-12-20 | `worker read` and `listVms` answered the listen address as the worker id; now the configured `worker_id` (`worker/src/server.rs`) | clippy clean, `cargo test -p worker` passes; check on the host with `pcr-test worker read` after the next rebuild |
+| F9 | gap | a VM with no service on the route port answers 504 after a timeout; an unknown VM answers 404 | `pcr-test worker curl` 2026-12-15 |
+| F13 | out of scope | the TLS proxy always targets port 4096 (the opencode port) | `worker/src/proxy/core.rs` `OPENCODE_UPSTREAM_PORT` |
 
 ### R04: Validation and cleanup
 - **Boundaries:** after R01–R03.

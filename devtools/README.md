@@ -96,11 +96,8 @@ cargo run -p devtools -- worker curl <vm-id> / --config "$CFG" -- -sS -w '%{http
 
 ## Known limits
 
-Tracked in the findings table of `context/plans/platform-local.md`:
+Open findings are tracked in `context/plans/deploy-and-atlas.md`:
 
 - **VMs you create with `worker apply` are deleted by the control plane's reconciler** when no current deployment file of its own places them there (F3).
 - `worker apply` needs a worker that can create TAPs on its bridge (the NixOS unit has `CAP_NET_ADMIN`); the store paths must be in the worker's store or a substituter it trusts.
-- `worker read` always reports generation 0 (F7).
-- `worker list` never shows `paused` (F8).
 - `worker curl` on a VM with no service on the route port returns 504 after a timeout; an unknown VM returns 404 (F9).
-- A control-plane restart leaves every worker with no VMs (F6).

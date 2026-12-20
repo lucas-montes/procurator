@@ -45,5 +45,5 @@ services (P7 in `../decisions/deployment-pipeline.md`). Code:
 - **Dev:** worker-1 on the host listens on `127.0.0.1:18100`, which its VMs
   can't reach (calls need the ingress on the bridge, e.g. `0.0.0.0:18100`);
   worker-2 in QEMU on `0.0.0.0:18100`, forwarded to `localhost:18102`;
-  domain `apps.local` (`plans/platform-local.md`).
+  domain `apps.local` (`../dev/local-dev.md`).
 - The JWT proxy (`public-proxy.md`) counts the same way for its own traffic.

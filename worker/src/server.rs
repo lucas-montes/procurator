@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use capnp::message::ReaderOptions;
 use capnp_rpc::{RpcSystem, rpc_twoparty_capnp, twoparty};
@@ -17,7 +18,9 @@ use super::{
 pub struct Server<F: Factory> {
     state: Registry<F, Reader>,
     executor: Executor<F>,
-    listen_addr: SocketAddr,
+    /// The configured `worker_id`, which `read` and `listVms` answer.
+    /// Why shared: one per process, cloned into every connection.
+    worker_id: Arc<str>,
     /// Remote address of the connection this bootstrap capability serves.
     peer: Option<SocketAddr>,
 }
@@ -27,7 +30,7 @@ impl<F: Factory> Clone for Server<F> {
         Self {
             state: self.state.clone(),
             executor: self.executor.clone(),
-            listen_addr: self.listen_addr,
+            worker_id: Arc::clone(&self.worker_id),
             peer: self.peer,
         }
     }
@@ -39,11 +42,11 @@ impl<F: Factory> Server<F> {
         &self.executor
     }
 
-    pub fn new(state: Registry<F, Reader>, executor: Executor<F>, listen_addr: SocketAddr) -> Self {
+    pub fn new(state: Registry<F, Reader>, executor: Executor<F>, worker_id: Arc<str>) -> Self {
         Self {
             state,
             executor,
-            listen_addr,
+            worker_id,
             peer: None,
         }
     }
@@ -95,7 +98,7 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
         mut response: commands::worker_capnp::worker::ListVmsResults<F::BackendConfig>,
     ) -> capnp::capability::Promise<(), capnp::Error> {
         let state = self.state.clone();
-        let worker_id = self.listen_addr.to_string();
+        let worker_id = Arc::clone(&self.worker_id);
         let observer = self.executor.observer().clone();
         logged("listVms", self.peer, async move {
             let data = state.get().await;
@@ -206,7 +209,7 @@ impl<F: Factory> commands::worker_capnp::worker::Server<F::BackendConfig> for Se
     ) -> capnp::capability::Promise<(), capnp::Error> {
         debug!("read RPC called");
         let state = self.state.clone();
-        let worker_id = self.listen_addr.to_string();
+        let worker_id = Arc::clone(&self.worker_id);
         logged("read", self.peer, async move {
             let data = state.get().await;
 

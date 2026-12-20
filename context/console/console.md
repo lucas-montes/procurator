@@ -106,7 +106,9 @@ Log convention:
   shows it; no navbar). It mounts the atlas, hands it the stream's `atlas`
   events, and holds the connection state and the login form. The log
   model (`/api/model`, the stream's `state`, `message` and `log` events)
-  is still built server-side but no page reads it.
+  is still built and streamed (heartbeats and other platform calls as
+  `message` events, service lines as `log`), but the browser drops them:
+  the atlas shows no heartbeats or logs yet (`../plans/console-heartbeats-logs.md`).
 - `assets/atlas/`: the atlas page at `/`, ES modules loaded by
   `index.html` (`main.js` mounts into the shell through
   `window.procuratorAtlas`).
@@ -282,6 +284,10 @@ Log convention:
   host after two reloads, stalling the page. Hence the single merged stream.
 
 ## Known gaps / next
+- **Heartbeats and logs not shown:** removed with the log pages (984f279);
+  the data still streams. Plan: `../plans/console-heartbeats-logs.md`.
+- **worker-2 logs:** its `journal_gateway` source (`127.0.0.1:19532`)
+  fails when the QEMU worker is not running.
 - **Inside-VM data:** deferred; to discuss with the worker's VM
   logs (ideas: failed/restarting units, guest service logs, boot health via a
   guest journal-gatewayd).

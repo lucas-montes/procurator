@@ -259,7 +259,7 @@ mod tests {
                 let server = Server::new(
                     reader.clone(),
                     crate::test_support::executor(reader),
-                    "127.0.0.1:0".parse().expect("addr"),
+                    std::sync::Arc::from("w1"),
                 );
 
                 let worker = connect::<capnp::any_pointer::Owned>(addr)

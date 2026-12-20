@@ -1,6 +1,6 @@
 # Decision: control plane and worker are separate; platform config is not project infra
 
-Date: 2026-12-04. Status: accepted (user). Plan: [plans/platform-local.md](../plans/platform-local.md).
+Date: 2026-12-04. Status: accepted (user). Setup: [dev/local-dev.md](../dev/local-dev.md).
 
 - **Separate binaries, separate roles:**
   - What:

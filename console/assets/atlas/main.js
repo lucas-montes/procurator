@@ -10,6 +10,7 @@ import { render as inspect } from "./inspect.js";
 import { run as query } from "./query.js";
 import { CHANGE_AGAINST, LABEL_FIELDS, OVERLAYS, authOf, changeOf, changes, classesOf, costOf, overlay } from "./overlays.js";
 import { BUILT_IN, C4_LEVELS, COLOR_BY, LAYOUTS, SHARES, builtIn, c4Kind, fromSettings, nix, parse as parseView, toSettings } from "./views.js";
+import * as live from "./live.js";
 
 const STORE = "procurator.atlas";
 
@@ -827,6 +828,7 @@ async function fetchAtlas() {
   const response = await fetch("/api/atlas");
   const text = await response.text();
   state.atlas = text ? JSON.parse(text) : null;
+  noteConsole();
   sample();
   renderTop();
   recompute();
@@ -862,9 +864,17 @@ function mount(view) {
   });
 }
 
+// The console card names the connection its reads come from, so its
+// messages map to it.
+function noteConsole() {
+  const card = state.atlas?.nodes.find((n) => n.id === "platform:console");
+  live.setConsoleAddr(card?.facts.find((f) => f.key === "logged as")?.value ?? null);
+}
+
 function delta(data) {
   if (!state.atlas) return;
   applyDelta(state.atlas, JSON.parse(data));
+  noteConsole();
   sample();
   if (!state.root?.isConnected) return;
   const keepFit = state.autoFit;
@@ -885,6 +895,7 @@ function stats() {
     selected: state.selected,
     overlay: overlaySummary(),
     settings: state.settings,
+    live: live.summary(),
   };
 }
 
@@ -962,5 +973,10 @@ window.addEventListener("procurator-me", () => {
   loadViews();
 });
 
-window.procuratorAtlas = { mount, delta, stats, where, hitAt, label, kind };
+// The log model's events, which `app.js` hands over.
+const message = (data) => live.message(data);
+const log = (data) => live.log(data);
+const model = (data) => live.state(data);
+
+window.procuratorAtlas = { mount, delta, message, log, model, stats, where, hitAt, label, kind };
 window.dispatchEvent(new Event("procurator-atlas-ready"));

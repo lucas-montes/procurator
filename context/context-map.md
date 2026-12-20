@@ -16,7 +16,7 @@ Quick navigation for AI sessions working on Procurator.
 - [stack/](stack/) - Stack CLI module layout and behavior
   - [stack/lifecycle.md](stack/lifecycle.md) — Service lifecycle monitoring and restart
   - [stack/healthcheck.md](stack/healthcheck.md) — Healthcheck system (schema + runner)
-- [dev/local-dev.md](dev/local-dev.md) - Running things by hand (stub: the old `dev/` setup was deleted; rewritten by `plans/platform-local.md` T14)
+- [dev/local-dev.md](dev/local-dev.md) - The platform on one machine: control plane, cache, console, worker-1 on the host; worker-2 in QEMU; ports, publish, requests, lessons
 - [decisions/](decisions/README.md) - Durable decisions, indexed in `decisions/README.md`; open design: repohub's own view of running services
 - [plans/](plans/) - Implementation plans and task tracking
 - [research/orchestrators.md](research/orchestrators.md) - How Kubernetes, Nomad, Borg, Omega, Mesos, Sparrow, xDS and others deliver work to nodes and place it; papers. Input to the delivery choice in `decisions/deployment-pipeline.md` P2 (option D taken)
@@ -79,12 +79,12 @@ Quick navigation for AI sessions working on Procurator.
     - `src/model/cluster/plan.rs`: `Applied` (ledger), `Status` (runtime status), `Plan` and its steps;
     - `src/model/cluster/plan/encode.rs`: the only command encoder; `plan/report.rs`: the report decoders.
   - **Tests:** a `tests.rs` beside each module.
-- `nix/` - Procurator's own Nix (examples live in `examples/`); being rebuilt by `plans/platform-local.md`
-  - `flake.nix`: `packages.x86_64-linux` (the crane packages of `nix/packages.nix`; [decisions/nix-crane.md](decisions/nix-crane.md)), `nixosModules.default` (imports `nix/modules` and sets each service's `package` with `mkDefault` to those builds; the modules have no package default and no extra module argument) and the dev shell. No checks or apps yet
+- `nix/` - Procurator's own Nix (examples live in `examples/`)
+  - `flake.nix`: `packages.x86_64-linux` (the crane packages of `nix/packages.nix`; [decisions/nix-crane.md](decisions/nix-crane.md)), `nixosModules.default` (imports `nix/modules` and sets each service's `package` with `mkDefault` to those builds; the modules have no package default and no extra module argument) , `apps.worker` (`nix run .#worker`: worker-2 in QEMU, `nix/dev/qemu-worker.nix`) and the dev shell; no checks
   - `nix/modules/`: `worker/`, `control-plane.nix`, `console.nix`, `cache.nix`. Each is a default config attrset (worker: `worker/config.nix`), the options `enable`/`package`/`settings` (the TOML itself, merged over the defaults), and the systemd unit. Defaults live only there, never in Rust ([decisions/dev-configs.md](decisions/dev-configs.md)). `worker/vmm.nix`: bridge, NAT, `netdev`. `ci.nix` and `repohub/` are on disk, not imported
   - `nix/lib/baseImage.nix` (`lib.<system>.baseImage`, package `base-image`): the base VM image every VM boots (kernel, initrd, cmdline; no disk), from `nix/lib/vm/` `base`, `kernel-modules`, `guest-agent` and `runtime` (in-memory root, `/nix/store` over virtiofs tag `store`, systemd D-Bus on vsock 5000, READY=1 to vsock 5001, hotplug onlining, accounting, boot trims). `nix/lib/service.nix` (`lib.<system>.service`): a deployment file's service entry, with the config file written from `settings`. `nix/lib/deployment.nix` (`lib.<system>.deployment`): the schema 3 file of one scope, with route hosts, the base image's boot files and the revision (`self.rev`, `self.dirtyRev` or `unknown`) filled in; its closure holds every path a worker needs. `nix/lib/vm/` `volumes`, `resources`, `dns-filter`: unused modules left from the deleted `mkVm`
 - `examples/` - self-contained example projects, each shaped like a user repo (its own `flake.nix`):
-  - `python-server/` - stdlib HTTP server (`/`, `/health`) with pytest; `service.nix` runs it as a NixOS service. Being rebuilt as the deploy example in `plans/platform-local.md` T13
+  - `python-server/` - stdlib HTTP server (`/`, `/health`) with pytest; `service.nix` runs it as a NixOS service. The deploy example (`plans/deploy-and-atlas.md` R01)
   - `opencode/` - opencode VM for the worker and its proxy
   - `multi-repo/` - backend and frontend flakes (draft)
 - `src/` (root `procurator` crate) - the monolith: `main.rs` starts `ci_service::runtime`, repohub, the cache and optionally the control plane (`control_plane::start`) in one process; `config.rs` names their config files; `deploy.rs` (`ControlPlaneDeploy`: CI deploys published in process, with ingress routes; `Deploys`: in process or HTTP); `delivery.rs` (repohub's in-process CI and cache adapters)
@@ -121,13 +121,6 @@ Embeddable artifact cache in a hexagonal layout: named public/private caches, to
 - `cache/src/adapters/` - `http/` (axum router: Nix routes under `/<cache>/`, token API under `/_api/v1/tokens`, GC roots under `/_api/v1/caches/<cache>/roots`), `fs.rs` (disk blobs), `sqlite.rs` (index; `roots` table), `memory.rs` (in-memory blobs and index), `system.rs` (clock, randomness)
 - `cache/src/config.rs`, `cache/src/main.rs` - TOML config and the composition root
 - `cache/tests/` - `http.rs` (in-process router tests), `nix_e2e.rs` (real `nix copy`, `--ignored`)
-- **Plan:** `plans/platform-local.md` (the user, 2026-12-04): rebuild the platform's Nix. Control plane, cache and console on the host (`~/.dotfiles/services/procurator.nix`), worker-1 on the host (NixOS unit `procurator-worker`), worker-2 in QEMU with its own store (`nix run .#worker`); then deploy `examples/python-server` through the control plane with `pcr-test cp` and test workers directly with `pcr-test worker` (`devtools/`). Tool reference: [devtools/README.md](../devtools/README.md). No end-to-end scenario is kept there yet (see the plan). Decision: `decisions/cp-worker-separate.md`.
-  - **The CI deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), now schema 3 built by `lib.<system>.deployment`, published by store path. CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
+- **The CI deploys** a `procuratorDeployment` output (`decisions/ci-deploy-push-scope.md`), now schema 3 built by `lib.<system>.deployment`, published by store path. CI VM isolation (`specs/ci-isolation.md`) is still waiting on approval.
+- **Active plan:** `plans/console-heartbeats-logs.md` (the user, 2026-12-20): heartbeats and logs in the atlas from the data the console already streams (no new collection, no old pages); Platform/Apps layer groups; decisions D1–D4 taken, T01 done.
 - **Active plan:** `plans/deploy-and-atlas.md` (the user, 2026-12-15/16): deployment pipeline (schema 3) and console atlas, both built; what remains is the end-to-end run on a cluster built from this tree (the python-server example, then every check that needs a VM).
-- **Pending plan:** `plans/rust-log-env-var.md` (T01 done, T02 pending)
-- **Completed plan:** `plans/healthcheck.md` (T01–T05 done)
-- **Completed plan:** `plans/orchestrator-lifecycle.md` (T01–T04 done)
-- **Completed plan:** `plans/source-file-watch.md` (T01–T05 done)
-- **Completed plan:** `plans/hot-reload-watch-mode.md` (T01–T06 done)
-- **Completed plan:** `plans/stack-refactor-implementation.md` (T01–T06 done, committed as 2d95d21)
-- **Completed plan:** `plans/stack-lifecycle-improvement.md` (T01–T08 done, committed as 67e600c)

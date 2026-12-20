@@ -113,4 +113,4 @@ The cache's example config is [`cache/example.toml`](cache/example.toml); run it
 | Monolith | Runs CI, repohub and cache from one config; end-to-end boot not yet verified |
 | System model | Spec only ([`context/specs/system-model.md`](context/specs/system-model.md)); no Nix library yet |
 | CLI | Partial: vcs, stack, `init`; agent commands are stubs |
-| Manual test CLI (`pcr-test`) | Planned: [`context/plans/platform-local.md`](context/plans/platform-local.md) |
+| Manual test CLI (`pcr-test`) | Working: `worker` and `cp` subcommands ([`devtools/README.md`](devtools/README.md)) |

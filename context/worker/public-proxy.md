@@ -54,6 +54,6 @@ The proxy now uses **subdomain-based routing** (`https://<vm_id>.<base_domain>/<
 - `worker/src/proxy/mod.rs` — re-exports
 
 ### Dev tooling
-- The dev apps (`dev-worker-host`, `worker-curl`, `worker-token`) were deleted 2026-12-04. Their replacements: `nix run .#worker-1` (it generates the dev TLS cert) and `pcr-test worker curl <vm-id> <path>` (it mints the JWT), from `plans/platform-local.md` T06 and T11.
+- The dev apps (`dev-worker-host`, `worker-curl`, `worker-token`) were deleted 2026-12-04. Their replacements: the `procurator-worker` unit (its `preStart` in the dotfiles generates the dev TLS cert) and `pcr-test worker curl <vm-id> <path>` (it mints the JWT).
 - Dev cert uses CN `*.worker.local` with SAN `DNS:*.worker.local, DNS:worker.local`.
 - Dev config sets `base_domain = "worker.local"`.

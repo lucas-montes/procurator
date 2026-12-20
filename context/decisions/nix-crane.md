@@ -1,6 +1,6 @@
 # Decision: the Rust crates are built with crane
 
-Date: 2026-12-02, updated 2026-12-05 (lean root flake, `plans/platform-local.md` T03). Status: done (user: "change the builders to crane or some other nixpackage that reuse older builds to speed up").
+Date: 2026-12-02, updated 2026-12-05 (lean root flake). Status: done (user: "change the builders to crane or some other nixpackage that reuse older builds to speed up").
 
 - **What:**
   - `nix/packages.nix` builds every crate with crane (`github:ipetkov/crane`, unpinned); `flake.nix` calls it per system (`packagesFor`).

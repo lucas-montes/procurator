@@ -1,7 +1,6 @@
 # Procurator's Nix
 
-Being rebuilt by [`context/plans/platform-local.md`](../context/plans/platform-local.md);
-its last task (T14) rewrites this file for the finished setup.
+How the platform runs on one machine: [`context/dev/local-dev.md`](../context/dev/local-dev.md).
 
 ## Root flake outputs
 

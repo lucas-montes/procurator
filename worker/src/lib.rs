@@ -107,7 +107,11 @@ async fn run<F>(
     let collector = executor.clone();
     let prober = executor.clone();
     let ingress_reach = executor.reach().clone();
-    let server = Server::new(reader_registry.clone(), executor, rpc_listen_addr);
+    let server = Server::new(
+        reader_registry.clone(),
+        executor,
+        std::sync::Arc::from(heartbeat_config.worker_id()),
+    );
     let supervisor = Supervisor::new(writer_registry, rx);
 
     let supervisor_task = task::spawn(supervisor.run(health_tick_millis));

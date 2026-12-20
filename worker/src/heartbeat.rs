@@ -661,7 +661,7 @@ mod tests {
         let server = crate::server::Server::new(
             reader.clone(),
             crate::test_support::executor(reader.clone()),
-            "127.0.0.1:0".parse().expect("addr"),
+            std::sync::Arc::from("w1"),
         );
         let outcome = tokio::time::timeout(
             Duration::from_millis(200),

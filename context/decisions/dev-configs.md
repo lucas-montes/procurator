@@ -18,4 +18,4 @@ Date: 2026-11-29. Status: accepted (user).
 
 - **What:** every binary takes its config path explicitly (the monolith: `--config <path>`; the control plane, worker and console: the first argument). No binary has a built-in default path or a debug-only fallback.
 - **Why:** the user rejected a debug-only `const DEV_CONFIG` fallback in `src/main.rs` ("no const in the code"). Running locally means passing the path.
-- **How to apply:** local configs come from Nix (the NixOS modules, or the dev launchers in `plans/platform-local.md`), never from a default in a binary. The hand-written `dev/` directory was deleted on 2026-12-04.
+- **How to apply:** local configs come from Nix (the NixOS modules, or the dev launchers in `nix/dev/`), never from a default in a binary. The hand-written `dev/` directory was deleted on 2026-12-04.
