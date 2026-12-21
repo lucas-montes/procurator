@@ -3,6 +3,8 @@
 
 use std::{io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, process::Command};
 
+use deployment::Model;
+
 use commands::{
     ch_capnp::vm_config,
     common_capnp::{self, result},
@@ -10,7 +12,11 @@ use commands::{
     master_capnp::{self, master},
 };
 
-use crate::{error::Error, output::Table, rpc};
+use crate::{
+    error::Error,
+    output::{Cell, Report, Table},
+    rpc,
+};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum CpCommand {
@@ -206,85 +212,111 @@ pub async fn run(
 async fn status(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.get_cluster_status_request().send().promise.await?;
     let status = response.get()?.get_status()?;
-    println!("convergence={}%", status.get_convergence_percent());
-    let mut deployments = Table::new(&[
-        "project",
-        "environment",
-        "generation",
-        "revision",
-        "vms",
-        "path",
-    ]);
+    let mut report = Report::new();
+    report.field(
+        "convergence_percent",
+        Cell::Percent(status.get_convergence_percent()),
+    );
+    let mut deployments = Table::titled(
+        "deployments",
+        &[
+            "project",
+            "environment",
+            "generation",
+            "revision",
+            "vms",
+            "path",
+        ],
+    );
     for deployment in status.get_deployments()? {
         deployments.row(vec![
-            rpc::text(deployment.get_project()?)?,
-            rpc::text(deployment.get_environment()?)?,
-            deployment.get_generation().to_string(),
-            rpc::text(deployment.get_revision()?)?,
-            deployment.get_vms().to_string(),
-            rpc::text(deployment.get_store_path()?)?,
+            Cell::from(rpc::str(deployment.get_project()?)?),
+            Cell::from(rpc::str(deployment.get_environment()?)?),
+            Cell::Count(deployment.get_generation()),
+            Cell::Revision(rpc::str(deployment.get_revision()?)?),
+            Cell::Count(deployment.get_vms().into()),
+            Cell::from(rpc::str(deployment.get_store_path()?)?),
         ]);
     }
-    deployments.print(json)?;
-    let mut workers = Table::new(&[
-        "id",
-        "healthy",
-        "running_vms",
-        "up_to_date",
-        "cpus",
-        "cpu_busy",
-        "load1",
-        "mem_available",
-        "disk_used",
-        "disk_total",
-        "uptime_s",
-    ]);
+    report.table(deployments);
+    let mut workers = Table::titled(
+        "workers",
+        &[
+            "id",
+            "healthy",
+            "up_to_date",
+            "running_vms",
+            "cpus",
+            "cpu_busy",
+            "load1",
+            "mem_available_bytes",
+            "disk_used_bytes",
+            "disk_total_bytes",
+            "uptime_s",
+        ],
+    );
     for worker in status.get_workers()? {
         let host = worker.get_metrics()?;
         workers.row(vec![
-            rpc::text(worker.get_id()?)?,
-            worker.get_healthy().to_string(),
-            worker.get_running_vms().to_string(),
-            worker.get_up_to_date().to_string(),
-            host.get_cpus().to_string(),
-            format!("{:.2}", host.get_cpu_busy()),
-            format!("{:.2}", host.get_load1()),
-            host.get_mem_available().to_string(),
-            host.get_disk_usage().to_string(),
-            host.get_disk_total().to_string(),
-            host.get_uptime().to_string(),
+            Cell::from(rpc::str(worker.get_id()?)?),
+            Cell::good_if(worker.get_healthy()),
+            Cell::good_if(worker.get_up_to_date()),
+            Cell::Count(worker.get_running_vms().into()),
+            Cell::Count(host.get_cpus().into()),
+            Cell::Share(host.get_cpu_busy()),
+            Cell::Decimal(host.get_load1()),
+            Cell::Bytes(host.get_mem_available()),
+            Cell::bytes_or_missing(host.get_disk_usage()),
+            Cell::bytes_or_missing(host.get_disk_total()),
+            Cell::Seconds(host.get_uptime()),
         ]);
     }
-    workers.print(json)?;
-    let mut vms = Table::new(&[
-        "id", "worker", "status", "ip", "uptime_s", "cpu_ms", "rss", "drifted",
-    ]);
+    report.table(workers);
+    let mut vms = Table::titled(
+        "vms",
+        &[
+            "id",
+            "worker",
+            "status",
+            "ip",
+            "uptime_s",
+            "cpu_ms",
+            "rss_bytes",
+            "drifted",
+        ],
+    );
     for vm in status.get_vms()? {
         let metrics = vm.get_metrics()?;
+        let state = rpc::str(vm.get_status()?)?;
         vms.row(vec![
-            rpc::text(vm.get_id()?)?,
-            rpc::text(vm.get_worker_id()?)?,
-            rpc::text(vm.get_status()?)?,
-            rpc::text(vm.get_ip()?)?,
-            vm.get_uptime().to_string(),
-            metrics.get_cpu_ms().to_string(),
-            metrics.get_memory_usage().to_string(),
-            vm.get_drifted().to_string(),
+            Cell::from(rpc::str(vm.get_id()?)?),
+            Cell::from(rpc::str(vm.get_worker_id()?)?),
+            Cell::State(state.into(), crate::measured::vm_tone(state)),
+            Cell::from(rpc::str(vm.get_ip()?)?),
+            Cell::Seconds(vm.get_uptime()),
+            Cell::Millis(metrics.get_cpu_ms()),
+            Cell::Bytes(metrics.get_memory_usage()),
+            Cell::bad_if(vm.get_drifted()),
         ]);
     }
-    vms.print(json)?;
-    crate::measured::print(status.get_vms()?, json)
+    report.table(vms);
+    crate::measured::add(&mut report, status.get_vms()?)?;
+    report.print(json)
 }
 
 async fn publish(client: master::Client<vm_config::Owned>, args: PublishArgs) -> Result<(), Error> {
     // The control plane realises the file from the cache, and workers
     // substitute what it names from there, so its closure goes there first.
-    let path = store_path(&args.path)?;
+    let path = checked_store_path(&args.path)?;
     let status = Command::new("nix")
         .args(["copy", "--to", &args.cache, "--option", "netrc-file"])
         .arg(&args.netrc)
         .arg(&path)
-        .status()?;
+        .status()
+        .map_err(|source| Error::Spawn {
+            program: "nix",
+            source,
+        })?;
     if !status.success() {
         return Err(Error::Input(format!("nix copy to {} failed", args.cache)));
     }
@@ -364,7 +396,11 @@ fn cache_token(args: &CacheTokenArgs) -> Result<(), Error> {
             "-d",
             &body.to_string(),
         ])
-        .output()?;
+        .output()
+        .map_err(|source| Error::Spawn {
+            program: "curl",
+            source,
+        })?;
     if !output.status.success() {
         return Err(Error::Curl(format!(
             "POST {url}: {}",
@@ -451,7 +487,11 @@ fn store_path(arg: &str) -> Result<String, Error> {
     }
     let output = Command::new("nix")
         .args(["build", "--no-link", "--print-out-paths", arg])
-        .output()?;
+        .output()
+        .map_err(|source| Error::Spawn {
+            program: "nix",
+            source,
+        })?;
     if !output.status.success() {
         return Err(Error::Input(format!(
             "nix build {arg}: {}",
@@ -465,8 +505,20 @@ fn store_path(arg: &str) -> Result<String, Error> {
         .ok_or_else(|| Error::Input(format!("nix build {arg} printed no path")))
 }
 
+/// The store path of `arg`, once this tool has read it as a deployment file:
+/// a refused file says why here, whatever control plane runs, and before
+/// anything is copied.
+fn checked_store_path(arg: &str) -> Result<String, Error> {
+    let path = store_path(arg)?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|err| Error::Input(format!("cannot read {path} (built from {arg}): {err}")))?;
+    match Model::parse(&text) {
+        Ok(_) => Ok(path),
+        Err(source) => Err(Error::Refused { path, source }),
+    }
+}
 async fn plan(client: master::Client<vm_config::Owned>, path: &str) -> Result<(), Error> {
-    let path = store_path(path)?;
+    let path = checked_store_path(path)?;
     let mut request = client.get_plan_request();
     request.get().set_store_path(&path);
     let response = request.send().promise.await?;
@@ -581,7 +633,7 @@ async fn label(
 async fn directory(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.get_directory_request().send().promise.await?;
     let directory = response.get()?.get_directory()?;
-    let mut users = Table::new(&["user", "name", "contacts"]);
+    let mut users = Table::titled("users", &["user", "name", "contacts"]);
     for user in directory.get_users()? {
         let mut contacts = Vec::new();
         for contact in user.get_contacts()? {
@@ -597,18 +649,22 @@ async fn directory(client: master::Client<vm_config::Owned>, json: bool) -> Resu
             contacts.join(" "),
         ]);
     }
-    users.print(json)?;
-    let mut groups = Table::new(&[
-        "group",
-        "name",
-        "members",
+    let mut report = Report::new();
+    report.table(users);
+    let mut groups = Table::titled(
         "groups",
-        "everyone",
-        "on_call",
-        "rotation",
-        "on_call_now",
-        "runbooks",
-    ]);
+        &[
+            "group",
+            "name",
+            "members",
+            "groups",
+            "everyone",
+            "on_call",
+            "rotation",
+            "on_call_now",
+            "runbooks",
+        ],
+    );
     for group in directory.get_groups()? {
         let rotation = match group.get_shift_hours() {
             0 => String::from("-"),
@@ -634,7 +690,8 @@ async fn directory(client: master::Client<vm_config::Owned>, json: bool) -> Resu
             runbooks.join(", "),
         ]);
     }
-    groups.print(json)
+    report.table(groups);
+    report.print(json)
 }
 
 /// A text list as one comma-separated cell.
@@ -649,29 +706,35 @@ fn joined(list: capnp::text_list::Reader<'_>) -> Result<String, Error> {
 async fn topology(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.get_topology_request().send().promise.await?;
     let topology = response.get()?.get_topology()?;
-    let mut vms = Table::new(&[
-        "scope",
-        "generation",
-        "vm",
-        "worker",
-        "cpus",
-        "memory_mib",
-        "state",
-        "ip",
-        "tap",
-        "mac",
-        "bridge",
-    ]);
-    let mut services = Table::new(&[
-        "vm",
-        "service",
-        "reload",
-        "ports",
-        "routes",
-        "health",
-        "metrics",
-        "health_state",
-    ]);
+    let mut vms = Table::titled(
+        "vms",
+        &[
+            "scope",
+            "generation",
+            "vm",
+            "worker",
+            "cpus",
+            "memory_mib",
+            "state",
+            "ip",
+            "tap",
+            "mac",
+            "bridge",
+        ],
+    );
+    let mut services = Table::titled(
+        "services",
+        &[
+            "vm",
+            "service",
+            "reload",
+            "ports",
+            "routes",
+            "health",
+            "metrics",
+            "health_state",
+        ],
+    );
     for scope in topology.get_scopes()? {
         let name = format!(
             "{}/{}",
@@ -724,27 +787,32 @@ async fn topology(client: master::Client<vm_config::Owned>, json: bool) -> Resul
             }
         }
     }
-    vms.print(json)?;
-    services.print(json)?;
-    machines_and_drift(topology, json)
+    let mut report = Report::new();
+    report.table(vms);
+    report.table(services);
+    machines_and_drift(&mut report, topology)?;
+    report.print(json)
 }
 
-/// The topology's machines and drift tables.
-fn machines_and_drift(
-    topology: master_capnp::topology::Reader<'_>,
-    json: bool,
+/// Adds the topology's machines and drift tables to `report`.
+fn machines_and_drift<'a>(
+    report: &mut Report<'a>,
+    topology: master_capnp::topology::Reader<'a>,
 ) -> Result<(), Error> {
-    let mut machines = Table::new(&[
-        "machine",
-        "state",
-        "cpus",
-        "memory_mib",
-        "ceiling",
-        "bridge",
-        "gateway",
-        "pool",
-        "vms",
-    ]);
+    let mut machines = Table::titled(
+        "machines",
+        &[
+            "machine",
+            "state",
+            "cpus",
+            "memory_mib",
+            "ceiling",
+            "bridge",
+            "gateway",
+            "pool",
+            "vms",
+        ],
+    );
     for machine in topology.get_machines()? {
         let (capacity, ceiling, subnet) = (
             machine.get_capacity()?,
@@ -768,8 +836,8 @@ fn machines_and_drift(
             joined(machine.get_vms()?)?,
         ]);
     }
-    machines.print(json)?;
-    let mut drift = Table::new(&["worker", "vm", "kind"]);
+    report.table(machines);
+    let mut drift = Table::titled("drift", &["worker", "vm", "kind"]);
     for entry in topology.get_drift()? {
         drift.row(vec![
             rpc::text(entry.get_worker()?)?,
@@ -777,7 +845,8 @@ fn machines_and_drift(
             rpc::text(entry.get_kind()?)?,
         ]);
     }
-    drift.print(json)
+    report.table(drift);
+    Ok(())
 }
 
 /// `port path`, or empty when the service declares none.
@@ -1001,13 +1070,19 @@ async fn hardware(client: master::Client<vm_config::Owned>, json: bool) -> Resul
     let topology = response.get()?.get_topology()?;
     let status = client.get_cluster_status_request().send().promise.await?;
     let status = status.get()?.get_status()?;
-    let mut hosts = Table::new(&[
-        "machine", "cpu", "cores", "threads", "bios", "power", "watts",
-    ]);
-    let mut nics = Table::new(&[
-        "machine", "nic", "mac", "driver", "firmware", "mbps", "state", "neighbor", "port",
-    ]);
-    let mut disks = Table::new(&["machine", "disk", "model", "bytes", "smart"]);
+    let mut hosts = Table::titled(
+        "hosts",
+        &[
+            "machine", "cpu", "cores", "threads", "bios", "power", "watts",
+        ],
+    );
+    let mut nics = Table::titled(
+        "nics",
+        &[
+            "machine", "nic", "mac", "driver", "firmware", "mbps", "state", "neighbor", "port",
+        ],
+    );
+    let mut disks = Table::titled("disks", &["machine", "disk", "model", "bytes", "smart"]);
     for machine in topology.get_machines()? {
         let id = rpc::text(machine.get_id()?)?;
         let hardware = machine.get_hardware()?;
@@ -1055,36 +1130,44 @@ async fn hardware(client: master::Client<vm_config::Owned>, json: bool) -> Resul
             ]);
         }
     }
-    hosts.print(json)?;
-    nics.print(json)?;
-    disks.print(json)
+    let mut report = Report::new();
+    report.table(hosts);
+    report.table(nics);
+    report.table(disks);
+    report.print(json)
 }
 
 async fn devices(client: master::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.get_topology_request().send().promise.await?;
     let topology = response.get()?.get_topology()?;
-    let mut devices = Table::new(&[
-        "device",
-        "address",
-        "state",
-        "sys_name",
-        "descr",
-        "polled_at",
-        "error",
-    ]);
-    let mut ports = Table::new(&[
-        "device",
-        "index",
-        "port",
-        "status",
-        "mbps",
-        "in_octets",
-        "out_octets",
-        "in_errors",
-        "out_errors",
-        "neighbor",
-        "neighbor_port",
-    ]);
+    let mut devices = Table::titled(
+        "devices",
+        &[
+            "device",
+            "address",
+            "state",
+            "sys_name",
+            "descr",
+            "polled_at",
+            "error",
+        ],
+    );
+    let mut ports = Table::titled(
+        "ports",
+        &[
+            "device",
+            "index",
+            "port",
+            "status",
+            "mbps",
+            "in_octets",
+            "out_octets",
+            "in_errors",
+            "out_errors",
+            "neighbor",
+            "neighbor_port",
+        ],
+    );
     for device in topology.get_devices()? {
         let name = rpc::text(device.get_name()?)?;
         devices.row(vec![
@@ -1102,8 +1185,10 @@ async fn devices(client: master::Client<vm_config::Owned>, json: bool) -> Result
             ports.row(row);
         }
     }
-    devices.print(json)?;
-    ports.print(json)
+    let mut report = Report::new();
+    report.table(devices);
+    report.table(ports);
+    report.print(json)
 }
 
 /// A port's columns after its device and index.

@@ -12,7 +12,11 @@ use commands::{
 use deployment::{Applied, Ceiling, Cluster, Effect, Model, Status, Worker};
 use serde::{Deserialize, Serialize};
 
-use crate::{error::Error, output::Table, rpc};
+use crate::{
+    error::Error,
+    output::{Cell, Report, Table},
+    rpc,
+};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum WorkerCommand {
@@ -144,9 +148,12 @@ async fn read(client: worker::Client<vm_config::Owned>, json: bool) -> Result<()
 async fn list(client: worker::Client<vm_config::Owned>, json: bool) -> Result<(), Error> {
     let response = client.list_vms_request().send().promise.await?;
     let vms = response.get()?.get_vms()?;
-    let mut table = Table::new(&[
-        "id", "worker", "status", "ip", "uptime_s", "drifted", "health", "requests",
-    ]);
+    let mut table = Table::titled(
+        "vms",
+        &[
+            "id", "worker", "status", "ip", "uptime_s", "drifted", "health", "requests",
+        ],
+    );
     for vm in vms {
         let health: Vec<String> = vm
             .get_health()?
@@ -164,26 +171,32 @@ async fn list(client: worker::Client<vm_config::Owned>, json: bool) -> Result<()
             .iter()
             .map(commands::common_capnp::endpoint_stats::Reader::get_requests)
             .sum();
+        let status = rpc::str(vm.get_status()?)?;
         table.row(vec![
-            rpc::text(vm.get_id()?)?,
-            rpc::text(vm.get_worker_id()?)?,
-            rpc::text(vm.get_status()?)?,
-            rpc::text(vm.get_ip()?)?,
-            vm.get_uptime().to_string(),
-            vm.get_drifted().to_string(),
-            health.join(", "),
-            requests.to_string(),
+            Cell::from(rpc::str(vm.get_id()?)?),
+            Cell::from(rpc::str(vm.get_worker_id()?)?),
+            Cell::State(status.into(), crate::measured::vm_tone(status)),
+            Cell::from(rpc::str(vm.get_ip()?)?),
+            Cell::Seconds(vm.get_uptime()),
+            Cell::bad_if(vm.get_drifted()),
+            Cell::from(health.join(", ")),
+            Cell::Count(requests),
         ]);
     }
-    table.print(json)?;
-    crate::measured::print(vms, json)
+    let mut report = Report::new();
+    report.table(table);
+    crate::measured::add(&mut report, vms)?;
+    report.print(json)
 }
 
 /// Sends this worker each `createVm` the deployment file plans for it.
 async fn apply(client: &worker::Client<vm_config::Owned>, args: &ApplyArgs) -> Result<(), Error> {
     let input = |what: String| Error::Input(format!("{}: {what}", args.file.display()));
     let text = std::fs::read_to_string(&args.file).map_err(|err| input(err.to_string()))?;
-    let models = [Model::parse(&text).map_err(|err| input(err.to_string()))?];
+    let models = [Model::parse(&text).map_err(|source| Error::Refused {
+        path: args.file.display().to_string(),
+        source,
+    })?];
     let workers = [Worker::new(&args.worker, Ceiling::new(0, 0))];
     let cluster = Cluster::new(&models, &workers).map_err(|err| input(err.to_string()))?;
     if let Some(held) = cluster.held().first() {
@@ -329,7 +342,11 @@ fn curl(args: &CurlArgs) -> Result<(), Error> {
         .args(["-H", &format!("Authorization: Bearer {token}")])
         .args(&args.extra)
         .arg(&url)
-        .status()?;
+        .status()
+        .map_err(|source| Error::Spawn {
+            program: "curl",
+            source,
+        })?;
     if status.success() {
         Ok(())
     } else {

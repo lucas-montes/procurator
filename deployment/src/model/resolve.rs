@@ -2,8 +2,10 @@
 //! borrowed from the input), every rule of the spec, then the graph.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt;
+use std::hash::Hash;
 
 use serde::Deserialize;
 
@@ -41,15 +43,21 @@ impl<'a> Model<'a> {
     /// # Errors
     /// When `json` isn't a schema 3 file, or breaks one of the spec's rules.
     pub fn parse(json: &'a str) -> Result<Self, ParseError> {
-        let VersionSource { version } = serde_json::from_str(json).map_err(ParseError::Json)?;
+        let shape = |error: serde_json::Error| {
+            let near = Near::around(json, &error);
+            ParseError::Json(error, near)
+        };
+        let VersionSource { version } = serde_json::from_str(json).map_err(shape)?;
         if version != VERSION {
             // Why: before the strict parse, so an old file says "version",
             // not "unknown field".
             return Err(ParseError::Version(version));
         }
-        let file: FileSource<'a> = serde_json::from_str(json).map_err(ParseError::Json)?;
-        file.check().map_err(ParseError::Invalid)?;
-        file.into_model().map_err(ParseError::Invalid)
+        let file: FileSource<'a> = serde_json::from_str(json).map_err(shape)?;
+        let refuse =
+            |invalid: Invalid| ParseError::Invalid(invalid, Box::new(Found::read(json, &invalid)));
+        file.check().map_err(refuse)?;
+        file.into_model().map_err(refuse)
     }
 }
 
@@ -57,22 +65,26 @@ impl<'a> Model<'a> {
 #[derive(Debug)]
 pub enum ParseError {
     /// Not JSON, or not the schema's shape (unknown or missing fields, wrong types).
-    Json(serde_json::Error),
+    Json(serde_json::Error, Near),
     /// A version other than 3.
     Version(u64),
-    /// The shape is right, but a value breaks a rule.
-    Invalid(Invalid),
+    /// The shape is right, but a value breaks a rule; with what the file
+    /// holds there, for the message.
+    Invalid(Invalid, Box<Found>),
 }
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Json(e) => write!(f, "deployment file: {e}"),
+            Self::Json(e, near) => write!(f, "deployment file: {e}{near}"),
             Self::Version(v) => write!(
                 f,
                 "deployment file: version {v} is not supported; only {VERSION} is"
             ),
-            Self::Invalid(e) => write!(f, "deployment file: {e}"),
+            Self::Invalid(invalid, found) => {
+                f.write_str("deployment file: ")?;
+                invalid.describe(f, Some(found))
+            }
         }
     }
 }
@@ -80,12 +92,62 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Json(e) => Some(e),
-            Self::Version(_) | Self::Invalid(_) => None,
+            Self::Json(e, _) => Some(e),
+            Self::Version(_) | Self::Invalid(..) => None,
         }
     }
 }
 
+/// The file's text around where the JSON parser stopped, for files written
+/// on one line, where a line and column alone do not help.
+#[derive(Debug)]
+pub struct Near {
+    text: Option<String>,
+}
+
+impl Near {
+    /// Bytes shown before and after the position.
+    const BEFORE: usize = 60;
+    const AFTER: usize = 30;
+
+    fn around(json: &str, error: &serde_json::Error) -> Self {
+        // `line` and `column` count from 1; 0 means no position.
+        let text = json
+            .lines()
+            .nth(error.line().saturating_sub(1))
+            .filter(|_| error.line() > 0)
+            .map(|line| {
+                let at = floor(line, error.column().min(line.len()));
+                let start = floor(line, at.saturating_sub(Self::BEFORE));
+                let end = floor(line, (at + Self::AFTER).min(line.len()));
+                format!(
+                    "{}{}⟨here⟩{}{}",
+                    if start > 0 { "…" } else { "" },
+                    &line[start..at],
+                    &line[at..end],
+                    if end < line.len() { "…" } else { "" },
+                )
+            });
+        Self { text }
+    }
+}
+
+/// The last char boundary of `text` at or before `at`.
+fn floor(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
+impl fmt::Display for Near {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.text {
+            Some(text) => write!(f, "\nnear: {text}"),
+            None => Ok(()),
+        }
+    }
+}
 /// A broken rule and where: `vms[0].services[1].routes[0].host: …`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Invalid {
@@ -93,9 +155,100 @@ pub struct Invalid {
     rule: Rule,
 }
 
+impl Invalid {
+    /// `path (VM "id") is value: rule`, the VM and value when `found` has
+    /// them; a repeat names where the value first was and where it must be
+    /// unique.
+    fn describe(&self, f: &mut fmt::Formatter<'_>, found: Option<&Found>) -> fmt::Result {
+        let vm_of = |path: &Path| found.and_then(|found| found.vm(path));
+        write!(f, "{}", self.path)?;
+        if !self.path.is_vm_id()
+            && let Some(id) = vm_of(&self.path)
+        {
+            write!(f, " (VM \"{id}\")")?;
+        }
+        if let Some(value) = found.and_then(|found| found.value.as_deref()) {
+            write!(f, " is {value}")?;
+        }
+        let Rule::Repeated { first, within } = self.rule else {
+            return write!(f, ": {}", self.rule);
+        };
+        write!(f, ": already used at {first}")?;
+        if first.vm() != self.path.vm()
+            && !first.is_vm_id()
+            && let Some(id) = vm_of(&first)
+        {
+            write!(f, " (VM \"{id}\")")?;
+        }
+        let scope = self.path.prefix(usize::from(within));
+        if scope.len == 0 {
+            f.write_str("; it must be unique in the file")
+        } else {
+            write!(f, "; it must be unique in {scope}")
+        }
+    }
+}
+
 impl fmt::Display for Invalid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.path, self.rule)
+        self.describe(f, None)
+    }
+}
+
+/// What the file holds where a rule failed, read back from its JSON only
+/// then: the value at the path, and the ids of the VMs the message names.
+#[derive(Debug)]
+pub struct Found {
+    value: Option<String>,
+    vms: Vec<(u16, String)>,
+}
+
+impl Found {
+    /// Longest value shown, in characters.
+    const MAX_VALUE: usize = 80;
+
+    fn read(json: &str, invalid: &Invalid) -> Self {
+        let Ok(root) = serde_json::from_str::<serde_json::Value>(json) else {
+            return Self {
+                value: None,
+                vms: Vec::new(),
+            };
+        };
+        let value = invalid.path.lookup(&root).and_then(|value| match value {
+            serde_json::Value::String(text) if text.chars().count() > Self::MAX_VALUE => {
+                let cut: String = text.chars().take(Self::MAX_VALUE).collect();
+                Some(format!("\"{cut}…\""))
+            }
+            serde_json::Value::String(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::Bool(_) => Some(value.to_string()),
+            _ => None,
+        });
+        let mut indices = vec![invalid.path.vm()];
+        if let Rule::Repeated { first, .. } = invalid.rule {
+            indices.push(first.vm());
+        }
+        let vms = indices
+            .into_iter()
+            .flatten()
+            .filter_map(|index| {
+                let id = root
+                    .get("vms")?
+                    .get(usize::from(index))?
+                    .get("id")?
+                    .as_str()?;
+                Some((index, String::from(id)))
+            })
+            .collect();
+        Self { value, vms }
+    }
+
+    fn vm(&self, path: &Path) -> Option<&str> {
+        let index = path.vm()?;
+        self.vms
+            .iter()
+            .find(|(at, _)| *at == index)
+            .map(|(_, id)| id.as_str())
     }
 }
 
@@ -105,12 +258,28 @@ pub enum Rule {
     Version,
     Name,
     Id,
-    Length { min: usize, max: usize },
-    Count { min: usize, max: usize },
-    FileServices { max: usize },
-    Range { min: u64, max: u64 },
+    Length {
+        min: usize,
+        max: usize,
+    },
+    Count {
+        min: usize,
+        max: usize,
+    },
+    FileServices {
+        max: usize,
+    },
+    Range {
+        min: u64,
+        max: u64,
+    },
     Empty,
-    Repeated,
+    /// The value is already at `first`; it must be unique within the
+    /// first `within` segments of the path (0: the file).
+    Repeated {
+        first: Path,
+        within: u8,
+    },
     StorePath,
     AbsolutePath,
     Serial,
@@ -143,7 +312,7 @@ impl fmt::Display for Rule {
             }
             Self::Range { min, max } => write!(f, "must be {min} to {max}"),
             Self::Empty => f.write_str("must not be empty"),
-            Self::Repeated => f.write_str("is repeated"),
+            Self::Repeated { first, .. } => write!(f, "already used at {first}"),
             Self::StorePath => f.write_str("must be a store path (/nix/store/…)"),
             Self::AbsolutePath => f.write_str("must be an absolute path"),
             Self::Serial => write!(f, "must be 1 to {MAX_SERIAL} of A-Z a-z 0-9 _ -"),
@@ -167,12 +336,12 @@ pub struct Path {
     len: usize,
 }
 
-/// One step of a [`Path`]. Why 8 bytes: errors stay small enough to return
+/// One step of a [`Path`]. Why 4 bytes: errors stay small enough to return
 /// by value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Segment {
     Key(Field),
-    Index(u32),
+    Index(u16),
 }
 
 /// The file's field names, as JSON spells them.
@@ -277,8 +446,56 @@ impl Path {
 
     fn index(self, index: usize) -> Self {
         // Why saturate: list lengths are checked before their entries, so
-        // a real index never comes near u32::MAX.
-        self.push(Segment::Index(u32::try_from(index).unwrap_or(u32::MAX)))
+        // a real index never comes near u16::MAX.
+        self.push(Segment::Index(u16::try_from(index).unwrap_or(u16::MAX)))
+    }
+
+    fn segments(&self) -> &[Segment] {
+        &self.segments[..self.len]
+    }
+
+    /// The VM the path is in: `vms[i]…` gives `i`.
+    fn vm(&self) -> Option<u16> {
+        match self.segments() {
+            [Segment::Key(Field::Vms), Segment::Index(index), ..] => Some(*index),
+            _ => None,
+        }
+    }
+
+    /// `vms[i].id`, which a VM annotation would only repeat.
+    fn is_vm_id(&self) -> bool {
+        matches!(
+            self.segments(),
+            [
+                Segment::Key(Field::Vms),
+                Segment::Index(_),
+                Segment::Key(Field::Id)
+            ]
+        )
+    }
+
+    /// How many segments the path has.
+    fn depth(&self) -> u8 {
+        // At most `DEPTH`.
+        u8::try_from(self.len).unwrap_or(u8::MAX)
+    }
+
+    /// The first `len` segments.
+    fn prefix(&self, len: usize) -> Self {
+        Self {
+            len: len.min(self.len),
+            ..*self
+        }
+    }
+
+    /// The JSON value at the path.
+    fn lookup<'v>(&self, root: &'v serde_json::Value) -> Option<&'v serde_json::Value> {
+        self.segments()
+            .iter()
+            .try_fold(root, |value, segment| match segment {
+                Segment::Key(key) => value.get(key.as_str()),
+                Segment::Index(index) => value.get(usize::from(*index)),
+            })
     }
 }
 
@@ -303,16 +520,46 @@ fn ensure(ok: bool, path: Path, rule: Rule) -> Result<(), Invalid> {
     }
 }
 
+/// `key` is not in `seen` yet; it is then, at `at`. `within` is where it
+/// must be unique, for the message.
+fn once<K: Eq + Hash>(
+    seen: &mut HashMap<K, Path>,
+    key: K,
+    at: Path,
+    within: Path,
+) -> Result<(), Invalid> {
+    match seen.entry(key) {
+        Entry::Occupied(first) => Err(Invalid {
+            path: at,
+            rule: Rule::Repeated {
+                first: *first.get(),
+                within: within.depth(),
+            },
+        }),
+        Entry::Vacant(slot) => {
+            slot.insert(at);
+            Ok(())
+        }
+    }
+}
+
 /// A layer of facts: tags are names, each once; every fact text is set.
 fn check_layer(at: Path, tags: &[Text<'_>], facts: &Facts<'_>) -> Result<(), Invalid> {
     let at_tags = at.key(Field::Tags);
     for (i, tag) in tags.iter().enumerate() {
         check_name(at_tags.index(i), tag.as_str())?;
-        ensure(
-            !tags[..i].iter().any(|other| other.as_str() == tag.as_str()),
-            at_tags.index(i),
-            Rule::Repeated,
-        )?;
+        if let Some(first) = tags[..i]
+            .iter()
+            .position(|other| other.as_str() == tag.as_str())
+        {
+            return Err(Invalid {
+                path: at_tags.index(i),
+                rule: Rule::Repeated {
+                    first: at_tags.index(first),
+                    within: at.depth(),
+                },
+            });
+        }
     }
     for (_, text) in facts.texts() {
         ensure(!text.is_empty(), at.key(Field::Facts), Rule::Empty)?;
@@ -576,8 +823,8 @@ struct EndpointSource<'a> {
 
 /// What must be unique across the whole file.
 struct FileNames<'s> {
-    services: HashSet<&'s str>,
-    hosts: HashSet<&'s str>,
+    services: HashMap<&'s str, Path>,
+    hosts: HashMap<&'s str, Path>,
 }
 
 impl<'a> FileSource<'a> {
@@ -603,20 +850,16 @@ impl<'a> FileSource<'a> {
             project: self.project.as_str(),
             environment: self.environment.as_str(),
         };
-        let mut ids = HashSet::with_capacity(self.vms.len());
+        let mut ids = HashMap::with_capacity(self.vms.len());
         let mut names = FileNames {
-            services: HashSet::new(),
-            hosts: HashSet::new(),
+            services: HashMap::new(),
+            hosts: HashMap::new(),
         };
         let mut services = 0usize;
         for (i, vm) in self.vms.iter().enumerate() {
             let at = vms.index(i);
             check_id(at.key(Field::Id), vm.id.as_str())?;
-            ensure(
-                ids.insert(vm.id.as_str()),
-                at.key(Field::Id),
-                Rule::Repeated,
-            )?;
+            once(&mut ids, vm.id.as_str(), at.key(Field::Id), root)?;
             vm.check(at, scope, &mut names)?;
             services += vm.services.len();
             ensure(
@@ -697,6 +940,7 @@ impl<'a> VmSource<'a> {
         scope: ScopeId<'_>,
         names: &mut FileNames<'s>,
     ) -> Result<(), Invalid> {
+        let vm = at;
         let placement = at.key(Field::Placement);
         let StrategySource::Static = self.placement.strategy;
         check_id(placement.key(Field::Worker), self.placement.worker.as_str())?;
@@ -718,14 +962,15 @@ impl<'a> VmSource<'a> {
 
         let volumes = at.key(Field::Volumes);
         check_count(volumes, self.volumes.len(), 0, MAX_VOLUMES)?;
-        let mut serials = HashSet::with_capacity(self.volumes.len());
+        let mut serials = HashMap::with_capacity(self.volumes.len());
         for (i, volume) in self.volumes.iter().enumerate() {
             let at = volumes.index(i);
             check_serial(at.key(Field::Serial), volume.serial.as_str())?;
-            ensure(
-                serials.insert(volume.serial.as_str()),
+            once(
+                &mut serials,
+                volume.serial.as_str(),
                 at.key(Field::Serial),
-                Rule::Repeated,
+                vm,
             )?;
             check_range(at.key(Field::SizeMib), volume.size_mib, 1, MAX_VOLUME_MIB)?;
             ensure(
@@ -738,7 +983,7 @@ impl<'a> VmSource<'a> {
         check_layer(at, &self.tags, &self.facts)?;
         let services = at.key(Field::Services);
         check_count(services, self.services.len(), 1, MAX_SERVICES)?;
-        let mut numbers = HashSet::new();
+        let mut numbers = HashMap::new();
         for (i, service) in self.services.iter().enumerate() {
             service.check(services.index(i), scope, names, &mut numbers)?;
         }
@@ -790,15 +1035,12 @@ impl<'a> ServiceSource<'a> {
         at: Path,
         scope: ScopeId<'_>,
         names: &mut FileNames<'s>,
-        numbers: &mut HashSet<u16>,
+        numbers: &mut HashMap<u16, Path>,
     ) -> Result<(), Invalid> {
+        let service = at;
         let name = self.name.as_str();
         check_name(at.key(Field::Name), name)?;
-        ensure(
-            names.services.insert(name),
-            at.key(Field::Name),
-            Rule::Repeated,
-        )?;
+        once(&mut names.services, name, at.key(Field::Name), Path::root())?;
         check_store_path(at.key(Field::Package), self.package.as_str())?;
 
         let command = at.key(Field::Command);
@@ -823,26 +1065,23 @@ impl<'a> ServiceSource<'a> {
         }
 
         let secrets = at.key(Field::Secrets);
-        let mut secret_names = HashSet::with_capacity(self.secrets.len());
+        let mut secret_names = HashMap::with_capacity(self.secrets.len());
         for (i, secret) in self.secrets.iter().enumerate() {
             let at = secrets.index(i).key(Field::Name);
             check_name(at, secret.name.as_str())?;
-            ensure(
-                secret_names.insert(secret.name.as_str()),
-                at,
-                Rule::Repeated,
-            )?;
+            once(&mut secret_names, secret.name.as_str(), at, service)?;
         }
 
         let ports = at.key(Field::Ports);
-        let mut port_names = HashSet::with_capacity(self.ports.len());
+        let mut port_names = HashMap::with_capacity(self.ports.len());
         for (i, port) in self.ports.iter().enumerate() {
             let at = ports.index(i);
             check_name(at.key(Field::Name), port.name.as_str())?;
-            ensure(
-                port_names.insert(port.name.as_str()),
+            once(
+                &mut port_names,
+                port.name.as_str(),
                 at.key(Field::Name),
-                Rule::Repeated,
+                service,
             )?;
             check_range(
                 at.key(Field::Port),
@@ -850,18 +1089,15 @@ impl<'a> ServiceSource<'a> {
                 1,
                 u64::from(u16::MAX),
             )?;
-            ensure(
-                numbers.insert(port.port),
-                at.key(Field::Port),
-                Rule::Repeated,
-            )?;
+            // Port numbers are per VM: the service path less `services[j]`.
+            once(numbers, port.port, at.key(Field::Port), service.prefix(2))?;
         }
 
         let routes = at.key(Field::Routes);
         for (i, route) in self.routes.iter().enumerate() {
             let at = routes.index(i);
             ensure(
-                port_names.contains(route.port.as_str()),
+                port_names.contains_key(route.port.as_str()),
                 at.key(Field::Port),
                 Rule::UnknownPort,
             )?;
@@ -871,11 +1107,7 @@ impl<'a> ServiceSource<'a> {
                 at.key(Field::Host),
                 Rule::DerivedHost,
             )?;
-            ensure(
-                names.hosts.insert(host),
-                at.key(Field::Host),
-                Rule::Repeated,
-            )?;
+            once(&mut names.hosts, host, at.key(Field::Host), Path::root())?;
         }
         self.check_calls(at)?;
         check_layer(at, &self.tags, &self.facts)?;
@@ -883,7 +1115,7 @@ impl<'a> ServiceSource<'a> {
     }
 
     /// Health and metrics name a port of the service and an HTTP path.
-    fn check_endpoints(&self, at: Path, port_names: &HashSet<&str>) -> Result<(), Invalid> {
+    fn check_endpoints(&self, at: Path, port_names: &HashMap<&str, Path>) -> Result<(), Invalid> {
         for (key, endpoint) in [
             (Field::Health, &self.health),
             (Field::Metrics, &self.metrics),
@@ -891,7 +1123,7 @@ impl<'a> ServiceSource<'a> {
             if let Some(endpoint) = endpoint {
                 let at = at.key(key);
                 ensure(
-                    port_names.contains(endpoint.port.as_str()),
+                    port_names.contains_key(endpoint.port.as_str()),
                     at.key(Field::Port),
                     Rule::UnknownPort,
                 )?;
@@ -907,9 +1139,9 @@ impl<'a> ServiceSource<'a> {
 
     /// Each call names a target `<service>.<environment>.<project>` and a
     /// port, once.
-    fn check_calls(&self, at: Path) -> Result<(), Invalid> {
-        let calls = at.key(Field::Calls);
-        let mut called = HashSet::with_capacity(self.calls.len());
+    fn check_calls(&self, service: Path) -> Result<(), Invalid> {
+        let calls = service.key(Field::Calls);
+        let mut called = HashMap::with_capacity(self.calls.len());
         for (i, call) in self.calls.iter().enumerate() {
             let at = calls.index(i);
             ensure(
@@ -918,10 +1150,11 @@ impl<'a> ServiceSource<'a> {
                 Rule::CallTarget,
             )?;
             check_name(at.key(Field::Port), call.port.as_str())?;
-            ensure(
-                called.insert((call.service.as_str(), call.port.as_str())),
+            once(
+                &mut called,
+                (call.service.as_str(), call.port.as_str()),
                 at,
-                Rule::Repeated,
+                service,
             )?;
         }
         Ok(())

@@ -8,8 +8,9 @@ cargo run -p devtools -- [--json] <worker|cp> <command> [args]
 
 - `worker …` talks to one worker directly. Default `127.0.0.1:7100`; `worker --addr <addr>` or env `PCR_WORKER_ADDR`.
 - `cp …` talks to the control plane. Default `127.0.0.1:7001`; `cp --addr <addr>` or env `PCR_CP_ADDR`.
-- `--json` (before the group) prints tables as JSON.
-- Errors go to stderr with exit status 1. `--help` on any command lists its options.
+- Output is a table per section, titled, with bytes, durations and shares in human units and states coloured (off when piped or with `NO_COLOR`). Some columns (packets, peaks, revisions, …) are only in JSON.
+- `--json` (before the group) prints the raw values, numbers as numbers: an array of rows for a one-table command, an object keyed by section (and headline values such as `convergence_percent`) for `cp status`, `worker list`, `cp topology`, `cp directory`, `cp hardware`, `cp devices`.
+- Errors go to stderr with exit status 1, under the command that failed: what went wrong, where (address, file, field), and what to try. `cp plan`, `cp publish` and `worker apply` check the deployment file here first, so a refused file says why whatever control plane runs, and `publish` copies nothing. `--help` on any command lists its options.
 
 ## Setup
 
@@ -33,7 +34,7 @@ cargo run -p devtools -- cp cache-token dev-me
 #    closure to the cache, publishes the store path)
 cargo run -p devtools -- cp plan ./examples/python-server#procuratorDeployment
 cargo run -p devtools -- cp publish ./examples/python-server#procuratorDeployment --netrc ~/.config/nix/netrc
-cargo run -p devtools -- cp status          # wait until convergence=100%
+cargo run -p devtools -- cp status          # wait until "convergence 100%"
 
 # 4. History of the scope
 cargo run -p devtools -- cp generations python-server dev

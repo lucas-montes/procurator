@@ -46,32 +46,35 @@
     # One service: the worker runs it as `hello.service` in the VM, with its
     # settings as the JSON file `--config` reads. A settings change reloads
     # it (SIGHUP); a code change restarts it.
-    hello = lib.service {
-      name = "hello";
-      package = app;
-      command = ["${app}/bin/hello-python" "--config" "\${config}"];
-      settings = {
-        port = 8000;
-        name = "procurator";
+    makeHello = name:
+      lib.service {
+        name = "${name}";
+        package = app;
+        command = ["${app}/bin/hello-python" "--config" "\${config}"];
+        settings = {
+          port = 8000;
+          name = "procurator";
+        };
+        reload = {signal = "SIGHUP";};
+        ports = {http = 8000;};
+        # Reachable as hello.dev.python-server.<ingress domain>.
+        routes = ["http"];
+        health = {
+          port = "http";
+          path = "/health";
+        };
+        # For people and the atlas only. The cluster must define the tag
+        # (`services.procurator.facts.tags.internal-api`), or publishing is
+        # refused; the owner must be a directory group when there is one.
+        tags = ["internal-api"];
+        facts = {
+          owner = "platform";
+          data = ["greetings"];
+        };
       };
-      reload = {signal = "SIGHUP";};
-      ports = {http = 8000;};
-      # Reachable as hello.dev.python-server.<ingress domain>.
-      routes = ["http"];
-      health = {
-        port = "http";
-        path = "/health";
-      };
-      # For people and the atlas only. The cluster must define the tag
-      # (`services.procurator.facts.tags.internal-api`), or publishing is
-      # refused; the owner must be a directory group when there is one.
-      tags = ["internal-api"];
-      facts = {
-        owner = "platform";
-        data = ["greetings"];
-      };
-    };
 
+    hello = makeHello "hello";
+    hello2 = makeHello "hello-two";
     # A second service: calls hello through the worker's ingress every 10 s,
     # and once more a host it did not declare, which the ingress refuses
     # (403). Its journal shows both answers; the atlas shows the call.
@@ -107,6 +110,12 @@
       project = "python-server";
       environment = "dev";
       inherit self;
+      vms.second-hello = {
+        worker = "worker-2";
+        cpus = 1;
+        memoryMiB = 512;
+        services = [hello2];
+      };
       vms.hello = {
         worker = "worker-1";
         cpus = 1;

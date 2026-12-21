@@ -10,7 +10,7 @@
 - Don't use type, create a new struct.
 - mod.rs files are only used to export, do not write code in them.
 - Do not use python to edit files or perform any operation.
-
+- Do not write tests. Before writing a test ask, make a proposition, but do not write tests on your own.
 
 Core principles
 - The human owns architecture, risk, and final decisions.

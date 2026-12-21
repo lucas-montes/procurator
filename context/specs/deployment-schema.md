@@ -75,6 +75,8 @@ Only version 3 is accepted. Versions 1 and 2 were removed with no compatibility.
 
 Unknown fields are rejected everywhere.
 
+A refused file names the first broken rule: path, the VM's id, the value, the rule (a file of the wrong shape: serde's message and the text around the position, `Near`); a repeat names the first copy and where the value must be unique (`deployment/src/model/resolve.rs`, `Invalid`, `Found`). Example: `vms[2].services[0].name (VM "b") is "hello": already used at vms[1].services[0].name (VM "a"); it must be unique in the file`. Service names and route hosts are unique in the file; port numbers in a VM; port, secret names and calls in a service; volume serials in a VM.
+
 ## The VM is a base, the services run on it
 - Every VM boots **Procurator's base image** (`kernel`, `initramfs`, `cmdline`; `nix/lib/baseImage.nix`): systemd, the log stream (vsock 1024), systemd's D-Bus on vsock 5000, READY=1 to the host on vsock 5001, and CPU/memory hotplug onlining. Its root is in memory; `/nix/store` comes over virtiofs tag `store`.
 - `/nix/store` is the **worker's store, shared read-only** into the VM (virtiofs). The worker downloads every path a VM needs (base image, packages, config files) before using it.

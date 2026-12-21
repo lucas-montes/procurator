@@ -252,7 +252,7 @@ fn shape_mistakes_are_json_errors() {
     ];
     for (json, expected) in cases {
         let err = Model::parse(&json).unwrap_err();
-        assert!(matches!(err, ParseError::Json(_)), "{json}: {err}");
+        assert!(matches!(err, ParseError::Json(..)), "{json}: {err}");
         assert!(err.to_string().contains(expected), "{json}: {err}");
     }
 }
@@ -352,7 +352,7 @@ fn every_rule_is_named_with_its_path() {
                 "/vms/0/volumes",
                 json!([{ "serial": "d", "sizeMiB": 1, "mount": "/d" }, { "serial": "d", "sizeMiB": 1, "mount": "/e" }]),
             ),
-            "vms[0].volumes[1].serial: is repeated",
+            "vms[0].volumes[1].serial: already used at vms[0].volumes[0].serial; it must be unique in vms[0]",
         ),
         (
             with(
@@ -412,14 +412,14 @@ fn every_rule_is_named_with_its_path() {
                 "/vms/0/services/0/secrets",
                 json!([{ "name": "t" }, { "name": "t" }]),
             ),
-            "vms[0].services[0].secrets[1].name: is repeated",
+            "vms[0].services[0].secrets[1].name: already used at vms[0].services[0].secrets[0].name; it must be unique in vms[0].services[0]",
         ),
         (
             with(
                 "/vms/0/services/0/ports",
                 json!([{ "name": "http", "port": 1 }, { "name": "http", "port": 2 }]),
             ),
-            "vms[0].services[0].ports[1].name: is repeated",
+            "vms[0].services[0].ports[1].name: already used at vms[0].services[0].ports[0].name; it must be unique in vms[0].services[0]",
         ),
         (
             with("/vms/0/services/0/ports/0/port", json!(0)),
@@ -448,7 +448,7 @@ fn every_rule_is_named_with_its_path() {
                 "/vms/0/services/0/routes/1",
                 json!({ "host": "hello.dev.python-server", "port": "http" }),
             ),
-            "vms[0].services[0].routes[1].host: is repeated",
+            "vms[0].services[0].routes[1].host: already used at vms[0].services[0].routes[0].host; it must be unique in the file",
         ),
         (
             with("/vms/0/services/0/health/path", json!("health")),
@@ -468,8 +468,10 @@ fn every_rule_is_named_with_its_path() {
     ];
     for (json, expected) in cases {
         let err = Model::parse(&json).unwrap_err();
-        assert!(matches!(err, ParseError::Invalid(_)), "{expected}: {err}");
-        assert_eq!(err.to_string(), format!("deployment file: {expected}"));
+        let ParseError::Invalid(invalid, _) = &err else {
+            panic!("{expected}: {err}");
+        };
+        assert_eq!(invalid.to_string(), expected);
     }
 }
 
@@ -480,7 +482,7 @@ fn uniqueness_spans_the_file() {
     file["vms"].as_array_mut().unwrap().push(copy);
     assert_eq!(
         error(&file.to_string()),
-        "deployment file: vms[1].id: is repeated"
+        "deployment file: vms[1].id is \"hello\": already used at vms[0].id; it must be unique in the file"
     );
 
     let mut file = example();
@@ -490,7 +492,7 @@ fn uniqueness_spans_the_file() {
         .push(vm("other", vec![service("hello", 9000)]));
     assert_eq!(
         error(&file.to_string()),
-        "deployment file: vms[1].services[0].name: is repeated"
+        "deployment file: vms[1].services[0].name (VM \"other\") is \"hello\": already used at vms[0].services[0].name (VM \"hello\"); it must be unique in the file"
     );
 
     let mut file = example();
@@ -500,7 +502,7 @@ fn uniqueness_spans_the_file() {
         .push(service("api", 8000));
     assert_eq!(
         error(&file.to_string()),
-        "deployment file: vms[0].services[1].ports[0].port: is repeated"
+        "deployment file: vms[0].services[1].ports[0].port (VM \"hello\") is 8000: already used at vms[0].services[0].ports[0].port; it must be unique in vms[0]"
     );
 
     let mut file = example();
@@ -529,7 +531,7 @@ fn counts_are_bounded() {
         .collect();
     assert_eq!(
         error(&with("/vms/0/volumes", Value::Array(volumes))),
-        "deployment file: vms[0].volumes: must have 0 to 16 entries"
+        "deployment file: vms[0].volumes (VM \"hello\"): must have 0 to 16 entries"
     );
 
     let mut file = example();
@@ -545,6 +547,6 @@ fn counts_are_bounded() {
     file["vms"] = json!([vm("one", services(0, 600)), vm("two", services(600, 1025))]);
     assert_eq!(
         error(&file.to_string()),
-        "deployment file: vms[1].services: the file must have at most 1024 services in all"
+        "deployment file: vms[1].services (VM \"two\"): the file must have at most 1024 services in all"
     );
 }

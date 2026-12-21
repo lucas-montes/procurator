@@ -1,134 +1,173 @@
 //! What a VM status row carries beyond its state: each service's unit and
 //! health, the VM's TAP and its startup timings. `worker list` and
-//! `cp status` print the same tables.
+//! `cp status` add the same tables to their report.
 
-use commands::common_capnp::{UnitState, vm_status};
+use commands::common_capnp::{UnitState, service_health, service_sample, vm_status};
 
 use crate::error::Error;
-use crate::output::Table;
+use crate::output::{Cell, Report, Table, Tone};
 use crate::rpc;
 
-/// Prints the services, network and startup tables of `vms`.
-pub fn print(
-    vms: capnp::struct_list::Reader<'_, vm_status::Owned>,
-    json: bool,
+/// Adds the services, and the network and startup, tables of `vms`.
+pub fn add<'a>(
+    report: &mut Report<'a>,
+    vms: capnp::struct_list::Reader<'a, vm_status::Owned>,
 ) -> Result<(), Error> {
-    let mut services = Table::new(&[
-        "vm",
-        "service",
-        "state",
-        "health",
+    let mut services = Table::titled(
+        "services",
+        &[
+            "vm",
+            "service",
+            "state",
+            "health",
+            "health_failures",
+            "first_pass_ms",
+            "restarts",
+            "result",
+            "exit",
+            "cpu_ms",
+            "memory_bytes",
+            "memory_peak_bytes",
+            "io_read_bytes",
+            "io_write_bytes",
+            "ip_in_bytes",
+            "ip_out_bytes",
+            "ip_in_packets",
+            "ip_out_packets",
+            "tasks",
+            "oom_kills",
+            "generation",
+            "revision",
+            "app_metrics_bytes",
+        ],
+    )
+    .detail(&[
+        "health_failures",
         "first_pass_ms",
+        "exit",
+        "memory_peak_bytes",
+        "io_read_bytes",
+        "io_write_bytes",
+        "ip_in_packets",
+        "ip_out_packets",
+        "tasks",
         "generation",
         "revision",
-        "cpu_ms",
-        "memory",
-        "memory_peak",
-        "io_read",
-        "io_write",
-        "ip_in",
-        "ip_out",
-        "tasks",
-        "restarts",
-        "result",
-        "exit",
-        "oom_kills",
         "app_metrics_bytes",
     ]);
-    let mut network = Table::new(&[
-        "vm",
-        "rx_bytes",
-        "rx_packets",
-        "rx_dropped",
-        "rx_errors",
-        "tx_bytes",
-        "tx_packets",
-        "tx_dropped",
-        "tx_errors",
-        "download_ms",
-        "fetched_paths",
-        "boot_ms",
-        "ready_ms",
-    ]);
+    let mut network = Table::titled(
+        "network_and_startup",
+        &[
+            "vm",
+            "rx_bytes",
+            "tx_bytes",
+            "rx_packets",
+            "tx_packets",
+            "rx_dropped",
+            "tx_dropped",
+            "rx_errors",
+            "tx_errors",
+            "download_ms",
+            "fetched_paths",
+            "boot_ms",
+            "ready_ms",
+        ],
+    )
+    .detail(&["rx_packets", "tx_packets"]);
     for vm in vms {
-        let id = rpc::text(vm.get_id()?)?;
+        let id = rpc::str(vm.get_id()?)?;
         let health = vm.get_health()?;
         for service in vm.get_services()? {
-            services.row(service_row(&id, service, health)?);
+            services.row(service_row(id, service, health)?);
         }
         let tap = vm.get_tap()?;
         let startup = vm.get_startup()?;
         network.row(vec![
-            id,
-            tap.get_rx_bytes().to_string(),
-            tap.get_rx_packets().to_string(),
-            tap.get_rx_dropped().to_string(),
-            tap.get_rx_errors().to_string(),
-            tap.get_tx_bytes().to_string(),
-            tap.get_tx_packets().to_string(),
-            tap.get_tx_dropped().to_string(),
-            tap.get_tx_errors().to_string(),
-            startup.get_download_ms().to_string(),
-            startup.get_fetched_paths().to_string(),
-            startup.get_boot_ms().to_string(),
-            startup.get_ready_ms().to_string(),
+            Cell::from(id),
+            Cell::Bytes(tap.get_rx_bytes()),
+            Cell::Bytes(tap.get_tx_bytes()),
+            Cell::Count(tap.get_rx_packets()),
+            Cell::Count(tap.get_tx_packets()),
+            Cell::Count(tap.get_rx_dropped()),
+            Cell::Count(tap.get_tx_dropped()),
+            Cell::Count(tap.get_rx_errors()),
+            Cell::Count(tap.get_tx_errors()),
+            Cell::millis_or_missing(startup.get_download_ms()),
+            Cell::Count(startup.get_fetched_paths().into()),
+            Cell::millis_or_missing(startup.get_boot_ms()),
+            Cell::millis_or_missing(startup.get_ready_ms()),
         ]);
     }
-    services.print(json)?;
-    network.print(json)
+    report.table(services);
+    report.table(network);
+    Ok(())
 }
 
 /// One service of VM `id`, with its health check from `health`.
-fn service_row(
-    id: &str,
-    service: commands::common_capnp::service_sample::Reader<'_>,
-    health: capnp::struct_list::Reader<'_, commands::common_capnp::service_health::Owned>,
-) -> Result<Vec<String>, Error> {
-    let name = rpc::text(service.get_name()?)?;
-    let mut status = String::from("-");
-    let mut first_pass = String::from("-");
+fn service_row<'a>(
+    id: &'a str,
+    service: service_sample::Reader<'a>,
+    health: capnp::struct_list::Reader<'a, service_health::Owned>,
+) -> Result<Vec<Cell<'a>>, Error> {
+    let name = rpc::str(service.get_name()?)?;
+    let mut status = Cell::Missing;
+    let mut failures = Cell::Missing;
+    let mut first_pass = Cell::Missing;
     for check in health {
-        if check.get_service()? == name.as_str() {
-            status = format!(
-                "{} ({} failed)",
-                rpc::text(check.get_status()?)?,
-                check.get_failures()
-            );
-            first_pass = check.get_first_pass_ms().to_string();
+        if check.get_service()? == name {
+            let text = rpc::str(check.get_status()?)?;
+            let tone = match text {
+                "passing" => Tone::Good,
+                "failing" => Tone::Bad,
+                _ => Tone::Warn,
+            };
+            status = Cell::State(text.into(), tone);
+            failures = Cell::Count(check.get_failures().into());
+            first_pass = Cell::millis_or_missing(check.get_first_pass_ms());
         }
     }
+    let state = match service.get_state() {
+        Ok(UnitState::Active) => Cell::State("active".into(), Tone::Good),
+        Ok(UnitState::Failed) => Cell::State("failed".into(), Tone::Bad),
+        _ => Cell::State("inactive".into(), Tone::Warn),
+    };
+    let result = rpc::str(service.get_result()?)?;
+    let result_tone = match result {
+        "success" | "" => Tone::Plain,
+        _ => Tone::Bad,
+    };
     Ok(vec![
-        String::from(id),
-        name,
-        match service.get_state() {
-            Ok(UnitState::Active) => String::from("active"),
-            Ok(UnitState::Failed) => String::from("failed"),
-            _ => String::from("inactive"),
-        },
+        Cell::from(id),
+        Cell::from(name),
+        state,
         status,
+        failures,
         first_pass,
-        service.get_generation().to_string(),
-        rpc::text(service.get_revision()?)?,
-        (service.get_cpu_ns() / 1_000_000).to_string(),
-        service.get_memory_bytes().to_string(),
-        service.get_memory_peak().to_string(),
-        service.get_io_read_bytes().to_string(),
-        service.get_io_write_bytes().to_string(),
-        format!(
-            "{}B/{}p",
-            service.get_ip_ingress_bytes(),
-            service.get_ip_ingress_packets()
-        ),
-        format!(
-            "{}B/{}p",
-            service.get_ip_egress_bytes(),
-            service.get_ip_egress_packets()
-        ),
-        service.get_tasks().to_string(),
-        service.get_restarts().to_string(),
-        rpc::text(service.get_result()?)?,
-        service.get_exit_status().to_string(),
-        service.get_oom_kills().to_string(),
-        service.get_app_metrics()?.len().to_string(),
+        Cell::Problems(service.get_restarts().into(), Tone::Warn),
+        Cell::State(result.into(), result_tone),
+        Cell::Int(service.get_exit_status().into()),
+        Cell::Millis(service.get_cpu_ns() / 1_000_000),
+        Cell::Bytes(service.get_memory_bytes()),
+        Cell::Bytes(service.get_memory_peak()),
+        Cell::Bytes(service.get_io_read_bytes()),
+        Cell::Bytes(service.get_io_write_bytes()),
+        Cell::Bytes(service.get_ip_ingress_bytes()),
+        Cell::Bytes(service.get_ip_egress_bytes()),
+        Cell::Count(service.get_ip_ingress_packets()),
+        Cell::Count(service.get_ip_egress_packets()),
+        Cell::Count(service.get_tasks()),
+        Cell::Problems(service.get_oom_kills().into(), Tone::Bad),
+        Cell::Count(service.get_generation()),
+        Cell::Revision(rpc::str(service.get_revision()?)?),
+        Cell::Count(u64::try_from(service.get_app_metrics()?.len()).unwrap_or(u64::MAX)),
     ])
+}
+
+/// How a VM's status reads.
+pub fn vm_tone(status: &str) -> Tone {
+    match status {
+        "running" => Tone::Good,
+        "failed" => Tone::Bad,
+        _ => Tone::Warn,
+    }
 }

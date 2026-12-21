@@ -16,7 +16,7 @@ use clap::{Args, Parser, Subcommand};
 use commands::{ch_capnp::vm_config, master_capnp::master, worker_capnp};
 use tokio::task::LocalSet;
 
-use crate::error::Error;
+use crate::error::{Error, Peer};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -84,7 +84,12 @@ async fn main() -> ExitCode {
     match local.run_until(run(cli)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("pcr-test: {err}");
+            // The command as typed, then the error, one cause per line.
+            let command: Vec<String> = std::env::args().skip(1).collect();
+            eprintln!("pcr-test {} failed:", command.join(" "));
+            for line in err.to_string().lines() {
+                eprintln!("  {line}");
+            }
             ExitCode::FAILURE
         }
     }
@@ -94,12 +99,17 @@ async fn run(cli: Cli) -> Result<(), Error> {
     let json = cli.json;
     match cli.group {
         Group::Worker(args) => {
-            let client =
-                rpc::connect::<worker_capnp::worker::Client<vm_config::Owned>>(args.addr).await?;
+            let client = rpc::connect::<worker_capnp::worker::Client<vm_config::Owned>>(
+                Peer::Worker,
+                args.addr,
+            )
+            .await?;
             worker::run(client, args.command, json).await
         }
         Group::Cp(args) => {
-            let client = rpc::connect::<master::Client<vm_config::Owned>>(args.addr).await?;
+            let client =
+                rpc::connect::<master::Client<vm_config::Owned>>(Peer::ControlPlane, args.addr)
+                    .await?;
             cp::run(client, args.command, json).await
         }
     }

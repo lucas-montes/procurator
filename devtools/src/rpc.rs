@@ -9,12 +9,15 @@ use futures::AsyncReadExt;
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncReadCompatExt;
 
-use crate::error::Error;
+use crate::error::{Error, Peer};
 
-/// Bootstraps the capability at `addr` (a worker's `Worker` or the control
-/// plane's `Master`). The RPC system runs on the current `LocalSet`.
-pub async fn connect<T: FromClientHook>(addr: SocketAddr) -> Result<T, Error> {
-    let stream = TcpStream::connect(addr).await?;
+/// Bootstraps the capability of `peer` at `addr` (a worker's `Worker` or
+/// the control plane's `Master`). The RPC system runs on the current
+/// `LocalSet`.
+pub async fn connect<T: FromClientHook>(peer: Peer, addr: SocketAddr) -> Result<T, Error> {
+    let stream = TcpStream::connect(addr)
+        .await
+        .map_err(|source| Error::Connect { peer, addr, source })?;
     stream.set_nodelay(true)?;
     let (reader, writer) = stream.compat().split();
     let network = twoparty::VatNetwork::new(
@@ -31,8 +34,12 @@ pub async fn connect<T: FromClientHook>(addr: SocketAddr) -> Result<T, Error> {
 
 /// The text of a Cap'n Proto text field, as a `String`.
 pub fn text(reader: capnp::text::Reader<'_>) -> Result<String, Error> {
+    str(reader).map(str::to_owned)
+}
+
+/// The text of a Cap'n Proto text field, borrowed from the message.
+pub fn str(reader: capnp::text::Reader<'_>) -> Result<&str, Error> {
     reader
         .to_str()
-        .map(str::to_owned)
-        .map_err(|err| Error::Rpc(capnp::Error::failed(format!("invalid utf-8: {err}"))))
+        .map_err(|err| Error::Reply(format!("invalid UTF-8: {err}")))
 }
